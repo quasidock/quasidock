@@ -1,0 +1,14 @@
+{
+  "id": "test.install.wait",
+  "version": "1",
+  "entrypoint": "wait.cmd",
+  "permissions": { "sandbox": "soft" },
+  "stages": [
+    {
+      "name": "scripts",
+      "sources": [
+        { "path": "wait.cmd" }
+      ]
+    }
+  ]
+}

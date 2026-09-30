@@ -1,0 +1,21 @@
+{
+  "id": "prettier",
+  "version": "3.9.10",
+  "name": "Prettier",
+  "summary": "An opinionated code formatter for JavaScript, TypeScript, CSS, HTML, Markdown and more",
+  "homepage": "https://prettier.io/",
+  "license": "MIT",
+  "entrypoint": ["${node}\\node.exe", "${app}\\bin\\prettier.cjs"],
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "from": { "node": "node:24.22.2@sha256:2a86a90b9beab4b7894fc1d0d76e015220c1c4243858a6118ad0066c772a07a8" },
+  "stages": [
+    {
+      "name": "prettier",
+      "sources": [
+        { "url": "https://registry.npmjs.org/prettier/-/prettier-3.9.10.tgz", "sha256": "9dc72045591793dff972432fb78722f7ab91aaa90a7fa8c1261ede55969246b7", "strip": 1 }
+      ]
+    }
+  ]
+}

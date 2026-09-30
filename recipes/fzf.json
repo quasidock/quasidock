@@ -1,0 +1,36 @@
+{
+  "id": "fzf",
+  "version": "0.74.5",
+  "name": "fzf",
+  "summary": "A command-line fuzzy finder",
+  "homepage": "https://github.com/junegunn/fzf",
+  "license": "MIT",
+  "entrypoint": "fzf.exe",
+  "permissions": {
+    "filesystem": ["cwd:ro"]
+  },
+  "sdk": {
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "stages": [
+    {
+      "name": "fzf",
+      "sources": [
+        { "url": "https://proxy.golang.org/github.com/junegunn/fzf/@v/v0.74.5.zip", "sha256": "ad7f421151af7dd0f1cc02b792151865c659beec36586f37edd3ca90ec2b4749", "strip": 3 }
+      ],
+      "env": { "CGO_ENABLED": "0" },
+      "vendor": {
+        "commands": ["go mod vendor"],
+        "dir": "vendor",
+        "sha256": "513e932683f7eab5b67a2fb2a59b6ff7743eca885ee1a7aca4f5de48565619bb"
+      },
+      "build": [
+        "go build -mod=vendor -ldflags '-s -w -X main.version=0.74.5 -X main.revision=c0a193e0' -o \"$PREFIX/fzf.exe\" .",
+        "mkdir -p \"$PREFIX/man/man1\"",
+        "cp LICENSE README.md \"$PREFIX/\"",
+        "cp man/man1/fzf.1 \"$PREFIX/man/man1/\""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "test.batch.args",
+  "version": "1",
+  "entrypoint": "echo-args.cmd",
+  "cmd": ["${app}", "a b", "%PATH%"],
+  "path": ["."],
+  "env": {},
+  "permissions": { "sandbox": "soft", "network": false },
+  "stages": [
+    {
+      "name": "scripts",
+      "sources": [
+        { "path": "echo-args.cmd" },
+        { "path": "exit-code.cmd" },
+        { "path": "../../out/test/quasidock-argv.exe", "dest": "argv.exe" }
+      ]
+    }
+  ]
+}

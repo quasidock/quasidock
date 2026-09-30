@@ -1,0 +1,46 @@
+{
+  "id": "ghostscript",
+  "version": "10.08.0",
+  "name": "Ghostscript",
+  "summary": "An interpreter for PostScript and PDF, and converter between them and images",
+  "homepage": "https://www.ghostscript.com/",
+  "license": "AGPL-3.0-or-later",
+  "entrypoint": "bin/gswin64c.exe",
+  "path": ["bin"],
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "sdk": {
+    "zig": "zig:0.17.0@sha256:56fc3e4f42c25dbf70236aedb053606311cb2d4b582ad4d1e26e76036c08eab1",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "stages": [
+    {
+      "name": "ghostscript",
+      "env": {
+        "SED": "sed",
+        "GREP": "grep",
+        "EGREP": "grep -E",
+        "FGREP": "grep -F",
+        "AWK": "awk",
+        "AR": "ar.exe",
+        "RANLIB": "ranlib.exe",
+        "RM": "rm -f",
+        "PATH_SEPARATOR": ";",
+        "LD": "sh B:/src/ghostscript/quasidock/ld.sh"
+      },
+      "sources": [
+        { "url": "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostscript-10.08.0.tar.xz", "sha256": "c20492bc8ebb96c87fa2e52a0926e1cda8cde95d66145e018ac713fed5da38cf", "strip": 1 },
+        { "path": "gtk4-sdk/autotools-ld.sh", "dest": "quasidock/ld.sh" }
+      ],
+      "build": [
+        "sed -i '/just define a dummy here for Windows/{n;n;s/^#ifdef _WIN32$/#if defined(_WIN32) \\&\\& !defined(__MINGW32__)/}' base/mkromfs.c",
+        "grep -q '^#if defined(_WIN32) && !defined(__MINGW32__)$' base/mkromfs.c",
+        "sh ./configure --build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32 --prefix=\"$PREFIX\" --without-tesseract --disable-cups --without-ijs --disable-contrib --without-x --disable-fontconfig --disable-dbus --without-libpaper --without-libidn --disable-gtk ac_executable_extensions=.exe ac_cv_prog_MAKE_EXISTS=yes > configure.log 2>&1 || { tail -60 config.log; exit 1; }",
+        "sed -i 's/^MAKEDIRS=.*/MAKEDIRS=/; s/^MAKEDIRSTOP=.*/MAKEDIRSTOP=/; s/ -Wp,-w / -w /' Makefile",
+        "make directories > make.log 2>&1 && make >> make.log 2>&1 || { tail -80 make.log; exit 1; }",
+        "mkdir -p \"$PREFIX/bin\" && cp bin/gs.exe \"$PREFIX/bin/gswin64c.exe\""
+      ]
+    }
+  ]
+}

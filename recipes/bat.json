@@ -1,0 +1,36 @@
+{
+  "id": "bat",
+  "version": "0.26.1",
+  "name": "bat",
+  "summary": "A cat clone with syntax highlighting and Git integration",
+  "homepage": "https://github.com/sharkdp/bat",
+  "license": "MIT OR Apache-2.0",
+  "entrypoint": "bat.exe",
+  "permissions": {
+    "filesystem": ["cwd:ro"]
+  },
+  "sdk": {
+    "rust": "rust:1.99.0@sha256:62344d25e7c11b393e6094386eca31bc4f8f0bdbe45845fc61fe58700f112f8d",
+    "zig": "zig:0.17.0@sha256:56fc3e4f42c25dbf70236aedb053606311cb2d4b582ad4d1e26e76036c08eab1",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "stages": [
+    {
+      "name": "bat",
+      "sources": [
+        { "url": "https://static.crates.io/crates/bat/bat-0.26.1.crate", "sha256": "cf66d0164db6827afe1694b8d4939f36a5507b7186f8d3cc529c66baf03b0d09", "strip": 1 }
+      ],
+      "vendor": {
+        "commands": ["cargo vendor --locked vendor >/dev/null"],
+        "dir": "vendor",
+        "sha256": "9a65f01421cf29a9d6f622d69787ebd33e7207da7ecf27f330dd2b581c4bf892"
+      },
+      "build": [
+        "cargo build --offline --locked --release --config 'source.crates-io.replace-with=\"vendored\"' --config 'source.vendored.directory=\"vendor\"'",
+        "mkdir -p \"$PREFIX/autocomplete\"",
+        "cp target/release/bat.exe README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md target/release/build/bat-*/out/assets/manual/bat.1 \"$PREFIX/\"",
+        "cp target/release/build/bat-*/out/assets/completions/* \"$PREFIX/autocomplete/\""
+      ]
+    }
+  ]
+}

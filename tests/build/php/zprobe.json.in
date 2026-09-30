@@ -1,0 +1,20 @@
+{
+  "id": "test.build.phpext",
+  "version": "1",
+  "entrypoint": "about.bat",
+  "env": { "PHP_EXT_ZPROBE": "${app}", "PHP_INI_SCAN_DIR": "${app}\\conf.d" },
+  "sdk": { "phpsdk": "php-sdk@@PHPSDK@" },
+  "stages": [
+    {
+      "name": "zprobe",
+      "sources": [
+        { "path": "zprobe/config.w32", "dest": "config.w32" },
+        { "path": "zprobe/zprobe.c", "dest": "zprobe.c" },
+        { "path": "zprobe/src/greet.c", "dest": "src/greet.c" },
+        { "path": "zprobe/src/greet.h", "dest": "src/greet.h" },
+        { "path": "zprobe/src/libs.c", "dest": "src/libs.c" }
+      ],
+      "build": ["php-ext build"]
+    }
+  ]
+}
