@@ -1,0 +1,80 @@
+{
+  "id": "meld",
+  "version": "3.24.1",
+  "name": "Meld",
+  "summary": "Compare and merge files and folders, two or three at a time, in Python on GTK 3",
+  "homepage": "https://meld.app/",
+  "license": "GPL-2.0-or-later",
+  "entrypoint": ["${pygobject}\\pythonw.exe", "${app}\\bin\\meld"],
+  "path": ["bin"],
+  "env": {
+    "PYTHONPATH": "${app}\\Lib\\site-packages",
+    "GI_TYPELIB_PATH": "${app}\\lib\\girepository-1.0;${gtk3}\\lib\\girepository-1.0;${gtk}\\lib\\girepository-1.0",
+    "PYGI_DLL_PATH": "${app}\\bin;${gtk3}\\bin;${gtk}\\bin",
+    "PANGOCAIRO_BACKEND": "win32",
+    "XDG_DATA_DIRS": "${app}\\share"
+  },
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "from": {
+    "gtk": "gtk4:4.24.1@sha256:550c7eddb54fc071caae8955664a76ed418c65e727237ba8585ee6827f4e5ad1",
+    "gtk3": "gtk3:3.24.52@sha256:c558346bcb30030982e187c1027238660b51d8fd7909a029ddb6c33fbc297a1c",
+    "pygobject": "pygobject:3.58.1@sha256:531997dbcd802f556ef7cfb776d64be9663edc4c55443ea978acf81397edc904",
+    "git": "mingit:2.56.0.windows.1@sha256:0d95f29457f4bb30c50c62ac12c9afd45d7b2e252d9f553a16a11f8381b4d3da"
+  },
+  "sdk": {
+    "gtksdk": "gtk4-sdk:4.24.1@sha256:7c063e56d0148fbc2ea019ddce1b4368d0aee279ff30b5417bad3e8ad78ca682",
+    "gtk3sdk": "gtk3-sdk:3.24.52@sha256:03d48cf8138d5d9b28d59a51b34b454d5ff8127abc4bd37e6407a2d15468fc37",
+    "pygobjectsdk": "pygobject-sdk:3.58.1@sha256:f5df4adc9e7bdc10e9e495017802a0acb80ec71f4ad995b13f523d7aecd737c7"
+  },
+  "cleanup": [
+    "/include",
+    "/lib/pkgconfig",
+    "/share/gir-1.0",
+    "/share/gtksourceview-4/language-specs/check.sh",
+    "/share/gtksourceview-4/language-specs/convert.py",
+    "/share/gtksourceview-4/styles/check.sh",
+    "/Lib/site-packages/meld/share/applications",
+    "/Lib/site-packages/meld/share/metainfo",
+    "/Lib/site-packages/meld/share/mime",
+    "*.a",
+    "*.lib",
+    "__pycache__"
+  ],
+  "stages": [
+    {
+      "name": "gtksourceview",
+      "sources": [
+        { "url": "https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.4.tar.xz", "sha256": "7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d", "strip": 1 }
+      ],
+      "build": [
+        "meson setup out --prefix=\"$PREFIX\" --buildtype=release -Dgir=true -Dvapi=false -Dgtk_doc=false -Dinstall_tests=false -Dglade_catalog=false",
+        "meson install -C out",
+        "ls \"$PREFIX/lib/girepository-1.0/GtkSource-4.typelib\""
+      ]
+    },
+    {
+      "name": "meld",
+      "sources": [
+        { "url": "https://download.gnome.org/sources/meld/3.24/meld-3.24.1.tar.xz", "sha256": "29dfee0d857b89c2fa4dad7c9fb9e48506d8bde3f71b6634798659e6697c6b1e", "strip": 1 }
+      ],
+      "build": [
+        "sed -i 's/^        from ctypes import cdll$/        import gi  # adds PYGI_DLL_PATH to where DLLs load from, for libintl\\n        from ctypes import cdll/' bin/meld",
+        "grep -q '^        import gi  # adds PYGI_DLL_PATH' bin/meld",
+        "sed -i \"s/^                libintl = cdll\\['intl'\\]$/                libintl = cdll['libintl-8']/\" bin/meld",
+        "grep -q \"^                libintl = cdll\\['libintl-8'\\]$\" bin/meld && ! grep -q \"cdll\\['intl'\\]\" bin/meld",
+        "sed -i -e \"s/^        libintl.bindtextdomain(locale_domain, str(locale_dir))$/        libintl.libintl_wbindtextdomain(locale_domain.encode(), str(locale_dir))/\" -e \"s/^        libintl.bind_textdomain_codeset(locale_domain, 'UTF-8')$/        libintl.bind_textdomain_codeset(locale_domain.encode(), b'UTF-8')/\" -e \"s/^        libintl.textdomain(locale_domain)$/        libintl.textdomain(locale_domain.encode())/\" bin/meld",
+        "[ \"$(grep -c 'locale_domain.encode()' bin/meld)\" = 3 ]",
+        "sed -i 's/^        handler = logging.FileHandler(log_path)$/        os.makedirs(os.path.dirname(log_path), exist_ok=True)\\n        handler = logging.FileHandler(log_path)/' bin/meld",
+        "grep -q '^        os.makedirs(os.path.dirname(log_path), exist_ok=True)$' bin/meld",
+        "sed -i '/^gnome.post_install($/,/^)$/d' meson.build",
+        "! grep -q post_install meson.build",
+        "meson setup out --prefix=\"$PREFIX\" --buildtype=release -Dis_wheel=true",
+        "meson install -C out",
+        "mkdir -p \"$PREFIX/share/icons\" && cp data/icons/org.gnome.meld.ico \"$PREFIX/share/icons/org.gnome.Meld.ico\"",
+        "ls \"$PREFIX/bin/meld\" \"$PREFIX/Lib/site-packages/meld/conf.py\" \"$PREFIX/Lib/site-packages/meld/share/meld/gschemas.compiled\""
+      ]
+    }
+  ]
+}

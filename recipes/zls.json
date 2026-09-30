@@ -1,0 +1,32 @@
+{
+  "id": "zls",
+  "version": "0.17.0",
+  "name": "ZLS",
+  "summary": "The Zig language server: completions, hover, go to definition and diagnostics for Zig in your editor",
+  "homepage": "https://github.com/zigtools/zls",
+  "license": "MIT",
+  "entrypoint": "bin\\zls.exe",
+  "path": ["${zig}"],
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "from": { "zig": "zig:0.17.0@sha256:56fc3e4f42c25dbf70236aedb053606311cb2d4b582ad4d1e26e76036c08eab1" },
+  "sdk": { "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50" },
+  "stages": [
+    {
+      "name": "zls",
+      "sources": [
+        { "url": "https://github.com/zigtools/zls/archive/refs/tags/0.17.0.tar.gz", "sha256": "f77940720768daf67c01802ea3cf3029dfd8a74afd7b68b39676c4f814dd992e", "strip": 1 }
+      ],
+      "vendor": {
+        "commands": ["zig build --fetch"],
+        "dir": "zig-pkg",
+        "sha256": "b4dca3046b14b5e8e6bb66e00f1a6c7c0d2cb0225c7c2a99beaade682ce99623"
+      },
+      "build": [
+        "zig build --system zig-pkg -Doptimize=ReleaseSafe -Dtarget=x86_64-windows-gnu -Dcpu=baseline -Dstrip -Dversion-string=0.17.0 -p \"$PREFIX\"",
+        "cp LICENSE \"$PREFIX/\""
+      ]
+    }
+  ]
+}

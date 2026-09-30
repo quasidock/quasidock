@@ -1,0 +1,20 @@
+{
+  "id": "pygobject",
+  "version": "3.58.1",
+  "name": "PyGObject",
+  "summary": "Python 3.14 with PyGObject and pycairo, for Python apps on GTK's runtimes",
+  "homepage": "https://pygobject.gnome.org/",
+  "license": "LGPL-2.1-or-later AND PSF-2.0",
+  "entrypoint": "python.exe",
+  "path": ["."],
+  "env": { "PYTHONPYCACHEPREFIX": "${data}\\cache\\pycache", "PYTHONNOUSERSITE": "1" },
+  "cleanup": ["/include", "/libs", "/Lib/pkgconfig", "__pycache__"],
+  "stages": [
+    {
+      "name": "pygobject",
+      "sources": [
+        { "image": "pygobject-sdk:3.58.1@sha256:f5df4adc9e7bdc10e9e495017802a0acb80ec71f4ad995b13f523d7aecd737c7" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "php",
+  "version": "8.5.12-1",
+  "name": "PHP",
+  "summary": "PHP 8.5 (NTS, x64), the scripting language, as php.net builds it for Windows; needs the Visual C++ Redistributable",
+  "homepage": "https://www.php.net/",
+  "license": "PHP-3.01",
+  "entrypoint": "php.exe",
+  "env": { "PHPRC": "${app}", "SSL_CERT_FILE": "${roots}" },
+  "permissions": {
+    "network": true,
+    "filesystem": ["cwd"]
+  },
+  "cleanup": ["/dev", "/php8embed.lib"],
+  "stages": [
+    {
+      "name": "php",
+      "sources": [
+        { "image": "php-sdk:8.5.12-1@sha256:d0b3fafd6d6a1c4f4b83f805ef74f78301a49a54c0bb31c109e5d27be3113304" }
+      ]
+    }
+  ]
+}

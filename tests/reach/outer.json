@@ -1,0 +1,17 @@
+{
+  "id": "test.reach.outer",
+  "version": "1",
+  "entrypoint": "argv.exe",
+  "permissions": {
+    "sandbox": "soft",
+    "unsupported": { "appcontainer": "the test says it can't" }
+  },
+  "stages": [
+    {
+      "name": "argv",
+      "sources": [
+        { "path": "../../out/test/quasidock-argv.exe", "dest": "argv.exe" }
+      ]
+    }
+  ]
+}

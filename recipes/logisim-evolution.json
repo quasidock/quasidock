@@ -1,0 +1,38 @@
+{
+  "id": "logisim-evolution",
+  "version": "5.0.0",
+  "name": "Logisim-evolution",
+  "summary": "Design and simulate digital logic circuits, in its window or from the command line",
+  "homepage": "https://github.com/logisim-evolution/logisim-evolution",
+  "license": "GPL-3.0-or-later",
+  "entrypoint": ["${java}\\bin\\java.exe", "--enable-native-access=ALL-UNNAMED", "-jar", "${app}\\logisim-evolution.jar"],
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "registry": ["Software\\JavaSoft\\Prefs\\com\\cburch\\logisim"],
+  "from": { "java": "java:25.0.5_8@sha256:cf6e3c25a745b91bd94d4aebff340702f7ef7e6935f1f91c9ef322daec09291d" },
+  "sdk": {
+    "gradle": "gradle:9.8.1@sha256:89fe328f1ca201ad5bb77a16bb997e4526de01811384d88ca931cab75390232c",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "stages": [
+    {
+      "name": "logisim-evolution",
+      "sources": [
+        { "url": "https://github.com/logisim-evolution/logisim-evolution/archive/refs/tags/v5.0.0.tar.gz", "sha256": "f988340da25e65ae3e8e8b29e6b16b4014661ed730a8952fc5c618337828f9ca", "strip": 1 }
+      ],
+      "vendor": {
+        "commands": ["gradle -g gradle-home shadowJar", "gradle-vendor gradle-home vendor"],
+        "dir": "vendor",
+        "sha256": "deb7845550bf95202fa4f195795ce4966d64913f63c5f9f54fa43ed9f18ebbe7"
+      },
+      "build": [
+        "sed -i -e 's/val now = Date()/val now = Date(1789185815000L)/' -e 's/val nowIso = SimpleDateFormat(.*/val nowIso = \"2026-09-12T04:03:35+0000\"/' -e 's/val currentMillis = Date().time/val currentMillis = now.time/' -e 's/val buildYear = SimpleDateFormat(\"yyyy\").format(now)/val buildYear = \"2026\"/' build.gradle.kts",
+        "[ $(grep -c -e 'Date(1789185815000L)' -e '\"2026-09-12T04:03:35+0000\"' -e 'currentMillis = now.time' -e 'buildYear = \"2026\"' build.gradle.kts) = 4 ]",
+        "ZIGSAW_GRADLE_REPO=\"$PWD/vendor\" gradle --offline shadowJar",
+        "cp build/libs/logisim-evolution-5.0.0-all.jar \"$PREFIX/logisim-evolution.jar\"",
+        "cp LICENSE.md support/jpackage/windows/Logisim-evolution.ico \"$PREFIX/\""
+      ]
+    }
+  ]
+}

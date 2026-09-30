@@ -1,0 +1,13 @@
+{
+  "id": "test.hostprobe",
+  "version": "1",
+  "entrypoint": "hostprobe.exe",
+  "stages": [
+    {
+      "name": "probe",
+      "sources": [
+        { "path": "../../out/test/quasidock-hostprobe.exe", "dest": "hostprobe.exe" }
+      ]
+    }
+  ]
+}

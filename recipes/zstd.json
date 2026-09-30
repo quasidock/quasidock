@@ -1,0 +1,32 @@
+{
+  "id": "zstd",
+  "version": "1.5.7",
+  "name": "Zstandard",
+  "summary": "Fast lossless compression: the zstd command-line tool",
+  "homepage": "https://facebook.github.io/zstd/",
+  "license": "BSD-3-Clause OR GPL-2.0-only",
+  "entrypoint": "bin/zstd.exe",
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "sdk": {
+    "cmake": "cmake:4.4.4@sha256:b96b30bb57b5147726b7deef2607917b43972bb896d9f5d3e3082e31368dbeae",
+    "zig": "zig:0.17.0@sha256:56fc3e4f42c25dbf70236aedb053606311cb2d4b582ad4d1e26e76036c08eab1",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "cleanup": ["/include", "/lib"],
+  "stages": [
+    {
+      "name": "zstd",
+      "sources": [
+        { "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz", "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3", "strip": 1 }
+      ],
+      "build": [
+        "cmake -S build/cmake -B out -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=\"$PREFIX\" -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_TESTS=OFF",
+        "cmake --build out",
+        "cmake --install out",
+        "cp LICENSE COPYING README.md \"$PREFIX/\""
+      ]
+    }
+  ]
+}

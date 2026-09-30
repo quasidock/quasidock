@@ -1,0 +1,39 @@
+{
+  "id": "composer",
+  "version": "2.10.3",
+  "name": "Composer",
+  "summary": "Composer, the dependency manager for PHP, on PHP's runtime; as an SDK, it gives builds a composer command",
+  "homepage": "https://getcomposer.org/",
+  "license": "MIT",
+  "entrypoint": ["${php}\\php.exe", "${app}\\composer.phar"],
+  "permissions": {
+    "network": true,
+    "filesystem": ["cwd"]
+  },
+  "from": { "php": "php:8.5.12-1@sha256:bce8b34a93950ba3f8813b6e7508e3309912f6f413569569ee830b4b1aefa296" },
+  "env": { "QUASIDOCK_COMPOSER_PHP": "${php}\\php.exe" },
+  "path": ["sdk-bin", "."],
+  "sdk": {
+    "zig": "zig:0.17.0@sha256:56fc3e4f42c25dbf70236aedb053606311cb2d4b582ad4d1e26e76036c08eab1",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "stages": [
+    {
+      "name": "composer",
+      "sources": [
+        { "url": "https://getcomposer.org/download/2.10.3/composer.phar", "sha256": "7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6", "dest": "composer.phar" }
+      ]
+    },
+    {
+      "name": "sdk-commands",
+      "sources": [
+        { "path": "sdk-tools/launcher.c", "dest": "launcher.c" },
+        { "path": "composer/commands.h", "dest": "commands.h" }
+      ],
+      "build": [
+        "mkdir -p \"$PREFIX/sdk-bin\"",
+        "cc.exe -O2 -municode -s -Wl,-Brepro launcher.c -o \"$PREFIX/sdk-bin/composer.exe\""
+      ]
+    }
+  ]
+}

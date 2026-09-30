@@ -1,0 +1,38 @@
+{
+  "id": "plantuml",
+  "version": "1.2026.9",
+  "name": "PlantUML",
+  "summary": "Draw UML and other diagrams from plain text, from the command line or in its window",
+  "homepage": "https://plantuml.com/",
+  "license": "GPL-3.0-or-later",
+  "entrypoint": ["${java}\\bin\\java.exe", "-jar", "${app}\\plantuml.jar"],
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "registry": ["Software\\JavaSoft\\Prefs\\net\\sourceforge\\plantuml"],
+  "from": { "java": "java:25.0.5_8@sha256:cf6e3c25a745b91bd94d4aebff340702f7ef7e6935f1f91c9ef322daec09291d" },
+  "sdk": {
+    "gradle": "gradle:9.8.1@sha256:89fe328f1ca201ad5bb77a16bb997e4526de01811384d88ca931cab75390232c",
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+  },
+  "stages": [
+    {
+      "name": "plantuml",
+      "sources": [
+        { "url": "https://github.com/plantuml/plantuml/archive/refs/tags/v1.2026.9.tar.gz", "sha256": "9998e5afacf3dc532acae52fe6992e4de21828d34857aaff12a43dc98b9acdf6", "strip": 1 }
+      ],
+      "vendor": {
+        "commands": ["gradle -g gradle-home -Pfast jar -x generateGitProperties", "gradle-vendor gradle-home vendor"],
+        "dir": "vendor",
+        "sha256": "f709cb4e0d30273e808dced5aac1a3b774b8d0015155cd7dfbbd26fd8030b4a7"
+      },
+      "build": [
+        "sed -i -e 's/\\$version\\$/1.2026.9/' -e 's/\\$git\\.commit\\.id\\$/18d0aae/' -e 's/COMPILE_TIMESTAMP = 000L/COMPILE_TIMESTAMP = 1792224379000L/' src/main/java/net/sourceforge/plantuml/version/CompilationInfo.java",
+        "grep -q '\"1.2026.9\"' src/main/java/net/sourceforge/plantuml/version/CompilationInfo.java",
+        "ZIGSAW_GRADLE_REPO=\"$PWD/vendor\" gradle --offline -Pfast jar -x generateGitProperties",
+        "cp build/libs/plantuml-1.2026.9.jar \"$PREFIX/plantuml.jar\"",
+        "cp COPYING \"$PREFIX/\""
+      ]
+    }
+  ]
+}
