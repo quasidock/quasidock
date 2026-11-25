@@ -3,10 +3,12 @@
 Quasidock runs sandboxed Windows programs from OCI-distributed images using a
 Docker-style CLI.
 
-Version **0.10** supports Docker-style container lifecycle management (`create`, `run`, `ps`,
-`logs`, `exec`, `attach`, `start`, `restart`, `pause`, `unpause`, `kill`, `stop`, `rm`, `inspect`, `diff`, `commit`, `prune`), per-container isolated data, image
+Currently it supports Docker-style container lifecycle management (`create`, `run`, `ps`,
+`logs`, `stats`, `top`, `exec`, `attach`, `start`, `restart`, `pause`, `unpause`, `kill`, `stop`, `rm`, `inspect`, `diff`, `commit`, `prune`), per-container isolated data, image
 management, named volumes, local directory bind mounts, and Quasidock images for
-`windows/amd64`. Supported Node.js, Go, Python, PHP CLI, Composer, and Ubuntu/Debian Dockerfiles, including
+`windows/amd64`.
+
+Supported Node.js, Go, Python, PHP CLI, Composer, and Ubuntu/Debian Dockerfiles, including
 multi-stage builds with `COPY --from`, can be
 [converted to native recipes](docs/dockerfile-conversion.md). The Docker Engine
 API and general Docker images are not supported.
@@ -77,6 +79,7 @@ go run ./scripts/build.go
 | Command | Alias | Purpose |
 |---|---|---|
 | `image ls` | `images` | List references; `-q` prints unique full IDs |
+| `image history` | `history` | Show local app, runtime, and committed data layers |
 | `image inspect` | — | Local image JSON metadata, or `-f TEMPLATE` Go templates (`inspect` resolves containers first, then images) |
 | `image pull` | `pull` | Download and cache an image without prompting |
 | `image tag` | `tag` | Add or move a local name |
@@ -115,6 +118,49 @@ containers first). Shared layers remain while other images, containers, or
 builds need them. `quasidock prune` collects stopped containers first, then
 newly unpinned unnamed images and unused deployments; `prune --data` also
 removes leftover legacy app data once unused.
+
+### Image history
+
+`history` (also `image history`) describes the selected local image's current
+layers: its committed data snapshot, when present, then its app layer, then
+runtime layers in reverse manifest order. It works offline, including with
+incomplete lazy images, without reading layer contents or fetching parent images.
+
+```powershell
+quasidock history node
+quasidock image history --no-trunc node
+quasidock history --human=false --no-trunc --format=json node
+quasidock history --format '{{.ID}} {{.LayerDigest}} {{.CreatedBy}}' node
+```
+
+Default columns are `IMAGE`, `CREATED`, `CREATED BY`, `SIZE`, and `COMMENT`.
+`CREATED BY` contains synthesized `APP`, `FROM`, and `COMMIT` / `DATA`
+descriptions; recipe stages and commands are not recorded in existing images.
+`SIZE` is the stored descriptor byte count, including compression, excluding
+config bytes. Repeated descriptors each get a row, so summing history sizes can
+differ from inspect's deduplicated total.
+
+The first row's image ID is the selected manifest digest. Runtime rows use their
+pinned manifest digests, even if those manifests are not cached separately.
+A committed image's reused app row shows `<missing>` because its original image
+ID is unknown. Layer digests remain available through `.LayerDigest`.
+Creation dates show `--` when unavailable or invalid. Commit timestamps,
+messages, and authors belong to the data snapshot row; they are not assigned to
+reused app or runtime layers. Only the current snapshot appears after recommits.
+
+Options can appear before or after IMAGE. `-q` / `--quiet` prints only image IDs
+and overrides `--format`. IDs default to 12 characters; `--no-trunc` preserves
+full IDs and descriptions, which otherwise truncate to 45 characters. `-H` /
+`--human` defaults to true; `--human=false` prints UTC RFC3339 timestamps and
+decimal byte counts. These formatting options also apply to JSON and templates.
+
+`--format` accepts `table`, `table TEMPLATE`, `json` (one JSON object per row),
+or a Go template without headers. All fields are strings: `ID`, `CreatedAt`,
+`CreatedSince`, `CreatedBy`, `Size`, `Comment`, `LayerDigest`, and `Author`.
+`CreatedAt` is always a UTC timestamp or `--`; `CreatedSince` follows `--human`.
+Templates also support the `json` function. Table output escapes control
+characters in descriptions, messages, and authors; JSON and plain templates
+preserve their values.
 
 ### Offline image transfer
 
@@ -160,8 +206,11 @@ metadata, and compatibility details.
 |---|---|---|
 | `container create` | `create` | Save a new container without starting it; print its full ID |
 | `container ls` | `ps` | List containers (`-a`, `-q`, `--filter`, `--last`, `--size`, `--no-trunc`) |
+| `container stats` | `stats` | Stream CPU, private committed memory, cumulative I/O, and process counts |
+| `container top` | `top` | List processes once, with parent PIDs, cumulative CPU time, and full commands |
 | `container inspect` | `inspect` | Container JSON metadata or `-f TEMPLATE` (`inspect` falls back to images) |
 | `container diff` | `diff` | Compare private `${data}` with image data; exclude mounted storage |
+| `container cp` | `cp` | Copy files/folders between container data and the host; `-` streams tar |
 | `container commit` | `commit` | Save private data and launch configuration as a new image |
 | `container logs` | `logs` | Fetch captured output (`-f`/`--follow`, `-n`/`--tail LINES`) |
 | `container exec` | `exec` | Run another command in a running container (`-d`, `-i`, `-t`, `-e`, `-w`) |
@@ -174,6 +223,7 @@ metadata, and compatibility details.
 | `container stop` | `stop` | Stop running containers (`-t`/`--time SECONDS`, default 10s) |
 | `container rm` | `rm` | Remove containers (`-f`/`--force` stops running containers first) |
 | `container prune` | — | Remove all stopped containers |
+| `system events` | `events` | Follow container events; replay retained history with time filters |
 
 ```text
 quasidock ps [OPTIONS]
@@ -185,6 +235,105 @@ quasidock run [OPTIONS] IMAGE [COMMAND] [ARG...]
 containers, newest first. `-a` / `--all` includes created and exited containers;
 `-q` / `--quiet` prints IDs only. `--no-trunc` shows full IDs, including with
 `-q`, and full recorded executable paths and arguments.
+
+`stats` (also `container stats`) samples running and paused containers every
+second. Supply names or ID prefixes to select containers; `-a` / `--all`
+includes created and exited containers. Explicit stopped containers are also
+shown, with zero metrics. `--no-stream` collects two samples one second apart,
+prints one result, and exits. `--no-trunc` shows full IDs.
+
+```powershell
+quasidock stats
+quasidock stats --no-stream worker
+quasidock container stats --all --no-stream --format json
+quasidock stats --format '{{.Name}}: {{.CPUPerc}} {{.MemUsage}}'
+```
+
+The columns are `CONTAINER ID`, `NAME`, `CPU %`, `PRIVATE MEMORY`, `I/O`, and
+`PIDS`. CPU uses whole-host capacity: one busy logical processor on an
+eight-processor host is about 12.5%. Memory counts private committed bytes,
+including paged-out memory. I/O shows cumulative read/write bytes for the
+current run, including exited child processes; it measures Windows process
+I/O rather than physical block-device traffic. PIDS counts active processes,
+including `exec` children and the container's relay. Shared host services and
+the supervisor are excluded.
+
+`--format` accepts `table` (the default), `table TEMPLATE`, `json` (JSON Lines),
+or a Go template. Fields are `.Container`, `.ID`, `.Name`, `.CPUPerc`,
+`.MemUsage`, `.IO`, and `.PIDs`; `{{json .}}` also emits JSON. Values are
+formatted strings, using the same units as the table. `.Container` preserves
+the supplied selector, or uses the displayed ID when no selectors were given.
+Tables refresh in place on a console; redirected output and bare templates
+append each sample without terminal escapes.
+
+Stats follows restarts, resetting its counters and CPU baseline. Newly
+discovered runs show `--` for CPU until a second sample is available. Without
+selectors, stats keeps discovering new containers even when none are running;
+with selectors, it finishes when all selected containers have been removed.
+Ctrl+C exits with code 130 and leaves workloads running. Existing supervisors
+without `State.StatsProtocol` must be stopped and started with the current
+binary before stats is available. See [stats limits](docs/gaps.md#container-stats).
+
+`top CONTAINER` (also `container top`) takes one process snapshot of a running
+or paused container. It lists the main process, descendants, `exec` processes,
+and any relay in the container's job; host services and the supervisor are excluded.
+Rows are sorted by numeric host PID. The default columns are `PID`, `PPID`,
+`TIME`, and `COMMAND`. PPID is the native parent PID, which can refer to a process
+outside the container. TIME is cumulative user/kernel CPU time in
+`HH:MM:SS.mmm`, with hours allowed to exceed 99. Commands are not truncated;
+table output escapes control characters. If details are unavailable, COMMAND
+falls back to the executable name and PPID/TIME display `--`.
+
+```powershell
+quasidock top worker
+quasidock container top worker --format json
+quasidock top --format '{{.PID}} {{.Command}}' worker
+```
+
+`--format` accepts `table` (the default), `table TEMPLATE`, `json` (JSON Lines),
+or a Go template. String fields are `.PID`, `.PPID`, `.Time`, and `.Command`;
+`{{json .}}` also emits JSON. JSON and plain templates preserve original command
+text. Linux `ps` arguments, multiple container selectors, and stopped containers
+are unsupported. Collection is best effort while applications run; processes
+that exit during collection can be omitted. A container exit, removal, or restart
+during the request fails without printing a partial snapshot. Top leaves paused
+containers paused and does not follow replacement runs. Requests time out after
+five seconds; Ctrl+C returns 130 without affecting the container. Existing
+supervisors without `State.TopProtocol` must be stopped and started with the
+current binary before top is available.
+
+`events` (also `system events`) follows new container events. `--since` first
+replays matching history, then follows; each store retains its latest **256**
+events across CLI invocations. `--until` ends the stream at a deadline, or
+queries history and exits when that deadline is in the past. Ctrl+C exits with
+code 130. Use two terminals to watch events while running container commands:
+
+```powershell
+quasidock events
+quasidock events --since 1h --until 0s --filter event=die --format json
+quasidock events --since 10m --filter container=worker --format '{{.Action}} {{.Actor.ID}}'
+```
+
+Times accept Unix seconds (with optional fractional seconds), RFC3339 timestamps,
+local dates or date-times, and Go durations such as `1h30m`. Positive durations
+refer to the past, relative to command startup; offset-free dates use the local
+timezone. `--since` is inclusive and `--until` is exclusive. Without `--since`,
+only events after subscription are shown, including when `--until` is supplied.
+
+Repeatable `-f` / `--filter KEY=VALUE` accepts `event` (exact action), `container`
+(case-insensitive exact name, full ID, or hex prefix of at least two characters),
+`image` (exact recorded reference or manifest digest), and `type=container`.
+Same-key values use OR; different keys use AND. Filters also match removed
+containers. Default output includes a UTC timestamp, full container ID, and
+sorted attributes. `--format json` or `--format '{{json .}}'` prints JSON Lines;
+other `--format` values are Go templates.
+
+Recorded actions are `create`, `start`, `die`, `destroy`, `pause`, `unpause`,
+`kill`, `stop`, `restart`, `exec_create`, `exec_start`, and `exec_die`. Exit events
+include `exitCode`; kill events include signal `9` or `15`; exec events share an
+`execID`. Idempotent start/stop commands add no events. See
+[event recording limits](docs/gaps.md#container-events) for retention, crash
+recovery, and compatibility details.
 
 `-f` / `--filter KEY=VALUE` supports `id` (full ID or prefix), `name`
 (case-sensitive regular expression, matching with or without the leading `/`),
@@ -315,6 +464,35 @@ outside `${data}` are excluded. A mount covering `${data}` produces empty output
 Diff supports created, running, paused, and exited containers; a live scan is
 best effort and does not pause the application. See
 [persistent storage](docs/persistent-storage.md).
+
+`cp SOURCE DESTINATION` (also `container cp`) copies regular files and directories
+between the host and a container. Use `CONTAINER:PATH` for one endpoint; `/` means
+`${data}`, and relative container paths use the same root. Declared volumes and
+bind mounts are included even before the first start or after exit. Running
+containers keep running; paused containers stay paused.
+
+```powershell
+quasidock cp .\settings.json node-demo:/home/settings.json
+quasidock container cp node-demo:/home/settings.json .\settings-copy.json
+quasidock cp '.\project\.' node-demo:/home
+```
+
+Directories copy recursively; a source ending in `/.` copies its contents into
+the destination. Existing files are replaced and directories are merged without
+deleting unrelated files. Destination parents must exist. `-` reads or writes a
+plain tar stream; tar input requires an existing destination directory and is
+fully validated before destination updates. For binary streams in Windows shells,
+use a shell that preserves native binary pipelines, or `cmd /c` redirection:
+
+```powershell
+cmd /c "quasidock cp node-demo:/home - > home.tar"
+cmd /c "quasidock cp - node-demo:/home < home.tar"
+```
+
+Copying preserves modification times and inherits destination security settings.
+Links, ownership/ACL preservation, compressed tar input, and progress flags are
+unsupported. See [copy behavior and limits](docs/persistent-storage.md#copy-files)
+for Windows paths, failure handling, and mounted storage.
 
 `commit [OPTIONS] CONTAINER [REPOSITORY[:TAG]]` saves a runnable image with an
 independent copy of private data and declared HKCU state. Running containers

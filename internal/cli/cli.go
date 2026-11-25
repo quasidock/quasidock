@@ -35,9 +35,15 @@ Docker-style container commands:
                                        create a container without starting it; print its ID
   container ls | ps [options]
                                        list running containers (or all with -a)
+  container stats | stats [options] [CONTAINER...]
+                                       stream CPU, private memory, I/O and process counts
+  container top | top [--format table|json|TEMPLATE] CONTAINER
+                                       list processes once, including exec commands
   container inspect | inspect [-f TEMPLATE] NAME|ID [NAME|ID...]
                                        inspect containers or images (JSON by default)
   container diff | diff CONTAINER      list additions to private data; exclude mounts
+  container cp | cp SOURCE DESTINATION copy files/folders between container data and host
+                                       use CONTAINER:PATH; - streams a tar archive
   container commit | commit [options] CONTAINER [REPOSITORY[:TAG]]
                                        capture private data and configuration as an image
   container logs | logs [-f|--follow] [-n|--tail LINES] CONTAINER
@@ -62,11 +68,14 @@ Docker-style container commands:
                                        remove one or more containers
   container prune                      remove all stopped containers
   run [options] IMAGE [COMMAND] [ARG...] run an image in a new container
+  system events | events [options]     follow container events or replay retained history
 
 Docker-style image commands:
   image ls | images [-q|--quiet]       list cached image references
   image inspect [-f TEMPLATE] IMAGE [IMAGE...]
                                        inspect local images (JSON by default)
+  image history | history [options] IMAGE
+                                       show local app, runtime and data layers
   image pull | pull [--lazy] <image>   cache an image, without prompting
   image tag | tag SOURCE TARGET       name a cached image; an omitted tag is latest
   image push | push [--sources] IMAGE  publish the exact local image
@@ -114,6 +123,30 @@ ps/container ls options:
   -s, --size                         private-data file bytes, excluding mounted storage
   --no-trunc                         show full IDs and recorded commands
 
+stats/container stats options:
+  -a, --all                          include created and exited containers
+  --no-stream                        sample once and exit (after one second)
+  --no-trunc                         show full container IDs
+  --format table|json|TEMPLATE        table, JSON Lines, or a Go template
+
+top/container top options:
+  --format table|json|TEMPLATE        table, JSON Lines, or a Go template
+                                     fields: PID, PPID, Time, Command
+
+history/image history options:
+  -q, --quiet                        print image IDs only (overrides --format)
+  --no-trunc                         show full IDs and layer descriptions
+  -H, --human[=true|false]            human-readable sizes and dates (default: true)
+  --format table|json|TEMPLATE        table, JSON Lines, or a Go template
+                                     fields: ID, CreatedAt, CreatedSince, CreatedBy,
+                                     Size, Comment, LayerDigest, Author
+
+events/system events options:
+  --since TIME                       replay retained events since TIME, then follow
+  --until TIME                       stop at TIME (past values query history only)
+  -f, --filter KEY=VALUE              event, container, image, or type=container
+  --format json|TEMPLATE              JSON Lines or a Go template (default: text)
+
 exec options (before CONTAINER):
   -d, --detach                        return after launch; discard command output
   -i, --interactive                   forward STDIN and EOF
@@ -147,6 +180,8 @@ QUASIDOCK_REGISTRY changes the default registry (ghcr.io/quasidock/quasidock).
 A bare cached app ID selects its last successful build/pull; full sha256 IDs
 select local manifests. Explicit names and tags select exactly that reference.
 Image IDs are manifest digests. images -q prints full IDs; inspect is local-only.
+history is local-only; CREATED BY describes current layers, not build commands.
+history --human=false prints UTC timestamps and byte counts; unknown dates are --.
 save writes tar to stdout by default; load reads stdin by default (use -o/-i on Windows).
 save/load are offline; incomplete lazy images must be fully pulled before saving.
 load preserves existing app defaults; conflicting names require --force.
@@ -155,6 +190,8 @@ create saves configuration without launching; start defaults to background.
 ps filters repeat (same key: OR; different keys: AND); status includes all states.
 ps --last values <= 0 leave results unlimited with normal visibility rules.
 ps --size includes copied image seed files, excludes logs, and has no virtual total.
+top accepts running or paused containers; TIME is cumulative CPU time, COMMAND is full.
+top does not accept Linux ps arguments; unavailable details display --.
 diff lists A/C/D /PATH relative to image data; mounts are excluded.
 commit supports --pause=false, -a/--author, -m/--message and -c/--change.
 --change supports CMD/ENTRYPOINT JSON arrays, ENV, WORKDIR and LABEL.
@@ -759,6 +796,7 @@ func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
 		}
 		ctx.Store = st
 		ctx.Store.Verbose = ctx.Verbose
+		ctx.Store.EventWarnings = ctx.Stderr
 		return run.Supervise(ctx, rest[1], rest[2], len(rest) == 4)
 	}
 	if cmd == "login" {
@@ -790,7 +828,7 @@ func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
 		return 0, nil
 	}
 	switch cmd {
-	case "convert", "build", "volume", "container", "create", "commit", "ps", "diff", "exec", "attach", "start", "restart", "pause", "unpause", "kill", "stop", "rm", "logs", "image", "images", "inspect", "tag", "pull", "push", "save", "load", "rmi", "run", "search", "trust", "signature", "prune", "repair", "grants":
+	case "top", "stats", "events", "system", "convert", "build", "volume", "container", "create", "commit", "ps", "diff", "cp", "exec", "attach", "start", "restart", "pause", "unpause", "kill", "stop", "rm", "logs", "image", "images", "inspect", "history", "tag", "pull", "push", "save", "load", "rmi", "run", "search", "trust", "signature", "prune", "repair", "grants":
 	default:
 		return usageError()
 	}
@@ -801,8 +839,16 @@ func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
 	}
 	ctx.Store = st
 	ctx.Store.Verbose = ctx.Verbose
+	ctx.Store.EventWarnings = ctx.Stderr
 
 	switch cmd {
+	case "events":
+		return eventsCommand(ctx, rest)
+	case "system":
+		if len(rest) == 0 || rest[0] != "events" {
+			return 1, errors.New("usage: quasidock system events [OPTIONS]")
+		}
+		return eventsCommand(ctx, rest[1:])
 	case "volume":
 		return volumeCommand(ctx, rest)
 	case "convert":
@@ -813,7 +859,7 @@ func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
 		return execCommand(ctx, rest)
 	case "ps":
 		return containerCommand(ctx, append([]string{"ls"}, rest...))
-	case "create", "commit", "diff", "attach", "start", "restart", "pause", "unpause", "kill", "stop", "rm", "logs":
+	case "top", "stats", "create", "commit", "diff", "cp", "attach", "start", "restart", "pause", "unpause", "kill", "stop", "rm", "logs":
 		return containerCommand(ctx, append([]string{cmd}, rest...))
 	case "inspect":
 		return inspectAny(ctx, rest)
@@ -821,7 +867,7 @@ func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
 		return imageCommand(ctx, rest)
 	case "images":
 		return imageCommand(ctx, append([]string{"ls"}, rest...))
-	case "tag", "pull", "push", "save", "load":
+	case "history", "tag", "pull", "push", "save", "load":
 		return imageCommand(ctx, append([]string{cmd}, rest...))
 	case "rmi":
 		return imageCommand(ctx, append([]string{"rm"}, rest...))

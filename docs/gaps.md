@@ -5,6 +5,64 @@ Known limitations, platform constraints, and incomplete features in Quasidock
 
 ## Runs, sandboxes, and grants
 
+### Container stats
+
+`stats` / `container stats` reports the resources of the Windows Job Object,
+including nested `exec` jobs and the container's relay, but excluding its
+supervisor and shared host services. PIDS counts processes rather than threads.
+CPU is normalized to all host logical processors. Memory is private committed
+memory, not resident RAM or Docker's private working set. There are no memory
+limit or percentage columns, network counters, or historical samples.
+
+I/O is cumulative Windows process read/write traffic, which can include file,
+pipe, and device I/O; it is not physical block-device accounting. CPU and I/O
+include exited descendants during the current run and reset on restart. Stopped
+containers show zero metrics, not their previous run's totals.
+
+Memory is a point-in-time sum of process counters. Processes can start or exit
+during enumeration, so samples are not atomic; exited processes are skipped,
+while other query errors fail the command. CPU shows `--` until there are two
+samples from the same run. A run replaced during sampling is discarded and
+discovered again on the next refresh. Old live supervisors without
+`State.StatsProtocol` require a stop/start with the current binary. JSON output
+uses formatted strings and Quasidock's `.IO` field rather than Docker's `.NetIO`
+or `.BlockIO` fields.
+
+### Container events
+
+`events` / `system events` records container lifecycle and exec actions only.
+Image, volume, attach/detach, and commit actions are not recorded. Actual pause
+changes during commit capture and automatic shutdown resumes do produce
+`pause` / `unpause` events. Explicit successful `stop` and `restart` commands
+produce their respective actions; shutdown inside restart or forced removal does
+not add a `stop` action. An admitted exec whose process cannot start may produce
+only `exec_create`; rejected requests produce no exec events. Failed container
+launches produce neither `start` nor `die`.
+
+Each store retains its latest 256 events, regardless of filters. Older history
+is unavailable; a follower that falls behind warns and resumes from the oldest
+retained entry. Events are observational: container state and the journal are
+not updated transactionally. Event-write failures warn on stderr while preserving
+the operation's result, so history can have gaps. Corrupt or unreadable journals
+fail event readers and are not silently overwritten by producers.
+
+Supervisors started by older binaries do not emit runtime events; stop and start
+those containers with the current binary. There is no historical backfill. Crash
+exits are recorded when existing container reconciliation next discovers them,
+with `reconciled=true` and the discovery timestamp; `events` does not itself scan
+container records for crashed supervisors. Signal attributes describe Windows
+TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
+
+### Other run limitations
+
+- **Container copy compatibility.** `cp` / `container cp` exposes `${data}` and
+  declared mounts, including stopped containers; it does not expose image/runtime
+  files or arbitrary host filesystem grants. Only regular files, directories,
+  and plain tar streams are supported. Links, special files, owner/ACL/attribute
+  preservation, compressed tar input, and progress flags are unsupported. Copies
+  keep live processes running and may fail on changed or locked files. Archives
+  are validated before application; later I/O failures can leave completed files
+  applied. See [copy files](persistent-storage.md#copy-files).
 - **Container listing compatibility.** `ps --filter` supports `id`, `name`,
   `status`, `exited`, `before`, and `since`; other filter keys are rejected.
   Status values are limited to `created`, `running`, `paused`, and `exited`.
@@ -159,6 +217,17 @@ Known limitations, platform constraints, and incomplete features in Quasidock
   to distinct image IDs.
 
 ## Registry, signing, and OCI
+
+- **Image history.** `history` / `image history` describes current layer
+  composition using existing metadata. `CREATED BY` values are synthesized;
+  recipe stages, commands, configuration-only build steps, and local build/pull/tag
+  timelines are not recorded. Builds normally lack creation timestamps; missing
+  or invalid optional dates display `--`. Recommits replace the data snapshot;
+  history does not traverse parents or show superseded snapshots. The reused
+  app's original image ID displays `<missing>`. Pinned runtime manifest IDs may
+  not be cached separately. Sizes count stored bytes per descriptor occurrence,
+  excluding config bytes. Platform selection is unsupported. See
+  [image history](../README.md#image-history).
 
 - **Catalog and search.** `quasidock search` queries only the configured
   registry's `catalog` image (`ghcr.io/quasidock/quasidock` or `QUASIDOCK_REGISTRY`);
