@@ -817,6 +817,23 @@ eStargz file listing, and `image cat IMAGE PATH` to read a file. Search, login,
 trust, signatures, grants, repair, and maintenance pruning remain available.
 Run `quasidock help` for supported commands.
 
+From an elevated PowerShell session, use `quasidock network create NAME` to
+provision a private Windows virtual network, `quasidock network ls` to list
+the host's HNS networks, and `quasidock network inspect NAME` to view live
+network properties as JSON. Use a full GUID or a name to select a network.
+`quasidock network inspect -f '{{.Id}}' NAME` prints just the GUID.
+Use `quasidock network connect NETWORK CONTAINER` to configure a stopped
+container for a private network. Start it from a regular PowerShell session
+and approve the Windows network helper when prompted. During that run,
+`network connect` and `network disconnect NETWORK CONTAINER` take effect live.
+Container inspection shows saved memberships and the running IPv4 addresses.
+Use `quasidock network rm NAME` to remove an unused private network, or
+`quasidock network prune --dry-run` to preview cleanup of unused private
+networks created in the current store. Run `quasidock network prune` to remove
+those networks. Run both commands from elevated PowerShell with the same
+`QUASIDOCK_HOME` used for network setup.
+[Host networking guide](docs/networking.md#host-network-management)
+
 Pull reports signature status and permissions. With a matching trust key, missing
 signatures warn and invalid signatures are rejected. Without a matching key,
 images are reported as unchecked. Explicit and automatic pull use the same path.
