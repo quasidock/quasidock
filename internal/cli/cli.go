@@ -67,7 +67,7 @@ Docker-style container commands:
   container start | start [-a|--attach] [-i|--interactive] [--sig-proxy=false] [--detach-keys KEYS] CONTAINER [CONTAINER...]
                                        start containers; -a/-i attaches to one container
   container restart | restart [-t|--time SECONDS] CONTAINER [CONTAINER...]
-                                       restart containers (default grace: 10 seconds)
+                                       restart containers using their saved shutdown settings
   container pause | pause CONTAINER [CONTAINER...]
                                        freeze all processes in running containers
   container unpause | unpause CONTAINER [CONTAINER...]
@@ -75,9 +75,11 @@ Docker-style container commands:
   container kill | kill [-s|--signal KILL|TERM] CONTAINER [CONTAINER...]
                                        kill a process tree, or request graceful shutdown
   container stop | stop [-t|--time SECONDS] CONTAINER [CONTAINER...]
-                                       stop one or more running containers
-  container rm | rm [-f|--force] CONTAINER [CONTAINER...]
-                                       remove one or more containers
+                                       stop containers using their saved shutdown settings
+  container rm | rm [-f|--force] [-v|--volumes] CONTAINER [CONTAINER...]
+                                       remove containers and optionally their anonymous volumes
+  container rm | rm --link SOURCE/ALIAS [SOURCE/ALIAS...]
+                                       remove saved container links
   container prune                      remove all stopped containers
   run [options] IMAGE [COMMAND] [ARG...] run an image in a new container
 
@@ -91,7 +93,9 @@ System commands:
                                        remove stopped containers, unused images, and build cache
 
 Docker-style image commands:
-  image ls | images [-q|--quiet]       list cached image references
+  image ls | images [-a|--all] [-q|--quiet] [--digests] [--no-trunc]
+                    [-f|--filter KEY=VALUE]... [--format table|json|TEMPLATE]
+                                       list named images and app defaults (--all includes unnamed images)
   image inspect [-f TEMPLATE] IMAGE [IMAGE...]
                                        inspect local images (JSON by default)
   image history | history [options] IMAGE
@@ -122,11 +126,14 @@ Windows host networking:
   network prune [--dry-run]            remove unused private networks tracked in this store (elevated)
 
 Persistent storage:
-  volume create NAME                 create a reusable named volume
-  volume ls [-q]                     list local volumes
+  volume create [--label KEY[=VALUE]]... NAME
+                                     create a reusable named volume
+  volume ls | volume list [-q|--quiet] [-f|--filter KEY=VALUE]... [--format table|json|TEMPLATE]
+                                     list local volumes
   volume inspect [-f TEMPLATE] NAME [NAME...]
-  volume rm NAME [NAME...]            remove unreferenced named volumes
-  volume prune [--dry-run]            collect unreferenced named volumes
+  volume rm NAME [NAME...]            remove unreferenced volumes
+  volume prune [-a|--all] [-f|--force] [--dry-run] [--filter FILTER]...
+                                     collect unused anonymous volumes by default
 
 Quasidock extensions:
   convert [CONTEXT] [-f DOCKERFILE] [-o RECIPE] [--target NAME] [--base IMAGE] [--stage-base NAME_OR_INDEX=IMAGE]...
@@ -196,6 +203,9 @@ run/create options (before IMAGE; create rejects -d/--detach):
   -m, --memory SIZE                    committed-memory limit; 0 removes the limit
   --pids-limit N                       process limit; 0 or -1 removes the limit
   --restart POLICY                     no, on-failure[:N], always, or unless-stopped
+  --stop-signal KILL|TERM              signal for stop and restart (default: TERM)
+  --stop-timeout SECONDS               grace period for stop and restart (default: 10)
+                                       0 forces termination; -1 waits indefinitely
   --name NAME                         assign a name to the container
   --rm                                automatically remove the container when it exits
   -d, --detach                        run container in background and print container ID
@@ -203,11 +213,17 @@ run/create options (before IMAGE; create rejects -d/--detach):
   -t, --tty                           allocate a pseudo-TTY flag on container config
   --pull=missing|always|never          default: missing; failed pulls never use stale images
   --entrypoint=COMMAND                override the entrypoint and clear the default cmd
+  -w, --workdir DIR                   set an existing startup directory
+  -u, --user ACCOUNT                  require the current Windows account name or SID
   -e, --env NAME[=VALUE]               set or inherit an environment variable
+  --env-file FILE                     load environment entries; repeatable
+  -l, --label KEY[=VALUE]              set container metadata; repeatable
+  --label-file FILE                   load container labels; repeatable
   -p, --publish [IP:]HOST_PORT:PORT    publish TCP; PORT may be a service name
                                        PORT alone or an empty/zero HOST_PORT allocates one
                                        defaults to loopback; repeat for multiple bindings
-  -v, --volume SOURCE:TARGET[:rw]      mount at ${data} or a data subpath
+  -v, --volume [SOURCE:]TARGET[:rw]    mount at ${data} or a data subpath
+  --link TARGET[:ALIAS]               link to a container's declared TCP services
   --mount type=volume|bind,source=SOURCE,target=TARGET
                                        mount a writable local NTFS directory
   --sandbox=soft|low|appcontainer      choose the Windows sandbox (default: image, then low)
@@ -222,7 +238,10 @@ Images use registry/repository[:tag][@sha256:...], or app-id[:tag][@digest].
 QUASIDOCK_REGISTRY changes the default registry (ghcr.io/quasidock/quasidock).
 A bare cached app ID selects its last successful build/pull; full sha256 IDs
 select local manifests. Explicit names and tags select exactly that reference.
-Image IDs are manifest digests. images -q prints full IDs; inspect is local-only.
+Image IDs are manifest digests. images --digests adds a full digest column.
+images --no-trunc prints full image IDs, and images -q prints only full IDs.
+Use images --all -q for the full local image inventory or images --help for filter and format details.
+Inspect is local-only.
 history is local-only; CREATED BY describes current layers, not build commands.
 history --human=false prints UTC timestamps and byte counts; unknown dates are --.
 save writes tar to stdout by default; load reads stdin by default (use -o/-i on Windows).
@@ -235,6 +254,8 @@ update accepts --cpus, -m/--memory, --pids-limit and --restart; omitted settings
 Limits apply live and on future starts, including exec children and the relay.
 Restart policies cannot be combined with --rm; the default policy is no.
 Automatic recovery ends if the supervisor exits or Windows restarts; use start.
+stop and restart accept -t/--time to override the saved grace period.
+Ctrl+C cancels their wait and exits with status 130.
 Foreground run attaches through pipes and returns after its first payload exits.
 ps filters repeat (same key: OR; different keys: AND); status includes all states.
 ps --last values <= 0 leave results unlimited with normal visibility rules.
@@ -253,7 +274,8 @@ commit supports --pause=false, -a/--author, -m/--message and -c/--change.
 attach and start -a/-i use pipes; Ctrl+C forwards TERM, --sig-proxy=false detaches.
 Interactive -t console sessions detach with Ctrl+P, Ctrl+Q (override --detach-keys).
 Use an explicit command after IMAGE to replace the image's entrypoint and default cmd.
-Mount targets are ${data} or ${data}/PATH. Named volumes survive container removal.
+Mount targets are ${data} or ${data}/PATH. Omit the volume source to allocate an
+anonymous volume. Named volumes survive container removal.
 Read-only mounts, overlapping targets, and -p are not supported yet.
 
 Registry credentials use Windows Credential Manager, QUASIDOCK_REGISTRY_USERNAME /
@@ -379,36 +401,17 @@ func parseContainerOptions(ctx *context.Context, args []string, command string) 
 	args = append([]string(nil), args...)
 	parser := settingsParser{command: command}
 	var updates run.UpdateOptions
+	var envFiles, labelFiles, labels []string
 
 	flags := []string{"rm", "detach", "interactive", "tty", "verbose", "ephemeral"}
 	i := 0
 	for i < len(args) {
 		args[i] = memoryOption(args[i])
-		if args[i] == "-p" {
-			args[i] = "--publish"
-		} else if strings.HasPrefix(args[i], "-p=") {
-			args[i] = "--publish=" + args[i][3:]
-		} else if strings.HasPrefix(args[i], "-p") {
-			args[i] = "--publish=" + args[i][2:]
-		}
 		if args[i] == "--" {
 			i++
 			break
 		}
-		if args[i] == "-v" {
-			args[i] = "--volume"
-		} else if strings.HasPrefix(args[i], "-v=") {
-			args[i] = "--volume=" + args[i][3:]
-		} else if strings.HasPrefix(args[i], "-v") {
-			args[i] = "--volume=" + args[i][2:]
-		}
-		if args[i] == "-e" {
-			args[i] = "--env"
-		} else if strings.HasPrefix(args[i], "-e=") {
-			args[i] = "--env=" + args[i][3:]
-		} else if strings.HasPrefix(args[i], "-e") {
-			args[i] = "--env=" + args[i][2:]
-		}
+		args[i] = containerValueOption(args[i])
 		if !strings.HasPrefix(args[i], "--") {
 			if strings.HasPrefix(args[i], "-") {
 				if len(args[i]) > 1 {
@@ -464,6 +467,25 @@ func parseContainerOptions(ctx *context.Context, args []string, command string) 
 			if err := parseUpdateSetting(&updates, opt.Name, *opt.Value); err != nil {
 				return opts, err
 			}
+		case "stop-signal":
+			opts.StopSignal, err = run.ParseKillSignal(*opt.Value)
+			if err != nil {
+				return opts, fmt.Errorf("--stop-signal: %w", err)
+			}
+		case "stop-timeout":
+			opts.StopTimeout, err = parseStopTimeout("--stop-timeout", *opt.Value)
+			if err != nil {
+				return opts, err
+			}
+		case "link":
+			if opt.Value == nil {
+				return opts, errors.New("--link needs TARGET[:ALIAS]")
+			}
+			link, err := store.ParseLinkRequest(*opt.Value)
+			if err != nil {
+				return opts, err
+			}
+			opts.Links = append(opts.Links, link)
 		case "mount", "volume":
 			if opt.Value == nil {
 				return opts, errors.New("mount needs a value")
@@ -515,6 +537,26 @@ func parseContainerOptions(ctx *context.Context, args []string, command string) 
 			if opt.Value != nil {
 				opts.Entrypoint = opt.Value
 			}
+		case "workdir", "user", "env-file", "label-file":
+			value := *opt.Value
+			if value == "" || strings.ContainsRune(value, 0) {
+				return opts, fmt.Errorf("--%s needs a nonempty value without NUL", opt.Name)
+			}
+			switch opt.Name {
+			case "workdir":
+				opts.Workdir = value
+			case "user":
+				opts.User = value
+			case "env-file":
+				envFiles = append(envFiles, value)
+			case "label-file":
+				labelFiles = append(labelFiles, value)
+			}
+		case "label":
+			if !validMetadataKeyValue(*opt.Value) {
+				return opts, errors.New("--label expects KEY[=VALUE] with a nonempty key and no whitespace in the key or NUL characters")
+			}
+			labels = append(labels, *opt.Value)
 		case "command":
 			return opts, errors.New("--command was removed; use --entrypoint or a command after IMAGE")
 		case "pull":
@@ -553,6 +595,22 @@ func parseContainerOptions(ctx *context.Context, args []string, command string) 
 	}
 	if err := mounts.ValidateTargets(opts.Mounts); err != nil {
 		return opts, err
+	}
+	fileEnv, err := readContainerOptionFiles("env-file", envFiles)
+	if err != nil {
+		return opts, err
+	}
+	opts.Settings.Env = append(fileEnv, opts.Settings.Env...)
+	fileLabels, err := readContainerOptionFiles("label-file", labelFiles)
+	if err != nil {
+		return opts, err
+	}
+	if entries := append(fileLabels, labels...); len(entries) > 0 {
+		opts.Labels = make(map[string]string, len(entries))
+		for _, entry := range entries {
+			key, value, _ := strings.Cut(entry, "=")
+			opts.Labels[key] = value
+		}
 	}
 	return opts, nil
 }

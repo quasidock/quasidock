@@ -105,12 +105,18 @@ type Options struct {
 	Resources     store.ContainerResources
 	RestartPolicy store.RestartPolicy
 	Mounts        []mounts.Spec
+	Links         []store.LinkRequest
 	ID            string
 	Args          []string
 	Entrypoint    *string
 	Pull          string
 	Image         *store.Ref
 	Name          string
+	Workdir       string
+	User          string
+	Labels        map[string]string
+	StopSignal    KillSignal
+	StopTimeout   *int
 	Detach        bool
 	AutoRemove    bool
 	Interactive   bool
@@ -205,7 +211,9 @@ func Run(ctx *context.Context, opts Options) (uint32, error) {
 		if !ctx.Store.IsContainerRunning(created.ID) {
 			recordLaunchFailure(ctx.Store, created.ID, created.State.RunID, err)
 			if opts.AutoRemove {
-				_ = op.Remove()
+				if cleanupErr := removeStoppedContainer(ctx, created, op, true); cleanupErr != nil {
+					ctx.Note("warning: removing container %s: %v", created.ShortID(), cleanupErr)
+				}
 			}
 		}
 		return 1, err
@@ -537,6 +545,9 @@ func launchContainer(
 
 	network := effectiveNetworkGrant(settings, cfg.Permissions)
 	managed := len(created.HostConfig.Networks) != 0
+	if len(created.HostConfig.Links) != 0 && (managed || sandbox != oci.SandboxAppContainer || !network) {
+		return 1, false, errors.New("saved links require a network-enabled AppContainer source on the default network")
+	}
 	if managed {
 		if opts.networkHelper == nil {
 			return 1, false, errors.New("network-managed launch requires an authorized Windows network helper")
@@ -588,22 +599,15 @@ func launchContainer(
 	_ = os.MkdirAll(quickAccess, 0o755)
 	_ = os.MkdirAll(profile.Temp, 0o755)
 
-	cwd := profile.Home
-	if cwdGranted {
-		cwd = hostCwd
-	}
-	if cfg.Workdir != "" {
-		cwd = imageWorkdir(oci.Placeholders{App: img.DeployDir, Data: dataDir, Cache: filepath.Join(dataDir, "cache")}, cfg.Workdir)
-		info, err := os.Stat(cwd)
-		if err != nil {
+	cacheDir := filepath.Join(dataDir, "cache")
+	placeholders := oci.Placeholders{App: img.DeployDir, Data: dataDir, Cache: cacheDir}
+	cwd := defaultWorkdir(placeholders, cfg.Workdir, hostCwd, cwdGranted)
+	if created.RunSpec.Workdir == "" && cfg.Workdir != "" {
+		if err := checkWorkdir(cwd); err != nil {
 			return 1, false, fmt.Errorf("image workdir: %w", err)
-		}
-		if !info.IsDir() {
-			return 1, false, fmt.Errorf("image workdir %s is not a directory", cwd)
 		}
 	}
 
-	cacheDir := filepath.Join(dataDir, "cache")
 	if usesCache(cfg) {
 		_ = os.MkdirAll(cacheDir, 0o755)
 	}
@@ -673,18 +677,23 @@ func launchContainer(
 	defer published.Close()
 	uses := services.UsePlaceholders(targets)
 	rt := runtimeDirs(cfg, img.RuntimeDirs, dataDir, cacheDir, rootsFile, uses)
-	rootsPath := ""
 	if rootsFile != nil {
-		rootsPath = *rootsFile
+		placeholders.Roots = *rootsFile
 	}
-	placeholders := oci.Placeholders{
-		App:      img.DeployDir,
-		Data:     dataDir,
-		Cache:    cacheDir,
-		Roots:    rootsPath,
-		Runtimes: rt.dirs,
-		Services: services.Placeholders(servicePorts),
-		Uses:     uses,
+	placeholders.Runtimes = rt.dirs
+	placeholders.Services = services.Placeholders(servicePorts)
+	placeholders.Uses = uses
+
+	var overrideCwd string
+	if created.RunSpec.Workdir != "" {
+		overrideCwd, err = resolveWorkdir(placeholders, cwd, created.RunSpec.Workdir)
+		if err != nil {
+			return 1, false, fmt.Errorf("--workdir: %w", err)
+		}
+		if err := checkWorkdir(overrideCwd); err != nil {
+			return 1, false, fmt.Errorf("--workdir: %w", err)
+		}
+		cwd = overrideCwd
 	}
 
 	var appPath []string
@@ -697,7 +706,7 @@ func launchContainer(
 		appPath = append(appPath, pDirs...)
 	}
 
-	cmd, err := commandForRun(placeholders, cfg, opts, appPath, systemRoot)
+	cmd, err := commandForRun(placeholders, cfg, opts, appPath, systemRoot, overrideCwd)
 	if err != nil {
 		return 1, false, err
 	}
@@ -814,6 +823,16 @@ func launchContainer(
 			published.Ports = published.Direct
 		}
 	}
+	linkExe := ""
+	if !managed && (len(created.HostConfig.Links) != 0 || len(servicePorts) != 0 && created.HostConfig.PidsLimit != 1) {
+		linkExe = relayExe
+		if linkExe == "" {
+			linkExe, err = services.RelayExe(ctx.Store)
+			if err != nil && len(created.HostConfig.Links) != 0 {
+				return 1, false, fmt.Errorf("preparing link relay: %w", err)
+			}
+		}
+	}
 
 	if sandbox == oci.SandboxSoft {
 		if rid, err := acl.EffectiveLabel(exe); err == nil && rid != nil && *rid <= win32.SECURITY_MANDATORY_LOW_RID {
@@ -852,6 +871,8 @@ func launchContainer(
 		relayDir := ""
 		if relayExe != "" {
 			relayDir = filepath.Dir(relayExe)
+		} else if linkExe != "" {
+			relayDir = filepath.Dir(linkExe)
 		}
 		rootsPath := ""
 		if rootsFile != nil {
@@ -875,6 +896,9 @@ func launchContainer(
 			return 1, false, err
 		}
 		security = sec
+	}
+	if err := verifyContainerUser(token, created.RunSpec.UserSID); err != nil {
+		return 1, false, err
 	}
 
 	if sandbox != oci.SandboxSoft {
@@ -1017,28 +1041,84 @@ func launchContainer(
 		}
 	}
 
-	var relay win32.HANDLE
-	if relayExe != "" {
-		relay, err = startRelay(job, relayExe, published, forwards, security, token, envBlock)
+	closeLaunchPipes := func() {
+		win32.CloseHandle(outRead)
+		win32.CloseHandle(outWrite)
+		win32.CloseHandle(errRead)
+		win32.CloseHandle(errWrite)
+		if nulIn != 0 {
+			win32.CloseHandle(nulIn)
+		}
+	}
+	baseEnv := envVars
+	var links *linkRuntime
+	linksRequired := len(created.HostConfig.Links) != 0
+	if linkExe != "" {
+		var note func(string, ...any)
+		if ctx.Verbose {
+			note = func(format string, args ...any) { _, _ = fmt.Fprintf(logW, format+"\n", args...) }
+		}
+		links, err = prepareContainerLinks(ctx.Store, created, job, note)
 		if err != nil {
-			published.Close()
+			if linksRequired {
+				closeLaunchPipes()
+				return 1, false, fmt.Errorf("preparing link broker: %w", err)
+			}
+			publicationNote("note: link broker unavailable this run: %v", err)
+		}
+	}
+	var relay win32.HANDLE
+	startRelayExe := relayExe
+	if startRelayExe == "" && links != nil {
+		startRelayExe = linkExe
+	}
+	if startRelayExe != "" {
+		relay, err = startRelay(job, startRelayExe, published, forwards, links, security, token, envBlock)
+		// The relay now owns any successfully inherited listeners.
+		published.Close()
+		if err != nil {
+			if links != nil {
+				links.close()
+				links = nil
+			}
 			published.Ports = published.Direct
 			if len(created.HostConfig.PortBindings) > 0 {
-				win32.CloseHandle(outRead)
-				win32.CloseHandle(outWrite)
-				win32.CloseHandle(errRead)
-				win32.CloseHandle(errWrite)
-				if nulIn != 0 {
-					win32.CloseHandle(nulIn)
-				}
+				closeLaunchPipes()
 				return 1, false, fmt.Errorf("starting port relay: %w", err)
 			}
-			publicationNote("note: port relay did not start this run: %v", err)
+			if linksRequired {
+				closeLaunchPipes()
+				return 1, false, fmt.Errorf("starting link relay: %w", err)
+			}
+			if relayExe != "" {
+				publicationNote("note: port relay did not start this run: %v", err)
+			} else {
+				publicationNote("note: link broker unavailable this run: %v", err)
+			}
 		} else {
 			defer win32.CloseHandle(relay)
-			// The relay owns the inherited listeners from here. Keeping copies in
-			// the supervisor would leave dead listeners open if the relay exits.
-			published.Close()
+		}
+	}
+	if links != nil {
+		if err := links.start(relay, created, servicePorts); err != nil {
+			links.close()
+			links = nil
+			if relayExe == "" {
+				_ = win32.TerminateProcess(relay, 1)
+			}
+			if linksRequired {
+				closeLaunchPipes()
+				return 1, false, fmt.Errorf("starting link broker: %w", err)
+			}
+			publicationNote("note: link broker unavailable this run: %v", err)
+		} else {
+			defer links.close()
+			envVars = linkEnvironment(baseEnv, settings.Env, created.Name, links.routes)
+			envBlock, err = environment.EncodeBlock(envVars)
+			if err != nil {
+				closeLaunchPipes()
+				return 1, false, err
+			}
 		}
 	}
 
@@ -1122,6 +1202,7 @@ func launchContainer(
 	live := &execRuntime{
 		primary: hProcess, job: job, token: token, security: security,
 		env: envVars, cwd: cwd, systemRoot: systemRoot, placeholders: placeholders,
+		links: links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
 	}
 	live.network = runNetwork
 	live.commitContext, live.commitRecord = ctx, created
@@ -1166,6 +1247,9 @@ func launchContainer(
 			c.State.AttachProtocol = attachProtocol
 			c.State.WaitProtocol = waitProtocol
 		}
+		if links != nil {
+			c.State.LinkSupervisorPID = uint32(os.Getpid())
+		}
 		return nil
 	})
 	if stateErr != nil {
@@ -1178,7 +1262,10 @@ func launchContainer(
 		}
 		return 1, false, stateErr
 	}
-	if relay != 0 {
+	if links != nil {
+		close(links.ready)
+	}
+	if relay != 0 && relayExe != "" {
 		defer monitorPortRelay(ctx, created, relay, hProcess, published.Direct, func(format string, args ...any) {
 			_, _ = fmt.Fprintf(errDst, format+"\n", args...)
 		})()
@@ -1332,7 +1419,7 @@ func hostDir(ctx *context.Context) (string, error) {
 	return dir, nil
 }
 
-func startRelay(job win32.HANDLE, exe string, published *services.Published, forwards *forward.Forwards, appCaps *win32.SECURITY_CAPABILITIES, token win32.HANDLE, envBlock []uint16) (win32.HANDLE, error) {
+func startRelay(job win32.HANDLE, exe string, published *services.Published, forwards *forward.Forwards, links *linkRuntime, appCaps *win32.SECURITY_CAPABILITIES, token win32.HANDLE, envBlock []uint16) (win32.HANDLE, error) {
 	var handles []win32.HANDLE
 	var args []string
 	if published != nil {
@@ -1344,6 +1431,11 @@ func startRelay(job win32.HANDLE, exe string, published *services.Published, for
 	if forwards != nil {
 		handles = append(handles, forwards.RelayIn, forwards.RelayOut)
 		args = append(args, forwards.Args()...)
+	}
+	if links != nil {
+		linkHandles, linkArgs := links.relayOptions()
+		handles = append(handles, linkHandles...)
+		args = append(args, linkArgs...)
 	}
 	cmdLine := process.BuildCommandLine(exe, args)
 	var ownCaps win32.SECURITY_CAPABILITIES
@@ -1836,7 +1928,7 @@ func newCommand(exe string, args []string) Command {
 	}
 }
 
-func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []string, systemRoot string) (Command, error) {
+func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []string, systemRoot, overrideCwd string) (Command, error) {
 	var requested *string
 	args := opts.Args
 	explicitEntrypoint := opts.Entrypoint != nil
@@ -1848,7 +1940,7 @@ func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []s
 	} else if opts.Entrypoint != nil {
 		return Command{}, errors.New("empty --entrypoint needs a command after IMAGE")
 	}
-	cmd, err := resolveCommand(p, cfg, requested, explicitEntrypoint, path, systemRoot)
+	cmd, err := resolveCommand(p, cfg, requested, explicitEntrypoint, path, systemRoot, overrideCwd)
 	if err != nil {
 		return Command{}, err
 	}
@@ -1856,7 +1948,7 @@ func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []s
 	return cmd, nil
 }
 
-func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, requested *string, explicitEntrypoint bool, appPath []string, systemRoot string) (Command, error) {
+func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, requested *string, explicitEntrypoint bool, appPath []string, systemRoot, overrideCwd string) (Command, error) {
 	if requested == nil {
 		if config.FormatVersion == 4 {
 			command := config.Entrypoint
@@ -1889,12 +1981,12 @@ func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, request
 	if config.FormatVersion == 4 && strings.EqualFold(name, config.ID) && len(config.Entrypoint) == 0 && len(config.Cmd) > 0 {
 		config.Entrypoint = []string{config.Cmd[0]}
 		config.Cmd = nil
-		return resolveCommand(placeholders, config, nil, false, appPath, systemRoot)
+		return resolveCommand(placeholders, config, nil, false, appPath, systemRoot, "")
 	}
 	if len(config.Entrypoint) > 0 && (strings.EqualFold(name, config.ID) || (!explicitEntrypoint && len(config.Entrypoint) > 1 && strings.EqualFold(name, oci.CommandStem(config.Entrypoint[0])))) {
 		if config.FormatVersion == 4 {
 			config.Cmd = nil
-			return resolveCommand(placeholders, config, nil, false, appPath, systemRoot)
+			return resolveCommand(placeholders, config, nil, false, appPath, systemRoot, "")
 		}
 		cmdPath := placeholders.CommandPath(config.Entrypoint[0])
 		args := expandAll(placeholders, config.Entrypoint[1:])
@@ -1902,6 +1994,14 @@ func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, request
 	}
 	if oci.IsPlaceholderPath(name) {
 		name = placeholders.Expand(name)
+	}
+	if overrideCwd != "" && !filepath.IsAbs(name) {
+		if exe, ok := findExecCommand(overrideCwd, name, nil); ok {
+			return newCommand(exe, nil), nil
+		}
+		if strings.ContainsAny(name, `/\`) {
+			return Command{}, fmt.Errorf("command %q is not a file in workdir %q", name, overrideCwd)
+		}
 	}
 	var resolved string
 	var ok bool

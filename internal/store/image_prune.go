@@ -10,16 +10,8 @@ import (
 	"github.com/quasidock/quasidock/internal/oci"
 )
 
-// ImageLabelFilter matches a label's presence, or its exact value.
-type ImageLabelFilter struct {
-	Key, Value string
-	HasValue   bool
-}
-
-func (f ImageLabelFilter) matches(labels map[string]string) bool {
-	value, exists := labels[f.Key]
-	return exists && (!f.HasValue || value == f.Value)
-}
+// ImageLabelFilter matches a label on an image.
+type ImageLabelFilter = LabelFilter
 
 // ImagePruneOptions selects catalog images. Repeated values within each filter
 // key are ORed; different keys are ANDed. Until tests local cache age.
@@ -71,7 +63,7 @@ func (opts ImagePruneOptions) matchesLabels(labels map[string]string) bool {
 	}{{opts.Labels, false}, {opts.NotLabels, true}} {
 		matched := len(group.filters) == 0
 		for _, filter := range group.filters {
-			matched = matched || filter.matches(labels) != group.negate
+			matched = matched || filter.Matches(labels) != group.negate
 		}
 		if !matched {
 			return false

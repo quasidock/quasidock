@@ -78,7 +78,7 @@ go run ./scripts/build.go
 
 | Command | Alias | Purpose |
 |---|---|---|
-| `image ls` | `images` | List references; `-q` prints unique full IDs |
+| `image ls` | `images` | List images with optional `--filter` and `--format` |
 | `image history` | `history` | Show local app, runtime, and committed data layers |
 | `image inspect` | — | Local image JSON metadata, or `-f TEMPLATE` Go templates (`inspect` resolves containers first, then images) |
 | `image pull` | `pull` | Download and cache an image without prompting |
@@ -89,6 +89,42 @@ go run ./scripts/build.go
 | `image import` | `import` | Create an image from an export tar and app-config JSON; `--force` replaces a conflicting alias |
 | `image rm` | `rmi` | Untag a reference or remove a cached manifest |
 | `image prune` | — | Remove unused unnamed images; `--all` includes named images and app defaults |
+
+`images` and `image ls` show images with a local name or an app default.
+`-a` / `--all` includes every cached image in the local catalog. Unnamed
+images display `<none>` for both repository and tag. `--digests` adds a
+`DIGEST` column with full manifest digests, and `--no-trunc` expands the
+12-character image IDs to full manifest digests.
+
+`-q` / `--quiet` prints one full ID per selected image. Use `images -aq`
+or `images --all -q` to enumerate the full catalog in scripts.
+
+Use `-f KEY=VALUE` or `--filter KEY=VALUE` to narrow the list. Repeated values
+for the same key use OR. Different keys use AND.
+
+- `reference=GLOB` selects matching local aliases. A short pattern uses the
+  default registry, and a repository-only pattern matches all its aliases.
+- `dangling=true` selects images without a local name or app default, even
+  without `--all`. `dangling=false` selects images with a name or app default.
+- `label=KEY` checks for a label. `label=KEY=VALUE` checks its exact value.
+- `before=IMAGE` and `since=IMAGE` compare timestamps strictly. Targets can be
+  local references, app defaults, full digests, or unique 12-character IDs.
+  The comparison uses the OCI creation timestamp when available and falls back
+  to the first local cache time. Images without either timestamp are skipped,
+  and using one as a comparison target returns an error.
+
+`--format` accepts `table` (the default), `table TEMPLATE` with column headings,
+`json` (one JSON object per row), or a Go template without headings. Fields are
+`Repository`, `Tag`, `ID`, `Digest`, `Size`, `CreatedAt`, and `CreatedSince`.
+`Digest` is always the full manifest digest and `--no-trunc` expands `ID`.
+`CreatedAt` is a UTC timestamp and `CreatedSince` is the relative age. Both
+use the same timestamp as the time filters and show `--` when it is unknown.
+Templates support `{{json .}}`, and `--quiet` takes precedence over `--format`.
+
+```powershell
+quasidock images --filter 'reference=node:*' --format 'table {{.Tag}}\t{{.ID}}'
+quasidock images --filter 'dangling=true' --format json
+```
 
 References are `registry/repository[:tag][@sha256:...]`, or
 `app-id[:tag][@digest]` in the default registry. The default is
@@ -271,14 +307,14 @@ aliases require `--force`, and existing app defaults remain selected. See
 | `container attach` | `attach` | Attach to a background container's live output and optional stdin |
 | `container wait` | `wait` | Wait for container exits; print exit codes in argument order |
 | `container start` | `start` | Start existing containers; `-a` attaches output, `-i` also attaches saved stdin |
-| `container restart` | `restart` | Stop and start containers (`-t`/`--time SECONDS`, default 10s) |
+| `container restart` | `restart` | Stop and start containers using saved shutdown settings (`-t`/`--time SECONDS` overrides the timeout) |
 | `container rename` | `rename` | Change a container's name while preserving its ID and data |
 | `container update` | `update` | Change CPU, memory, process limits, and restart policy |
 | `container pause` | `pause` | Freeze all processes in running containers |
 | `container unpause` | `unpause` | Resume paused containers without restarting them |
 | `container kill` | `kill` | Immediately terminate process trees; `-s`/`--signal TERM` requests graceful shutdown |
-| `container stop` | `stop` | Stop running containers (`-t`/`--time SECONDS`, default 10s) |
-| `container rm` | `rm` | Remove containers (`-f`/`--force` stops running containers first) |
+| `container stop` | `stop` | Stop containers using saved shutdown settings (`-t`/`--time SECONDS` overrides the timeout) |
+| `container rm` | `rm` | Remove containers with optional force and [anonymous-volume cleanup](docs/persistent-storage.md#anonymous-volumes), or [remove a link](docs/networking.md#container-links) |
 | `container prune` | — | Remove all stopped containers |
 | `system events` | `events` | Follow container events; replay retained history with time filters |
 
@@ -481,10 +517,9 @@ mounts, and image references. Prune skips them.
 
 New `exec`, `attach`, and attached `start -a`/`-i` requests fail while paused;
 existing sessions stay connected and continue after unpause. Plain `start`
-leaves a paused container paused. `stop` and `restart` unpause before their
-grace period, and detached `kill --signal TERM` unpauses before signaling.
-Foreground TERM remains unsupported and leaves the container paused. KILL,
-zero-timeout stop/restart, and `rm -f` terminate frozen processes directly.
+leaves a paused container paused. `stop` and `restart` unpause when sending
+`TERM` with a grace period. `kill --signal TERM` also unpauses before signaling.
+KILL, zero-timeout stop/restart, and `rm -f` terminate frozen processes directly.
 Repeated pause or unpause requests report a state error, and neither command
 accepts stopped containers. Supervisors started by older binaries must be
 stopped and started with the current binary before pause is available.
@@ -540,19 +575,49 @@ Single-letter boolean flags before IMAGE can be combined (for example `-it`, or
 | `-m SIZE`, `--memory SIZE` | Limit job-wide committed memory; `0` removes the limit |
 | `--pids-limit N` | Limit processes, including exec children and the relay; `0` or `-1` removes the limit |
 | `--restart POLICY` | `no` (default), `on-failure[:N]`, `always`, or `unless-stopped`; incompatible with `--rm` |
-| `--rm` | Delete the container and its private data on exit; preserve mounted contents and mounted registry state |
+| `--stop-signal SIGNAL` | Initial signal for `stop` and `restart`, either `TERM` (default) or `KILL` |
+| `--stop-timeout SECONDS` | Grace period for `stop` and `restart` in whole seconds (default `10`). Use `0` to force termination immediately or `-1` to wait indefinitely after `TERM` |
+| `--rm` | Delete the container, its private data, and eligible anonymous volumes on exit |
 | `-d`, `--detach` | `run` only: supervise the container in the background and print its 64-hex container ID |
 | `-i`, `--interactive` | Enable stdin: forward it in foreground runs, or keep a supervisor-owned pipe open for later attachment in background runs (otherwise stdin is `\\.\NUL`) |
 | `-t`, `--tty` | Record TTY preference on container metadata (pipe-backed streams; no ConPTY yet) |
 | `--pull=missing` | Default: use the cached selection, or pull if missing |
 | `--pull=always` | Pull before creating or running; a failed pull fails the command |
 | `--pull=never` | Use only local images; a missing image is an error |
+| `-w DIR`, `--workdir DIR` | Start in an existing directory |
+| `-u ACCOUNT`, `--user ACCOUNT` | Require the current Windows account by name or SID |
 | `-e NAME=VALUE`, `--env NAME=VALUE` | Set a variable; the last setting wins |
 | `-e NAME`, `--env NAME` | Inherit a host variable, or unset it if absent |
+| `--env-file FILE` | Load environment entries from a file; repeatable |
+| `-l KEY[=VALUE]`, `--label KEY[=VALUE]` | Set a container label; a bare key has an empty value |
+| `--label-file FILE` | Load container labels from a file; repeatable |
 | `-p [IP:]HOST_PORT:PORT`, `--publish ...` | Publish TCP ports or named services; omit/zero HOST_PORT (or supply PORT alone) for an automatic port; repeatable; defaults to loopback |
-| `-v SOURCE:TARGET[:rw]`, `--volume SOURCE:TARGET[:rw]` | Mount a named volume or host directory at `${data}` or a data subpath |
+| `-v [SOURCE:]TARGET[:rw]`, `--volume [SOURCE:]TARGET[:rw]` | Mount a volume or host directory at `${data}` or a data subpath. Omit the source to create an anonymous volume |
 | `--mount type=volume\|bind,source=SOURCE,target=TARGET` | Explicitly select a writable directory mount |
+| `--link TARGET[:ALIAS]` | Access a container's declared TCP services from a network-enabled AppContainer on the default network |
 | `--verbose` | Print runtime diagnostics |
+
+```powershell
+quasidock create --name worker --workdir '${app}' --user (whoami) --env-file .\worker.env --label role=worker --label-file .\worker.labels node
+quasidock start worker
+```
+
+`--workdir` accepts absolute Windows paths and placeholders such as `${app}`
+and `${data}`. Relative paths use the normal startup directory, which is the
+image workdir, the granted host working directory, or the container home, in
+that order. The directory must exist when the container starts, after mounts
+are attached. Select filesystem access through the usual grants and mounts.
+An explicit relative command path is looked up from the selected directory.
+`--user` checks the account used for launch and uses the selected sandbox's
+normal token handling. `inspect` shows the requested account, the working
+directory (resolved after launch), and the merged container labels.
+
+Environment and label files use UTF-8, with one `KEY[=VALUE]` entry per line.
+Blank lines and lines starting with `#` after indentation are ignored. Values
+are literal, including quotes and inline `#`. Later files override earlier
+files, and direct flags take precedence over files. Container labels start
+with the image's labels. `create` and `run` read the files once and save the
+options, including inherited environment values, for later starts and restarts.
 
 Each `run` or `create` allocates an isolated container under `containers/<id>/`
 with its own `state.json` and `data/` directory. Launch creates `container.log`
@@ -719,13 +784,27 @@ container through the stop/start cycle, then automatic removal resumes on its
 next exit. It also retains the record if the replacement launch fails.
 
 `kill` defaults to `KILL` and waits for process-tree and runtime cleanup. `TERM`
-sends Ctrl+Break to a detached container's console process group and returns after
+sends Ctrl+Break to the container's console process group and returns after
 Windows accepts the request; applications may ignore it. TERM has no timeout or
 automatic escalation. Signals also accept `SIGKILL`/`9` and `SIGTERM`/`15`,
 case-insensitively. Foreground `run` uses a detached supervisor and pipe attachment;
-Ctrl+C forwards TERM. `stop` and `restart`
-wait their requested grace period before forcing termination; `-t 0` forces it
-immediately. Killing a stopped container is an error.
+Ctrl+C forwards TERM. Killing a stopped container is an error.
+
+`stop` and `restart` use the `--stop-signal` and `--stop-timeout` saved by
+`run` or `create`. Inspect shows explicitly saved values in `Config.StopSignal`
+and `Config.StopTimeout`. The default is `TERM` with a 10-second grace period.
+`-t` or `--time` overrides the saved timeout for that invocation, including when
+it targets several containers. The stop signal accepts the same values as
+`kill --signal`.
+
+`KILL` or a timeout of `0` terminates the job immediately. With a positive
+timeout, `stop` and `restart` send `TERM` and force termination if the container
+outlasts its grace period. With `-1`, they wait for the container to exit after
+delivering `TERM`. If Windows cannot deliver `TERM`, `-1` returns an error.
+The supervisor checks its console for the primary process before sending `TERM`.
+Containers running during an upgrade pick up this check on their next start.
+Ctrl+C cancels the wait with status `130` and releases the container operation
+lock. You can then use `stop -t 0` to terminate a container that ignored `TERM`.
 
 `wait CONTAINER [CONTAINER...]` (also `container wait`) watches all supplied
 containers concurrently and prints one decimal exit code per argument, in argument
@@ -818,7 +897,7 @@ quasidock system df --format '{{.Type}}: {{.Reclaimable}}'
 
 `system info` reports the Quasidock version, Windows build, architecture,
 logical CPUs, physical memory, store root, and registry. It counts unique
-local images, named volumes, tracked private networks, and containers by
+local images, volumes, tracked private networks, and containers by
 state. A stale supervisor is shown as exited while its saved container record
 continues to pin its image and volumes. Both reports work offline and run
 without elevation.
@@ -832,7 +911,7 @@ header. Verbose mode uses table output.
 Sizes use logical file lengths. Images include cached blobs, deployments, and
 local lazy-cache files. Shared bytes count once in the summary and are assigned
 to Images if build cache also needs them. Container sizes include private
-data, logs, and record metadata. Mount targets are excluded and named volume
+data, logs, and record metadata. Mount targets are excluded and volume
 files are counted in their own row. Scans skip reparse points and leave lazy
 files unhydrated. Orphaned content, legacy app data, temporary files, and
 store-wide metadata are outside the report.
@@ -842,8 +921,8 @@ containers have a live supervisor, and active volumes have a saved container
 reference or a live mount lease. Each reclaimable estimate uses the current
 references and leases for that row.
 The corresponding cleanup commands are `image prune --all`, `container prune`,
-`volume prune`, and `prune --downloads`. The build-cache estimate preserves all
-current image and container roots. Build-only streaming state can be collected
+`volume prune --all`, and `prune --downloads`. The build-cache estimate preserves
+all current image and container roots. Build-only streaming state can be collected
 by a subsequent `prune` after `prune --downloads` clears the build markers.
 `system df` waits for active builds before scanning, so the Build Cache row
 shows zero active entries. Live containers can still write files during the
@@ -865,7 +944,7 @@ quasidock system prune --networks --force
 The command prompts once before deletion. Use `-f` or `--force` to skip the
 prompt, or `--dry-run` to list candidates and estimated logical bytes. `-a` or
 `--all` also selects unused named images and app defaults. `--volumes` includes
-unused named volumes. `--networks` includes tracked, unused private networks
+unused volumes. `--networks` includes tracked, unused private networks
 and requires an elevated PowerShell session. Saved references, active leases,
 and Windows endpoints protect resources that are still in use.
 
