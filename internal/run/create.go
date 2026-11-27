@@ -3,6 +3,7 @@ package run
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 
@@ -52,6 +53,21 @@ func selectedImage(ctx *context.Context, opts Options) (*store.Ref, error) {
 // imminent launch; an empty one represents an intentionally unstarted container.
 // The caller holds the store lock until this record pins its image.
 func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cfg oci.AppConfig, runID string) (*store.ContainerRecord, error) {
+	if opts.StopSignal != "" && !opts.StopSignal.valid() {
+		return nil, fmt.Errorf("unsupported stop signal %q", opts.StopSignal)
+	}
+	if opts.StopTimeout != nil {
+		if err := ValidateStopTimeout(*opts.StopTimeout); err != nil {
+			return nil, err
+		}
+	}
+	if len(opts.Links) != 0 && (SandboxOf(opts.Settings, cfg.Permissions) != oci.SandboxAppContainer || !effectiveNetworkGrant(opts.Settings, cfg.Permissions)) {
+		return nil, errors.New("--link requires an AppContainer source with image network permission or --share=network")
+	}
+	userSID, err := resolveContainerUser(opts.User)
+	if err != nil {
+		return nil, err
+	}
 	bindings, err := services.NormalizePublishing(cfg, opts.Publish, opts.Settings.Ports)
 	if err != nil {
 		return nil, err
@@ -82,6 +98,12 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 	if opts.Settings.Sandbox != nil {
 		sandboxStr = string(*opts.Settings.Sandbox)
 	}
+	labels := maps.Clone(cfg.Labels)
+	if labels == nil {
+		labels = maps.Clone(opts.Labels)
+	} else {
+		maps.Copy(labels, opts.Labels)
+	}
 	rec := store.ContainerRecord{
 		Image:      selected.Manifest,
 		ImageRef:   imageRef,
@@ -93,6 +115,11 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			Image:       imageRef,
 			Cmd:         append([]string(nil), opts.Args...),
 			Env:         append([]string(nil), opts.Settings.Env...),
+			WorkingDir:  opts.Workdir,
+			User:        opts.User,
+			Labels:      labels,
+			StopSignal:  string(opts.StopSignal),
+			StopTimeout: opts.StopTimeout,
 			Tty:         opts.TTY,
 			AttachStdin: runID != "" && !opts.Detach && opts.Interactive,
 			OpenStdin:   opts.Interactive,
@@ -115,11 +142,13 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			Entrypoint: opts.Entrypoint,
 			Env:        append([]string(nil), opts.Settings.Env...),
 			HostCwd:    hostCwd,
+			Workdir:    opts.Workdir,
+			UserSID:    userSID,
 		},
 	}
 	if opts.Entrypoint != nil {
 		rec.Config.Entrypoint = []string{*opts.Entrypoint}
 	}
 	snapshotInheritedEnv(ctx.Env, &rec.RunSpec)
-	return ctx.Store.CreateContainer(opts.Name, rec, ctx.Store.SeedContainerData)
+	return ctx.Store.CreateContainerWithLinks(opts.Name, rec, opts.Links, ctx.Store.SeedContainerData)
 }

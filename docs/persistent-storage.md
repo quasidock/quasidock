@@ -26,7 +26,7 @@ can be CSV-quoted, for example `'type=bind,"source=C:\work, files",target=${data
 Mounts support writable directories on local NTFS volumes. Destinations are
 `${data}` or `${data}/PATH`; multiple destinations must be disjoint. A root mount
 cannot be combined with subpath mounts. Arbitrary absolute destinations, read-only
-mounts, files, remote shares, anonymous volumes, and volume drivers are unsupported.
+mounts, files, remote shares, and volume drivers are unsupported.
 Mounts do not copy image files into new volumes. Multiple running containers may
 share storage; applications coordinate their concurrent writes. Existing HKCU key
 conflicts still apply when containers use different backing registry directories.
@@ -34,15 +34,82 @@ conflicts still apply when containers use different backing registry directories
 Container inspection includes normalized `HostConfig.Mounts` and resolved
 `Mounts` with `Type`, `Name` (for volumes), `Source`, `Destination`, and `RW`.
 Named volumes live under `volumes/<name>/data`, separate from container metadata.
-Any retained container record pins its named volumes, including exited containers
+Any retained container record pins its volumes, including exited containers
 and failed launches. Remove those containers before removing their volumes.
 
 `--rm`, `rm`, `container prune`, image removal, and ordinary `prune` (including
-`--data`) preserve named volumes and bind contents. Use `volume rm NAME...` or
-`volume prune` to delete unreferenced named volumes; `volume prune --dry-run`
-reports candidates without deleting them. Bind contents are never collected.
+`--data`) preserve named volumes and bind contents. Use `volume rm NAME...`
+to remove specific unused volumes. Use `volume prune --all` to collect unused
+named and anonymous volumes. `volume prune --dry-run` previews candidates.
+Volume cleanup preserves host bind contents.
 `repair` restores mount permissions left behind after a supervisor crash while
 preserving access required by live consumers.
+
+## Filter and format volume listings
+
+Set labels on first creation with repeatable `--label KEY[=VALUE]` options
+before the name. A bare key sets an empty value. For repeated keys, the last
+value wins. Creating an existing volume again prints its name and keeps its
+saved labels. Use `volume inspect NAME` to see the labels.
+
+```powershell
+quasidock volume create --label team=build --label cached build-cache
+quasidock volume ls --filter 'name=^build-' --filter 'label=team=build'
+quasidock volume list --filter dangling=true --format json
+quasidock volume ls --format 'table {{.Name}}\t{{.Labels}}'
+```
+
+`-f` and `--filter` accept `name=REGEXP` (case-sensitive), `driver=DRIVER`
+(currently `local`), `dangling=true|false` (also `1` or `0`), and
+`label=KEY[=VALUE]`. Labels match by exact key and, when supplied, exact
+value. Repeated values for the same filter key use OR. Different keys use AND.
+Dangling volumes have no references in saved container records, including
+stopped containers. Volume deletion also checks live mount grants.
+
+`--format table` selects the default table, and `table TEMPLATE` adds headers
+to a custom table. A plain Go template renders once per matching volume.
+`--format json` emits one JSON object per line. Fields are `Name`, `Driver`,
+`Scope` (`local`), `Mountpoint`, `CreatedAt`, `Anonymous`, and `Labels`.
+`Labels` is a map. Use `{{.Label "key"}}` to look up a label and use its key
+as the column heading in a custom table. Use `{{json .}}` to encode a row.
+`-q` and `--quiet` take precedence over formatting and print only matching names.
+
+## Anonymous volumes
+
+Omit the source to allocate a volume with a generated name. Use the same syntax
+with `run` or `create`.
+
+```powershell
+quasidock create --name worker -v '${data}/work' node
+quasidock create --name other --mount 'type=volume,target=${data}/work' node
+quasidock rm --volumes worker other
+```
+
+Use `rm -v` or `rm --volumes` to remove the container and its anonymous
+volumes. Add `-f` to stop a running container first. Plain `rm` retains its
+volumes. Automatic `run --rm` cleanup also removes eligible anonymous volumes.
+Any saved reference or live mount grant keeps a volume. A volume mounted
+explicitly by its generated name is treated as a named attachment for cleanup.
+Named volumes and bind contents survive container removal.
+
+Find generated names in `inspect` or `volume ls`.
+
+## Prune unused volumes
+
+`volume prune` removes unused anonymous volumes by default, including any
+left behind after a supervisor crash. Use `-a` or `--all` to include unused
+named volumes. Saved container references and live mount grants protect
+volumes. Add `--dry-run` to list the candidates and estimated reclaimable bytes.
+
+Use repeatable `--filter` options to select volumes by label. `label=KEY`
+requires the key, and `label=KEY=VALUE` requires an exact value. Use
+`label!=KEY` or `label!=KEY=VALUE` to protect matching volumes. Every inclusion
+must match, and any matching exclusion protects a volume. Label keys and
+values are case-sensitive. A trailing `=` matches an explicitly empty value.
+
+```powershell
+quasidock volume prune --all --dry-run --filter 'label=team=ops' --filter 'label!=keep'
+```
 
 ## Inspect private data changes
 
