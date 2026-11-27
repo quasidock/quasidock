@@ -739,6 +739,70 @@ func containerDirSize(root string) uint64 {
 	return mounts.TreeSize(root)
 }
 
+// containerLaunchPending protects a launch while its supervisor initializes.
+func containerLaunchPending(c ContainerRecord, now time.Time) bool {
+	if c.State.Status != "created" || c.State.RunID == "" || c.State.Launched || c.State.Error != "" || c.State.FinishedAt != "" {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, c.Created)
+	return err == nil && now.Sub(created) < 10*time.Second
+}
+
+// PruneSystemContainers selects from raw records so age-filtered containers
+// are never reconciled as a side effect of pruning a different container.
+func (s *Store) PruneSystemContainers(dry bool, until []time.Time) ([]ContainerRecord, uint64, error) {
+	lock, err := s.containersLock(true)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer lock.Release()
+	all, err := s.rawContainersNoLock()
+	if err != nil {
+		return nil, 0, err
+	}
+	var removed []ContainerRecord
+	var freed uint64
+	now := time.Now()
+	for _, c := range all {
+		if !pruneTimestampBefore(c.Created, until) || containerLaunchPending(c, now) {
+			continue
+		}
+		path := s.ContainerOperationLockPath(c.ID)
+		var operation *Lock
+		if dry {
+			if IsLocked(path) {
+				continue
+			}
+		} else {
+			// Other container operations can need the index lock to finish.
+			operation, err = TryLock(path, true)
+			if err != nil {
+				return removed, freed, err
+			}
+			if operation == nil {
+				continue
+			}
+		}
+		if s.IsContainerRunning(c.ID) {
+			if operation != nil {
+				operation.Release()
+			}
+			continue
+		}
+		size := containerDirSize(s.ContainerDir(c.ID))
+		if !dry {
+			err = s.deleteContainerDirNoLock(c.ID)
+			operation.Release()
+			if err != nil {
+				return removed, freed, fmt.Errorf("remove container %s: %w", c.ID, err)
+			}
+		}
+		removed = append(removed, c)
+		freed += size
+	}
+	return removed, freed, nil
+}
+
 func (s *Store) PruneContainers(dryRun bool) ([]ContainerRecord, uint64, int, error) {
 	lk, err := s.containersLock(true)
 	if err != nil {
@@ -790,13 +854,9 @@ func (s *Store) PruneContainers(dryRun bool) ([]ContainerRecord, uint64, int, er
 				running++
 				return
 			}
-			// Protect an imminent launch while its supervisor initializes. An
-			// intentionally unstarted container has no launch token and is eligible now.
-			if c.State.Status == "created" && c.State.RunID != "" && !c.State.Launched && c.State.Error == "" && c.State.FinishedAt == "" {
-				if createdAt, err := time.Parse(time.RFC3339Nano, c.Created); err == nil && now.Sub(createdAt) < 10*time.Second {
-					running++
-					return
-				}
+			if containerLaunchPending(c, now) {
+				running++
+				return
 			}
 			sz := containerDirSize(s.ContainerDir(c.ID))
 			if !dryRun {
