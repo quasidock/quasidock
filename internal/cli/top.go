@@ -17,6 +17,9 @@ import (
 	"text/template"
 	"unicode"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
 	"github.com/quasidock/quasidock/internal/win32"
@@ -29,37 +32,29 @@ type topOptions struct {
 	container, format string
 }
 
-func parseTopOptions(args []string) (topOptions, error) {
-	var opts topOptions
-	var targets []string
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" {
-			targets = append(targets, args...)
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			targets = append(targets, arg)
-			continue
-		}
-		name, value, hasValue := strings.Cut(arg, "=")
-		if name != "--format" {
-			return opts, fmt.Errorf("unknown top option %q (Linux ps arguments are unsupported); %s", arg, topUsage)
-		}
-		if !hasValue {
-			if len(args) == 0 {
-				return opts, errors.New("top --format needs a value")
-			}
-			value, args = args[0], args[1:]
-		}
-		opts.format = value
-	}
-	if len(targets) != 1 || targets[0] == "" {
+func bindTopFlags(fs *pflag.FlagSet, opts *topOptions) {
+	fs.StringVar(&opts.format, "format", "", "Format output using table, json, or a Go template")
+}
+
+func finalizeTopOptions(opts topOptions, targets []string) (topOptions, error) {
+	if len(targets) == 0 || targets[0] == "" {
 		return opts, errors.New(topUsage)
+	}
+	if len(targets) > 1 {
+		return opts, errors.New("Linux ps arguments are unsupported\n" + topUsage)
 	}
 	opts.container = targets[0]
 	return opts, nil
+}
+
+func parseTopOptions(args []string) (topOptions, error) {
+	var opts topOptions
+	fs := newFlagSet("top", true)
+	bindTopFlags(fs, &opts)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
+	}
+	return finalizeTopOptions(opts, fs.Args())
 }
 
 // topRow is the template/JSON contract, following stats' string-valued fields.
@@ -169,17 +164,22 @@ func (r *topRenderer) render(out io.Writer, rows []topRow) error {
 }
 
 func topCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, topUsage+"\nList a running or paused container's processes once, including exec commands.\nTIME is cumulative user/kernel CPU time; COMMAND is not truncated.\n--format accepts json, table TEMPLATE, or Go templates with PID, PPID, Time, Command.\nLinux ps arguments are unsupported.")
-		return 0, err
-	}
 	opts, err := parseTopOptions(args)
 	if err != nil {
 		return 1, err
 	}
+	return runTop(ctx, opts, false)
+}
+
+func runTop(ctx *context.Context, opts topOptions, openStore bool) (uint32, error) {
 	renderer, err := newTopRenderer(opts.format)
 	if err != nil {
 		return 1, err
+	}
+	if openStore {
+		if err := openCommandStore(ctx); err != nil {
+			return 1, err
+		}
 	}
 	rec, err := ctx.Store.ResolveContainer(opts.container)
 	if err != nil {
@@ -198,4 +198,27 @@ func topCommand(ctx *context.Context, args []string) (uint32, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func newTopCmd(ctx *context.Context) *cobra.Command {
+	var opts topOptions
+	cmd := &cobra.Command{
+		Use:   "top [OPTIONS] CONTAINER",
+		Short: "Display the running processes of a container",
+		Long:  topUsage + "\nList a running or paused container's processes once, including exec commands.\nTIME is cumulative user/kernel CPU time; COMMAND is not truncated.\n--format accepts json, table TEMPLATE, or Go templates with PID, PPID, Time, Command.\nLinux ps arguments are unsupported.",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeTopOptions(opts, args)
+			if err != nil {
+				return err
+			}
+			code, err := runTop(ctx, finalized, true)
+			return withCode(code, err)
+		},
+	}
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return fmt.Errorf("%w; Linux ps arguments are unsupported", err)
+	})
+	bindTopFlags(cmd.Flags(), &opts)
+	return cmd
 }

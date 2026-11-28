@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	stdcontext "context"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/regkey"
@@ -36,7 +37,7 @@ func TestImportOptions(t *testing.T) {
 		}
 	}
 	for _, arg := range []string{"-h", "--help"} {
-		if _, err := parseImportOptions([]string{arg}); !errors.Is(err, flag.ErrHelp) {
+		if _, err := parseImportOptions([]string{arg}); !errors.Is(err, pflag.ErrHelp) {
 			t.Fatal("missing help", err)
 		}
 	}

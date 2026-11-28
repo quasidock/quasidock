@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/grants"
@@ -30,17 +30,12 @@ type volumePruneOptions struct {
 	dry       bool
 }
 
-func parseVolumePruneOptions(args []string) (volumePruneOptions, error) {
-	var opts volumePruneOptions
+func bindVolumePruneFlags(fs *pflag.FlagSet, opts *volumePruneOptions) {
 	var force bool
-	flags := flag.NewFlagSet("volume prune", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.BoolVar(&opts.selection.All, "all", false, "")
-	flags.BoolVar(&opts.selection.All, "a", false, "")
-	flags.BoolVar(&force, "force", false, "")
-	flags.BoolVar(&force, "f", false, "")
-	flags.BoolVar(&opts.dry, "dry-run", false, "")
-	flags.Func("filter", "", func(raw string) error {
+	fs.BoolVarP(&opts.selection.All, "all", "a", false, "Remove all unused local volumes, not just anonymous ones")
+	fs.BoolVarP(&force, "force", "f", false, "Compatibility flag (prune never prompts)")
+	fs.BoolVar(&opts.dry, "dry-run", false, "Preview candidates and reclaimable bytes")
+	fs.Var(newFuncValue("FILTER", func(raw string) error {
 		key, value, ok := strings.Cut(raw, "=")
 		if !ok || value == "" {
 			return fmt.Errorf("invalid filter %q: expected label=KEY[=VALUE] or label!=KEY[=VALUE]", raw)
@@ -59,41 +54,29 @@ func parseVolumePruneOptions(args []string) (volumePruneOptions, error) {
 			opts.selection.ExcludeLabels = append(opts.selection.ExcludeLabels, filter)
 		}
 		return nil
-	})
-	if err := flags.Parse(args); err != nil {
-		return opts, err
-	}
-	if flags.NArg() != 0 {
-		return opts, fmt.Errorf("unexpected argument %q", flags.Arg(0))
-	}
-	return opts, nil
+	}), "filter", "Provide filter values (e.g. \"label=...\")")
 }
 
-func volumePrune(ctx *context.Context, args []string) (uint32, error) {
-	opts, err := parseVolumePruneOptions(args)
-	if errors.Is(err, flag.ErrHelp) {
-		_, err := fmt.Fprintln(ctx.Stdout, volumePruneHelp)
-		return 0, err
-	}
-	if err != nil {
-		return 1, fmt.Errorf("volume prune: %w\n%s", err, volumePruneUsage)
+func runVolumePrune(ctx *context.Context, opts volumePruneOptions) error {
+	if err := openCommandStore(ctx); err != nil {
+		return err
 	}
 	if !opts.dry {
 		if err := hkcu.SettleLeftovers(ctx.Store, ""); err != nil {
-			return 1, err
+			return err
 		}
 		if err := grants.RepairMounts(ctx.Store); err != nil {
-			return 1, err
+			return err
 		}
 	}
 	guard, err := grants.LockMountSources(ctx.Store)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	defer guard.Close()
 	volumes, size, err := ctx.Store.PruneVolumes(opts.dry, opts.selection, guard.Protected)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	for _, v := range volumes {
 		fmt.Fprintln(ctx.Stdout, v.Name)
@@ -103,5 +86,20 @@ func volumePrune(ctx *context.Context, args []string) (uint32, error) {
 		verb = "Would reclaim"
 	}
 	fmt.Fprintf(ctx.Stdout, "%s %s in %d volume(s)\n", verb, lifecycle.FormatBytes(size), len(volumes))
-	return 0, nil
+	return nil
+}
+
+func newVolumePruneCmd(ctx *context.Context) *cobra.Command {
+	var opts volumePruneOptions
+	cmd := &cobra.Command{
+		Use:   "prune [OPTIONS]",
+		Short: "Remove unused local volumes",
+		Long:  volumePruneHelp,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runVolumePrune(ctx, opts)
+		},
+	}
+	bindVolumePruneFlags(cmd.Flags(), &opts)
+	return cmd
 }

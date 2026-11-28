@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/services"
 	"github.com/quasidock/quasidock/internal/store"
@@ -16,15 +18,19 @@ import (
 const portUsage = "usage: quasidock port CONTAINER [PORT[/tcp]|SERVICE]"
 
 func portCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		_, err := fmt.Fprintln(ctx.Stdout, portUsage)
-		return 0, err
+	fs := newFlagSet("port", true)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return 1, err
 	}
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
-	}
-	if len(args) < 1 || len(args) > 2 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+	return runPort(ctx, fs.Args(), fs.ArgsLenAtDash())
+}
+
+func runPort(ctx *context.Context, args []string, dash int) (uint32, error) {
+	if len(args) < 1 || len(args) > 2 || args[0] == "" {
 		return 1, errors.New(portUsage)
+	}
+	if err := rejectDashArgs(args[:1], dash, false, portUsage); err != nil {
+		return 1, err
 	}
 	selector := ""
 	if len(args) == 2 {
@@ -100,4 +106,20 @@ func portCommand(ctx *context.Context, args []string) (uint32, error) {
 		}
 	}
 	return 0, nil
+}
+
+func newPortCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "port CONTAINER [PORT[/tcp]|SERVICE]",
+		Short: "List port mappings or a specific mapping for the container",
+		Long:  portUsage,
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			code, err := runPort(ctx, args, cmd.ArgsLenAtDash())
+			return withCode(code, err)
+		},
+	}
 }

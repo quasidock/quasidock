@@ -3,7 +3,9 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
@@ -44,45 +46,22 @@ func parseUpdateSetting(o *run.UpdateOptions, name, value string) error {
 	return nil
 }
 
-func memoryOption(arg string) string {
-	if arg == "-m" {
-		return "--memory"
-	}
-	if strings.HasPrefix(arg, "-m=") {
-		return "--memory=" + arg[3:]
-	}
-	if strings.HasPrefix(arg, "-m") && !strings.HasPrefix(arg, "--") {
-		return "--memory=" + arg[2:]
-	}
-	return arg
+func bindUpdateFlags(fs *pflag.FlagSet, opts *run.UpdateOptions) {
+	fs.Var(newFuncValue("NUMBER", func(val string) error {
+		return parseUpdateSetting(opts, "cpus", val)
+	}), "cpus", "Logical CPU limit; 0 removes the limit")
+	fs.VarP(newFuncValue("SIZE", func(val string) error {
+		return parseUpdateSetting(opts, "memory", val)
+	}), "memory", "m", "Committed-memory limit; 0 removes the limit")
+	fs.Var(newFuncValue("N", func(val string) error {
+		return parseUpdateSetting(opts, "pids-limit", val)
+	}), "pids-limit", "Process limit; 0 or -1 removes the limit")
+	fs.Var(newFuncValue("POLICY", func(val string) error {
+		return parseUpdateSetting(opts, "restart", val)
+	}), "restart", "Restart policy: no, on-failure[:N], always, or unless-stopped")
 }
 
-func parseUpdateOptions(args []string) (run.UpdateOptions, []string, error) {
-	var opts run.UpdateOptions
-	var targets []string
-	args = append([]string(nil), args...)
-	for i := 0; i < len(args); i++ {
-		arg := memoryOption(args[i])
-		args[i] = arg
-		if arg == "--" {
-			targets = append(targets, args[i+1:]...)
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			targets = append(targets, arg)
-			continue
-		}
-		if !strings.HasPrefix(arg, "--") {
-			return opts, nil, fmt.Errorf("unknown update option %q", arg)
-		}
-		opt, err := readOption(args, &i, nil)
-		if err != nil {
-			return opts, nil, err
-		}
-		if err := parseUpdateSetting(&opts, opt.Name, *opt.Value); err != nil {
-			return opts, nil, err
-		}
-	}
+func finalizeUpdateOptions(opts run.UpdateOptions, targets []string) (run.UpdateOptions, []string, error) {
 	if opts.Empty() || len(targets) == 0 {
 		return opts, nil, errors.New(updateUsage)
 	}
@@ -94,39 +73,61 @@ func parseUpdateOptions(args []string) (run.UpdateOptions, []string, error) {
 	return opts, targets, nil
 }
 
-func updateCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, err := fmt.Fprintln(ctx.Stdout, updateUsage)
-		return 0, err
+func parseUpdateOptions(args []string) (run.UpdateOptions, []string, error) {
+	var opts run.UpdateOptions
+	fs := newFlagSet("update", true)
+	bindUpdateFlags(fs, &opts)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, nil, err
 	}
-	opts, targets, err := parseUpdateOptions(args)
-	if err != nil {
-		return 1, err
-	}
-	var errs []error
-	for _, target := range targets {
-		if _, err := run.UpdateContainer(ctx, target, opts); err != nil {
-			errs = append(errs, fmt.Errorf("update %s: %w", target, err))
-			continue
-		}
-		if _, err := fmt.Fprintln(ctx.Stdout, target); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return 0, errors.Join(errs...)
+	return finalizeUpdateOptions(opts, fs.Args())
 }
 
-func renameCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, err := fmt.Fprintln(ctx.Stdout, renameUsage)
-		return 0, err
+func newUpdateCmd(ctx *context.Context) *cobra.Command {
+	var opts run.UpdateOptions
+	cmd := &cobra.Command{
+		Use:   "update [OPTIONS] CONTAINER [CONTAINER...]",
+		Short: "Update configuration of one or more containers",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, targets, err := finalizeUpdateOptions(opts, args)
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			var errs []error
+			for _, target := range targets {
+				if _, err := run.UpdateContainer(ctx, target, finalized); err != nil {
+					errs = append(errs, fmt.Errorf("update %s: %w", target, err))
+					continue
+				}
+				if _, err := fmt.Fprintln(ctx.Stdout, target); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			return errors.Join(errs...)
+		},
 	}
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
+	bindUpdateFlags(cmd.Flags(), &opts)
+	return cmd
+}
+
+func newRenameCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "rename CONTAINER NEW_NAME",
+		Short: "Rename a container",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectDashArgs(args, cmd.ArgsLenAtDash(), false, renameUsage); err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			_, err := run.RenameContainer(ctx, args[0], args[1])
+			return err
+		},
 	}
-	if len(args) != 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
-		return 1, errors.New(renameUsage)
-	}
-	_, err := run.RenameContainer(ctx, args[0], args[1])
-	return 0, err
 }
