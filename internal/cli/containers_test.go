@@ -101,8 +101,8 @@ func TestContainerLifecycleForegroundAndDetached(t *testing.T) {
 	}
 
 	// With -i, stdin passes through.
-	if out, code := call("hello-stdin", "run", "-it", "--name", "with-stdin", app1, "fixture.exe", "stdin"); code != 0 || out != "hello-stdin" {
-		t.Fatalf("with -it stdin: %q (%d)", out, code)
+	if out, code := call("hello-stdin", "run", "-i", "--name", "with-stdin", app1, "fixture.exe", "stdin"); code != 0 || out != "hello-stdin" {
+		t.Fatalf("with -i stdin: %q (%d)", out, code)
 	}
 
 	// Duplicate name is refused, and invalid name is rejected.

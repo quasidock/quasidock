@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 )
 
 const maxStreamFrame = 1024 * 1024
@@ -18,11 +19,21 @@ type framedStream struct {
 }
 
 func (s *framedStream) send(kind byte, data []byte) error {
+	return s.sendWithTimeout(kind, data, 0)
+}
+
+func (s *framedStream) sendWithTimeout(kind byte, data []byte, timeout time.Duration) error {
 	if len(data) > maxStreamFrame {
 		return errors.New("stream frame is too large")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if timeout != 0 {
+		if err := s.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+		defer s.SetWriteDeadline(time.Time{})
+	}
 	var header [5]byte
 	header[0] = kind
 	binary.LittleEndian.PutUint32(header[1:], uint32(len(data)))

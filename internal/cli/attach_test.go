@@ -108,7 +108,8 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		t.Fatalf("missing %q in %s", value, path)
+		data, _ := os.ReadFile(path)
+		t.Fatalf("missing %q in %s (contents %q)", value, path, data)
 	}
 	t.Cleanup(func() {
 		records, _ := ctx.Store.ListContainers(true)
@@ -117,6 +118,107 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 		}
 	})
 	must("pull", app)
+	t.Run("redirected terminal output and input", func(t *testing.T) {
+		out, stderr, code := call("café\rexit\r", "run", "--rm", "-it", app, "fixture.exe", "console-read")
+		for _, want := range []string{"terminal-stdout-80x25", "terminal-stderr", "input=[café]", "input=[exit]"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in %q", want, out)
+			}
+		}
+		if code != 29 || stderr != "" {
+			t.Fatalf("redirected terminal: %d %q", code, stderr)
+		}
+	})
+	t.Run("terminal EOF releases stdin for another attachment", func(t *testing.T) {
+		must("run", "-dit", "--name", "terminal-eof", app, "fixture.exe", "console-read")
+		rec := record("terminal-eof")
+		first := command("attach", "terminal-eof")
+		first.Stdin = strings.NewReader("first\r")
+		if err := first.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = first.Process.Kill() })
+		waitLog(t, rec.LogPath, "input=[first]")
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			out, stderr, code := call("exit\r", "attach", "terminal-eof")
+			if code == 29 && strings.Contains(out, "input=[exit]") && stderr == "" {
+				break
+			}
+			if !strings.Contains(stderr, "already has a writer") || time.Now().After(deadline) {
+				t.Fatalf("replacement attachment: %d %q %q", code, out, stderr)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		var exit *exec.ExitError
+		if err := first.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 29 {
+			t.Fatalf("first attachment lost exit status: %v", err)
+		}
+	})
+	t.Run("attached start sizes the terminal before launch and on resize", func(t *testing.T) {
+		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
+		must("create", "-t", "--name", "terminal-resize", app, "fixture.exe", "console-size", "72x19")
+		rec := record("terminal-resize")
+		proc, _, outer := startLifecycleTerminal(t, filepath.Join(buildDir, "fixture.exe"), []string{"console-run-check-mode", binary, "start", "-a", "terminal-resize"})
+		waitLog(t, rec.LogPath, "terminal-stdout-100x30")
+		if err := win32.ResizePseudoConsole(outer, win32.COORD{X: 72, Y: 19}); err != nil {
+			t.Fatal(err)
+		}
+		waitLog(t, rec.LogPath, "resized-72x19")
+		if win32.WaitForSingleObject(proc, 5000) != win32.WAIT_OBJECT_0 {
+			t.Fatal("resized process did not exit")
+		}
+		if code, _ := win32.GetExitCodeProcess(proc); code != 29 {
+			t.Fatalf("terminal resize or output mode restoration: %d", code)
+		}
+	})
+	t.Run("TERM is scoped to its private terminal", func(t *testing.T) {
+		targetReady := filepath.Join(buildDir, "terminal-term-target")
+		otherReady := filepath.Join(buildDir, "terminal-term-other")
+		must("run", "-dt", "--name", "terminal-term-target", app, "fixture.exe", "signal-hold", targetReady, "ignore")
+		must("run", "-dt", "--name", "terminal-term-other", app, "fixture.exe", "signal-hold", otherReady, "exit")
+		waitLog(t, targetReady, "")
+		waitLog(t, otherReady, "")
+		execReady := filepath.Join(buildDir, "terminal-term-exec")
+		must("exec", "-dt", "terminal-term-target", "fixture.exe", "signal-hold", execReady, "exit")
+		waitLog(t, execReady, "")
+		must("kill", "--signal", "TERM", "terminal-term-target")
+		waitLog(t, targetReady+".signal", "1")
+		for _, path := range []string{otherReady, execReady} {
+			if _, err := os.Stat(path + ".signal"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("TERM reached another session: %s (%v)", path, err)
+			}
+		}
+		must("kill", "terminal-term-target")
+	})
+	t.Run("restart creates a fresh terminal and older supervisors require restart", func(t *testing.T) {
+		must("run", "-dit", "--name", "terminal-restart", app, "fixture.exe", "console-read")
+		before := record("terminal-restart")
+		old := command("attach", "terminal-restart")
+		old.Stdin = strings.NewReader("old\r")
+		if err := old.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = old.Process.Kill() })
+		waitLog(t, before.LogPath, "input=[old]")
+		if _, err := ctx.Store.UpdateContainer(before.ID, func(c *store.ContainerRecord) error {
+			c.State.TerminalProtocol = 0
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, code := call("", "attach", "terminal-restart"); code != 1 || !strings.Contains(stderr, "stop and start") {
+			t.Fatalf("older terminal supervisor: %d %q", code, stderr)
+		}
+		must("restart", "-t", "0", "terminal-restart")
+		if err := old.Wait(); err == nil || record("terminal-restart").State.RunID == before.State.RunID {
+			t.Fatalf("restart did not end the old terminal: %v", err)
+		}
+		out, stderr, code := call("exit\r", "attach", "terminal-restart")
+		if code != 29 || stderr != "" || !strings.Contains(out, "input=[exit]") || strings.Contains(out, "input=[old]") {
+			t.Fatalf("replacement terminal: %d %q %q", code, out, stderr)
+		}
+	})
 	t.Run("supervisor diagnostics reach the initial attachment", func(t *testing.T) {
 		fixtureImage(t, reg, "diagnostics", payload, func(c *oci.AppConfig) {
 			c.Permissions.Filesystem = []string{"xdg-later"}
@@ -157,8 +259,8 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 			}
 		}
 	})
-	t.Run("saved stdin and byte-preserving redirected TTY", func(t *testing.T) {
-		must("create", "-it", "--name", "duplex-start", app, "fixture.exe", "duplex")
+	t.Run("saved stdin and byte-preserving redirected pipes", func(t *testing.T) {
+		must("create", "-i", "--name", "duplex-start", app, "fixture.exe", "duplex")
 		input := "first\x00\x10\x11last"
 		out, stderr, code := call(input, "start", "-i", "duplex-start")
 		if code != 0 || out != input || stderr != input {
@@ -171,7 +273,7 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 		}
 	})
 	t.Run("detached interactive runs and already-running start", func(t *testing.T) {
-		must("run", "-dit", "--name", "detach-input", app, "fixture.exe", "duplex")
+		must("run", "-di", "--name", "detach-input", app, "fixture.exe", "duplex")
 		before := record("detach-input")
 		if !ctx.Store.IsContainerRunning(before.ID) {
 			t.Fatal("detached stdin got premature EOF")
@@ -314,7 +416,7 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 	})
 	t.Run("console detach restores mode and leaves main alive", func(t *testing.T) {
 		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
-		must("run", "-dit", "--name", "keys", app, "fixture.exe", "duplex")
+		must("run", "-dit", "--name", "keys", app, "fixture.exe", "console-read")
 		rec := record("keys")
 		for i, flags := range [][]string{nil, {"--detach-keys=ctrl-x,x"}} {
 			args := append([]string{"console-run-check-mode", binary, "attach"}, flags...)
@@ -335,7 +437,7 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 			if _, err := win32.WriteFile(input, []byte(probe+"\r")); err != nil {
 				t.Fatal(err)
 			}
-			waitLog(t, rec.LogPath, probe)
+			waitLog(t, rec.LogPath, "input=["+probe+"]")
 			keys := []byte{16, 17}
 			if i == 1 {
 				keys = []byte{24, 'x'}
@@ -355,9 +457,9 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 		}
 		must("kill", "keys")
 	})
-	t.Run("Ctrl+C forwards TERM or detaches", func(t *testing.T) {
+	t.Run("terminal Ctrl+C reaches the app or detaches", func(t *testing.T) {
 		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
-		for _, tc := range []struct{ proxy, paused bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
+		for _, tc := range []struct{ proxy, paused bool }{{true, false}, {false, false}, {false, true}} {
 			proxy := tc.proxy
 			name := "ctrl-proxy"
 			if !proxy {
@@ -373,8 +475,14 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 				args = append(args, "--sig-proxy=false")
 			}
 			args = append(args, name)
-			proc, input := startLifecycleConsole(t, filepath.Join(buildDir, "fixture.exe"), args)
+			capture, err := os.CreateTemp(buildDir, "console-signal-output-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = capture.Close() })
+			proc, input := startLifecycleConsole(t, filepath.Join(buildDir, "fixture.exe"), args, capture)
 			waitLog(t, ready, "")
+			waitLog(t, capture.Name(), "started")
 			if tc.paused {
 				must("pause", name)
 			}
@@ -389,13 +497,12 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 				want = 130
 			}
 			if code, _ := win32.GetExitCodeProcess(proc); code != win32.DWORD(want) {
-				t.Fatalf("Ctrl+C exit: %d want %d", code, want)
+				screen, _ := os.ReadFile(capture.Name())
+				event, _ := os.ReadFile(ready + ".signal")
+				t.Fatalf("%s Ctrl+C exit: %d want %d, event %q, console %q", name, code, want, event, screen)
 			}
 			if proxy {
-				waitLog(t, ready+".signal", "1")
-				if record(name).State.Paused {
-					t.Fatal("forwarded TERM retained pause state")
-				}
+				waitLog(t, ready+".signal", "0")
 			} else {
 				if rec := record(name); !ctx.Store.IsContainerRunning(rec.ID) || rec.State.Paused != tc.paused {
 					t.Fatal("Ctrl+C without proxy changed main or pause state")
@@ -410,7 +517,7 @@ func TestContainerAttachAndAttachedStart(t *testing.T) {
 		if _, err := win32.WriteFile(input, []byte{3}); err != nil {
 			t.Fatal(err)
 		}
-		waitLog(t, ready+".signal", "1")
+		waitLog(t, ready+".signal", "0")
 		if win32.WaitForSingleObject(proc, 0) != win32.WAIT_TIMEOUT {
 			t.Fatal("ignored TERM ended attachment")
 		}

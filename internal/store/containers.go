@@ -35,6 +35,7 @@ type ContainerState struct {
 	AttachProtocol    int    `json:"AttachProtocol,omitempty"`
 	WaitProtocol      int    `json:"WaitProtocol,omitempty"`
 	ExecProtocol      int    `json:"ExecProtocol,omitempty"`
+	TerminalProtocol  int    `json:"TerminalProtocol,omitempty"`
 	LinkSupervisorPID uint32 `json:"LinkSupervisorPid,omitempty"`
 	NetworkManaged    bool   `json:"NetworkManaged,omitempty"`
 	RunID             string `json:"RunID,omitempty"`

@@ -68,7 +68,7 @@ func startTestWait(t *testing.T, ctx *context.Context, rec *store.ContainerRecor
 	awaitWaitCondition(t, func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return len(r.sessions) == 1
+		return len(r.sessions) == 1 && !store.IsLocked(ctx.Store.ContainerOperationLockPath(rec.ID))
 	})
 	return done, stop
 }
