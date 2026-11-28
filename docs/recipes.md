@@ -1355,6 +1355,31 @@ include:
   `HKCU\Software\JavaSoft\Prefs` in container registry hives; see
   [tests/java.sh](../tests/java.sh).
 
+### Elasticsearch and OpenSearch
+
+[Elasticsearch](../recipes/elasticsearch.json) and
+[OpenSearch](../recipes/opensearch.json) build the upstream Windows distribution
+from tagged source using pinned Gradle, Java, and vendored dependencies.
+OpenSearch packages the core engine and its in-tree modules. Each image includes
+its Windows JDK and a native launcher with a default 512 MiB JVM heap.
+
+Both run a single node in the `low` sandbox for local development. The HTTP API
+uses loopback and has no authentication or TLS. Keep published addresses on
+loopback. Both declare `http` on `9200`, so give them different host ports when
+running them together:
+
+```powershell
+quasidock run -d --name elastic -p 9200:http -v 'elastic-data:${data}' elasticsearch
+quasidock run -d --name open -p 9201:http -v 'open-data:${data}' opensearch
+curl.exe http://127.0.0.1:9200/
+curl.exe http://127.0.0.1:9201/
+```
+
+The named volumes preserve `${data}/index`, configuration, keystores, and logs.
+Use a separate volume for each node. Stop and remove the old container before
+attaching its volume to a replacement. Adjust heap settings in the volume's
+`config/jvm.options.d/10-quasidock.options` and restart the container.
+
 ### Apache HTTP Server
 
 [recipes/apache.json](../recipes/apache.json) builds a standalone Windows x64
