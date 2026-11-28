@@ -9,6 +9,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/spf13/cobra"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
 	"github.com/quasidock/quasidock/internal/store"
@@ -40,82 +42,123 @@ var (
 	networkNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
 
+func newNetworkCmd(ctx *context.Context, backend networkBackend) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "network",
+		Short: "Manage Windows host networks",
+		Args:  cobra.NoArgs,
+		RunE:  missingSubcommandRunE,
+	}
+
+	var lsQuiet bool
+	lsCmd := &cobra.Command{
+		Use:     "ls [-q|--quiet]",
+		Aliases: []string{"list"},
+		Short:   "List Windows host networks",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return listNetworks(ctx, backend, lsQuiet)
+		},
+	}
+	lsCmd.Flags().BoolVarP(&lsQuiet, "quiet", "q", false, "Only display network IDs")
+
+	var inspectFormat string
+	inspectCmd := &cobra.Command{
+		Use:   "inspect [-f TEMPLATE] NAME|ID [NAME|ID...]",
+		Short: "Display detailed information on one or more Windows host networks",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return inspectNetworks(ctx, backend, inspectFormat, args)
+		},
+	}
+	bindInspectFlags(inspectCmd.Flags(), &inspectFormat)
+
+	changeNetwork := func(use, short string, connect bool) *cobra.Command {
+		return &cobra.Command{
+			Use:   use + " NETWORK CONTAINER",
+			Short: short,
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if args[0] == "" || args[1] == "" {
+					return fmt.Errorf("usage: quasidock network %s NETWORK CONTAINER", use)
+				}
+				if err := rejectDashArgs(args, cmd.ArgsLenAtDash(), false, fmt.Sprintf("usage: quasidock network %s NETWORK CONTAINER", use)); err != nil {
+					return err
+				}
+				if err := openNetworkStore(ctx); err != nil {
+					return err
+				}
+				if err := run.ChangeContainerNetwork(ctx, args[1], args[0], connect, backend.list, backend.privateSubnet); err != nil {
+					return networkBackendError(err)
+				}
+				return nil
+			},
+		}
+	}
+
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "create NAME",
+			Short: "Create a private Windows network",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				name := args[0]
+				if !networkNamePattern.MatchString(name) {
+					return fmt.Errorf("invalid network name %q: use 1–128 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit", name)
+				}
+				all, err := backend.list()
+				if err != nil {
+					return networkBackendError(err)
+				}
+				for _, network := range all {
+					if strings.EqualFold(network.Name, name) {
+						return fmt.Errorf("network %q already exists", network.Name)
+					}
+				}
+				if err := openNetworkStore(ctx); err != nil {
+					return err
+				}
+				var trackErr error
+				id, err := backend.createPrivate(name, func(id string) error {
+					trackErr = ctx.Store.TrackNetwork(id)
+					return trackErr
+				})
+				if trackErr != nil {
+					return fmt.Errorf("record ownership for network %q: %w", name, trackErr)
+				}
+				if errors.Is(err, win32.ErrHCNNetworkExists) {
+					return fmt.Errorf("network %q already exists: %w", name, err)
+				}
+				if err != nil {
+					return networkBackendError(err)
+				}
+				if _, err := fmt.Fprintln(ctx.Stdout, id); err != nil {
+					return fmt.Errorf("network %q was created with ID %s: %w", name, id, err)
+				}
+				return nil
+			},
+		},
+		lsCmd,
+		inspectCmd,
+		changeNetwork("connect", "Connect a container to a private Windows network", true),
+		changeNetwork("disconnect", "Disconnect a container from a private Windows network", false),
+		newNetworkRemoveCmd(ctx, backend),
+		newNetworkPruneCmd(ctx, backend),
+	)
+	return cmd
+}
+
 func networkCommand(ctx *context.Context, args []string, backend networkBackend) (uint32, error) {
-	const usage = "usage: quasidock network <create NAME|ls [-q|--quiet]|inspect [-f TEMPLATE] NETWORK [NETWORK...]|connect NETWORK CONTAINER|disconnect NETWORK CONTAINER|rm NETWORK [NETWORK...]|prune [--dry-run]>"
-	if len(args) == 0 {
-		return 1, errors.New(usage)
+	netCmd := newNetworkCmd(ctx, backend)
+	if ctx.Stdout != nil {
+		netCmd.SetOut(ctx.Stdout)
 	}
-	switch args[0] {
-	case "create":
-		if len(args) != 2 {
-			return 1, errors.New("usage: quasidock network create NAME")
-		}
-		name := args[1]
-		if !networkNamePattern.MatchString(name) {
-			return 1, fmt.Errorf("invalid network name %q: use 1–128 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit", name)
-		}
-		all, err := backend.list()
-		if err != nil {
-			return 1, networkBackendError(err)
-		}
-		for _, network := range all {
-			if strings.EqualFold(network.Name, name) {
-				return 1, fmt.Errorf("network %q already exists", network.Name)
-			}
-		}
-		if err := openNetworkStore(ctx); err != nil {
-			return 1, err
-		}
-		var trackErr error
-		id, err := backend.createPrivate(name, func(id string) error {
-			trackErr = ctx.Store.TrackNetwork(id)
-			return trackErr
-		})
-		if trackErr != nil {
-			return 1, fmt.Errorf("record ownership for network %q: %w", name, trackErr)
-		}
-		if errors.Is(err, win32.ErrHCNNetworkExists) {
-			return 1, fmt.Errorf("network %q already exists: %w", name, err)
-		}
-		if err != nil {
-			return 1, networkBackendError(err)
-		}
-		if _, err := fmt.Fprintln(ctx.Stdout, id); err != nil {
-			return 1, fmt.Errorf("network %q was created with ID %s: %w", name, id, err)
-		}
-	case "ls", "list":
-		quiet := false
-		for _, arg := range args[1:] {
-			if arg != "-q" && arg != "--quiet" {
-				return 1, fmt.Errorf("unknown network ls option %q", arg)
-			}
-			quiet = true
-		}
-		if err := listNetworks(ctx, backend, quiet); err != nil {
-			return 1, err
-		}
-	case "inspect":
-		if err := inspectNetworks(ctx, backend, args[1:]); err != nil {
-			return 1, err
-		}
-	case "rm", "prune":
-		if err := networkCleanupCommand(ctx, backend, args[0], args[1:]); err != nil {
-			return 1, err
-		}
-	case "connect", "disconnect":
-		if len(args) != 3 || args[1] == "" || args[2] == "" || strings.HasPrefix(args[1], "-") || strings.HasPrefix(args[2], "-") {
-			return 1, fmt.Errorf("usage: quasidock network %s NETWORK CONTAINER", args[0])
-		}
-		if err := openNetworkStore(ctx); err != nil {
-			return 1, err
-		}
-		if err := run.ChangeContainerNetwork(ctx, args[2], args[1], args[0] == "connect", backend.list, backend.privateSubnet); err != nil {
-			return 1, networkBackendError(err)
-		}
-	default:
-		return 1, fmt.Errorf("unknown network command %q\n%s", args[0], usage)
+	if ctx.Stderr != nil {
+		netCmd.SetErr(ctx.Stderr)
 	}
-	return 0, nil
+	netCmd.SilenceErrors = true
+	netCmd.SilenceUsage = true
+	return executeCobra(netCmd, args)
 }
 
 func openNetworkStore(ctx *context.Context) error {
@@ -181,10 +224,9 @@ type inspectedNetwork struct {
 	Properties map[string]any
 }
 
-func inspectNetworks(ctx *context.Context, backend networkBackend, args []string) error {
-	format, targets, err := parseInspectFlags(args, "usage: quasidock network inspect [-f TEMPLATE|--format TEMPLATE] NAME|ID [NAME|ID...]")
-	if err != nil {
-		return err
+func inspectNetworks(ctx *context.Context, backend networkBackend, format string, targets []string) error {
+	if len(targets) == 0 {
+		return errors.New("usage: quasidock network inspect [-f TEMPLATE|--format TEMPLATE] NAME|ID [NAME|ID...]")
 	}
 	all, err := backend.list()
 	if err != nil {

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/quasidock/quasidock/internal/catalog"
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/info"
@@ -106,10 +108,20 @@ func imageManifestSize(manifest *oci.Manifest) int64 {
 }
 
 func imageInspect(ctx *context.Context, args []string) error {
-	format, names, err := parseInspectFlags(args, "usage: quasidock image inspect [-f TEMPLATE] IMAGE [IMAGE...]")
-	if err != nil {
+	fs := newFlagSet("image inspect", true)
+	var format string
+	bindInspectFlags(fs, &format)
+	if err := parseFlagSet(fs, true, args); err != nil {
 		return err
 	}
+	names := fs.Args()
+	if len(names) == 0 {
+		return errors.New("usage: quasidock image inspect [-f TEMPLATE] IMAGE [IMAGE...]")
+	}
+	return runImageInspect(ctx, format, names)
+}
+
+func runImageInspect(ctx *context.Context, format string, names []string) error {
 	idx, err := ctx.Store.ImageCatalog()
 	if err != nil {
 		return err
@@ -129,41 +141,72 @@ func imageInspect(ctx *context.Context, args []string) error {
 	return renderInspect(ctx.Stdout, format, items)
 }
 
-func inspectAny(ctx *context.Context, args []string) (uint32, error) {
-	format, names, err := parseInspectFlags(args, "usage: quasidock inspect [-f TEMPLATE] NAME|ID [NAME|ID...]")
-	if err != nil {
-		return 1, err
+func newImageInspectCmd(ctx *context.Context) *cobra.Command {
+	var format string
+	cmd := &cobra.Command{
+		Use:   "inspect [-f TEMPLATE] IMAGE [IMAGE...]",
+		Short: "Display detailed information on one or more images",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			return runImageInspect(ctx, format, args)
+		},
 	}
-	lock, err := ctx.Store.Lock(false)
-	if err != nil {
-		return 1, err
+	bindInspectFlags(cmd.Flags(), &format)
+	return cmd
+}
+
+func newInspectCmd(ctx *context.Context) *cobra.Command {
+	var format string
+	cmd := &cobra.Command{
+		Use:   "inspect [-f TEMPLATE] NAME|ID [NAME|ID...]",
+		Short: "Return low-level information on Quasidock containers or images",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			idx, err := ctx.Store.ImageCatalog()
+			if err != nil {
+				return err
+			}
+			items := make([]any, 0, len(args))
+			for _, name := range args {
+				rec, cerr := ctx.Store.ResolveContainer(name)
+				if cerr == nil {
+					items = append(items, rec)
+					continue
+				}
+				if !errors.Is(cerr, store.ErrContainerNotFound) {
+					return cerr
+				}
+				ref, ierr := idx.Resolve(ctx.Env["QUASIDOCK_REGISTRY"], name)
+				if ierr != nil {
+					return fmt.Errorf("no such container or image %q", name)
+				}
+				out, err := inspectImage(ctx, idx, *ref)
+				if err != nil {
+					return err
+				}
+				items = append(items, out)
+			}
+			return renderInspect(ctx.Stdout, format, items)
+		},
 	}
-	defer lock.Release()
-	idx, err := ctx.Store.ImageCatalog()
-	if err != nil {
-		return 1, err
-	}
-	items := make([]any, 0, len(names))
-	for _, name := range names {
-		rec, cerr := ctx.Store.ResolveContainer(name)
-		if cerr == nil {
-			items = append(items, rec)
-			continue
-		}
-		if !errors.Is(cerr, store.ErrContainerNotFound) {
-			return 1, cerr
-		}
-		ref, ierr := idx.Resolve(ctx.Env["QUASIDOCK_REGISTRY"], name)
-		if ierr != nil {
-			return 1, fmt.Errorf("no such container or image %q", name)
-		}
-		out, err := inspectImage(ctx, idx, *ref)
-		if err != nil {
-			return 1, err
-		}
-		items = append(items, out)
-	}
-	return 0, renderInspect(ctx.Stdout, format, items)
+	bindInspectFlags(cmd.Flags(), &format)
+	return cmd
 }
 
 func pullImage(ctx *context.Context, image string, isLazy bool) (*oci.Image, error) {
@@ -225,14 +268,6 @@ func selectContainerImage(ctx *context.Context, opts run.Options) (*store.Ref, e
 }
 
 func imageRemove(ctx *context.Context, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: quasidock image rm IMAGE [IMAGE...]")
-	}
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			return fmt.Errorf("unknown rmi option %q; application data is removed with prune --data", arg)
-		}
-	}
 	var failures []error
 	for _, arg := range args {
 		ref, last, err := ctx.Store.RemoveImage(ctx.Env["QUASIDOCK_REGISTRY"], arg)
@@ -256,95 +291,183 @@ func imageRemove(ctx *context.Context, args []string) error {
 	return errors.Join(failures...)
 }
 
-func imageCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 0 {
-		return 1, errors.New("usage: quasidock image <ls|inspect|history|pull|tag|push|save|load|import|rm|prune|info|files|cat>")
-	}
-	cmd, rest := args[0], args[1:]
-	if cmd == "--help" || cmd == "help" {
-		fmt.Fprint(ctx.Stdout, usage)
-		return 0, nil
-	}
-	// Archive operations own their shared store lock, including stream I/O.
-	if cmd == "save" {
-		return 0, imageSave(ctx, rest)
-	}
-	if cmd == "load" {
-		return 0, imageLoad(ctx, rest)
-	}
-	if cmd == "import" {
-		return importCommand(ctx, rest)
-	}
-	if cmd == "prune" {
-		return imagePrune(ctx, rest)
-	}
-	lock, err := ctx.Store.Lock(cmd == "rm" || cmd == "remove")
-	if err != nil {
-		return 1, err
-	}
-	defer lock.Release()
-	switch cmd {
-	case "ls", "list":
-		if err := imageList(ctx, rest); err != nil {
-			return 1, err
-		}
-		return 0, nil
-	case "inspect":
-		return 0, imageInspect(ctx, rest)
-	case "history":
-		return historyCommand(ctx, rest)
-	case "tag":
-		if len(rest) != 2 {
-			return 1, errors.New("usage: quasidock tag SOURCE TARGET")
-		}
-		return 0, ctx.Store.TagImage(ctx.Env["QUASIDOCK_REGISTRY"], rest[0], rest[1])
-	case "pull":
-		opts, err := parsePullOptions(rest)
-		if err != nil {
-			return 1, err
-		}
-		_, err = pullImage(ctx, opts.Image, opts.Lazy)
-		return 0, err
-	case "push":
-		var opts remote.PushOptions
-		var names []string
-		makeCatalog := false
-		for _, arg := range rest {
-			if arg == "--sources" {
-				opts.Sources = true
-			} else if arg == "--catalog" {
-				makeCatalog = true
-			} else if strings.HasPrefix(arg, "-") {
-				return 1, fmt.Errorf("unknown push option %q", arg)
-			} else {
-				names = append(names, arg)
+func newImageRemoveCmd(ctx *context.Context, use string, aliases []string) *cobra.Command {
+	return &cobra.Command{
+		Use:     use + " IMAGE [IMAGE...]",
+		Aliases: aliases,
+		Short:   "Remove one or more images (application data is removed with prune --data)",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
 			}
-		}
-		if makeCatalog && !opts.Sources && len(names) > 0 {
-			return 0, catalog.Push(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], names, ctx.Verbose)
-		}
-		if makeCatalog || len(names) != 1 {
-			return 1, errors.New("usage: quasidock push [--sources] IMAGE; to publish elsewhere, tag SOURCE TARGET then push TARGET")
-		}
-		return 0, remote.Push(ctx, names[0], opts)
-	case "rm", "remove":
-		return 0, imageRemove(ctx, rest)
-	case "info":
-		if len(rest) != 1 {
-			return 1, errors.New("usage: quasidock image info IMAGE")
-		}
-		return 0, info.PrintInfo(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], rest[0], ctx.Verbose, ctx.Stdout)
-	case "files":
-		if len(rest) != 1 {
-			return 1, errors.New("usage: quasidock image files IMAGE [PATH]")
-		}
-		return 0, peek.List(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], rest[0], ctx.Verbose, ctx.Stdout)
-	case "cat":
-		if len(rest) != 2 {
-			return 1, errors.New("usage: quasidock image cat IMAGE [PATH]")
-		}
-		return 0, peek.Cat(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], rest[0], rest[1], ctx.Verbose, ctx.Stdout)
-	default:
-		return 1, fmt.Errorf("unknown image command %q", cmd)
+			lock, err := ctx.Store.Lock(true)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			return imageRemove(ctx, args)
+		},
 	}
+}
+
+func newPullCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "pull [--lazy] IMAGE",
+		Short: "Download an image from a registry",
+		Args:  cobra.ExactArgs(1),
+	}
+	opts := bindPullFlags(cmd.Flags())
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := rejectDashArgs(args, cmd.ArgsLenAtDash(), false, "usage: quasidock pull [--lazy] <image>"); err != nil {
+			return err
+		}
+		if err := openCommandStore(ctx); err != nil {
+			return err
+		}
+		lock, err := ctx.Store.Lock(false)
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		_, err = pullImage(ctx, args[0], opts.Lazy)
+		return err
+	}
+	return cmd
+}
+
+func newTagCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "tag SOURCE TARGET",
+		Short: "Create a tag TARGET that refers to SOURCE",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			return ctx.Store.TagImage(ctx.Env["QUASIDOCK_REGISTRY"], args[0], args[1])
+		},
+	}
+}
+
+func newPushCmd(ctx *context.Context) *cobra.Command {
+	var opts remote.PushOptions
+	var makeCatalog bool
+	cmd := &cobra.Command{
+		Use:   "push [--sources] IMAGE",
+		Short: "Upload an image or catalog to a registry",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !makeCatalog && len(args) != 1 {
+				return errors.New("usage: quasidock push [--sources] IMAGE; to publish elsewhere, tag SOURCE TARGET then push TARGET")
+			}
+			if makeCatalog && opts.Sources {
+				return errors.New("usage: quasidock push [--sources] IMAGE; to publish elsewhere, tag SOURCE TARGET then push TARGET")
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			if makeCatalog {
+				return catalog.Push(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], args, ctx.Verbose)
+			}
+			return remote.Push(ctx, args[0], opts)
+		},
+	}
+	cmd.Flags().BoolVar(&opts.Sources, "sources", false, "Upload reproducible build sources along with the image")
+	cmd.Flags().BoolVar(&makeCatalog, "catalog", false, "Publish the default registry's catalog for the given app IDs")
+	return cmd
+}
+
+func newImageCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "image",
+		Short: "Manage images",
+		Args:  cobra.NoArgs,
+		RunE:  missingSubcommandRunE,
+	}
+	cmd.AddCommand(
+		newImageListCmd(ctx, "ls", []string{"list"}),
+		newImageInspectCmd(ctx),
+		newHistoryCmd(ctx),
+		newPullCmd(ctx),
+		newTagCmd(ctx),
+		newPushCmd(ctx),
+		newSaveCmd(ctx),
+		newLoadCmd(ctx),
+		newImportCmd(ctx),
+		newImageRemoveCmd(ctx, "rm", []string{"remove"}),
+		newImagePruneCmd(ctx),
+		&cobra.Command{
+			Use:   "info IMAGE",
+			Short: "Describe an image in a registry",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				return info.PrintInfo(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], args[0], ctx.Verbose, ctx.Stdout)
+			},
+		},
+		&cobra.Command{
+			Use:   "files IMAGE",
+			Short: "List a remote eStargz image's files",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				return peek.List(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], args[0], ctx.Verbose, ctx.Stdout)
+			},
+		},
+		&cobra.Command{
+			Use:   "cat IMAGE PATH",
+			Short: "Read a remote eStargz image's file",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				return peek.Cat(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], args[0], args[1], ctx.Verbose, ctx.Stdout)
+			},
+		},
+	)
+	return cmd
+}
+
+func imageCommand(ctx *context.Context, args []string) (uint32, error) {
+	imgCmd := newImageCmd(ctx)
+	if ctx.Stdout != nil {
+		imgCmd.SetOut(ctx.Stdout)
+	}
+	if ctx.Stderr != nil {
+		imgCmd.SetErr(ctx.Stderr)
+	}
+	imgCmd.SilenceErrors = true
+	imgCmd.SilenceUsage = true
+	return executeCobra(imgCmd, args)
 }

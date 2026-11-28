@@ -16,6 +16,9 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/lifecycle"
 	"github.com/quasidock/quasidock/internal/run"
@@ -32,51 +35,21 @@ type statsOptions struct {
 	targets                []string
 }
 
+func bindStatsFlags(fs *pflag.FlagSet, opts *statsOptions) {
+	fs.BoolVarP(&opts.all, "all", "a", false, "Show all containers (default shows just running)")
+	fs.BoolVar(&opts.noStream, "no-stream", false, "Disable streaming stats and only pull the first result")
+	fs.BoolVar(&opts.noTrunc, "no-trunc", false, "Do not truncate output")
+	fs.StringVar(&opts.format, "format", "", "Format output using table, json, or a Go template")
+}
+
 func parseStatsOptions(args []string) (statsOptions, error) {
 	var opts statsOptions
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" {
-			opts.targets = append(opts.targets, args...)
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			opts.targets = append(opts.targets, arg)
-			continue
-		}
-		name, value, hasValue := strings.Cut(arg, "=")
-		if name == "--format" {
-			if !hasValue {
-				if len(args) == 0 {
-					return opts, errors.New("stats --format needs a value")
-				}
-				value, args = args[0], args[1:]
-			}
-			opts.format = value
-			continue
-		}
-		var dest *bool
-		switch name {
-		case "-a", "--all":
-			dest = &opts.all
-		case "--no-stream":
-			dest = &opts.noStream
-		case "--no-trunc":
-			dest = &opts.noTrunc
-		default:
-			return opts, fmt.Errorf("unknown stats option %q; %s", arg, statsUsage)
-		}
-		if !hasValue {
-			*dest = true
-		} else {
-			parsed, err := strconv.ParseBool(value)
-			if err != nil {
-				return opts, fmt.Errorf("invalid stats boolean %q: expected true or false", value)
-			}
-			*dest = parsed
-		}
+	fs := newFlagSet("stats", true)
+	bindStatsFlags(fs, &opts)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
 	}
+	opts.targets = fs.Args()
 	return opts, nil
 }
 
@@ -311,17 +284,12 @@ func statsConsole(out io.Writer) (bool, func()) {
 	return true, func() { win32.SetConsoleMode(handle, mode) }
 }
 
-func statsCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, statsUsage+"\nSamples every second. CPU uses whole-host capacity; memory is private committed bytes.\nI/O is cumulative read/write traffic; PIDS counts processes. --format accepts table TEMPLATE or Go templates.")
-		return 0, err
-	}
-	opts, err := parseStatsOptions(args)
+func runStats(ctx *context.Context, opts statsOptions) (uint32, error) {
+	renderer, err := newStatsRenderer(opts.format)
 	if err != nil {
 		return 1, err
 	}
-	renderer, err := newStatsRenderer(opts.format)
-	if err != nil {
+	if err := openCommandStore(ctx); err != nil {
 		return 1, err
 	}
 	processors, err := win32.ActiveProcessorCount()
@@ -343,4 +311,21 @@ func statsCommand(ctx *context.Context, args []string) (uint32, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func newStatsCmd(ctx *context.Context) *cobra.Command {
+	var opts statsOptions
+	cmd := &cobra.Command{
+		Use:   "stats [OPTIONS] [CONTAINER...]",
+		Short: "Display a live stream of container(s) resource usage statistics",
+		Long:  statsUsage + "\nSamples every second. CPU uses whole-host capacity; memory is private committed bytes.\nI/O is cumulative read/write traffic; PIDS counts processes. --format accepts table TEMPLATE or Go templates.",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			opts.targets = args
+			code, err := runStats(ctx, opts)
+			return withCode(code, err)
+		},
+	}
+	bindStatsFlags(cmd.Flags(), &opts)
+	return cmd
 }

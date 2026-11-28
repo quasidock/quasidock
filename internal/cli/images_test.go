@@ -236,14 +236,17 @@ func TestImageList(t *testing.T) {
 	if got := call(t, "images", "--help"); !strings.Contains(got, "--filter") || !strings.Contains(got, "--format") {
 		t.Fatalf("incomplete image listing help: %q", got)
 	}
-	for _, args := range [][]string{
-		{"images", "--unknown"},
-		{"image", "ls", "-ax"},
-		{"image", "list", "example.test/app"},
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"images", "--unknown"}, "unknown flag: --unknown"},
+		{[]string{"image", "ls", "-ax"}, "unknown shorthand flag: 'x'"},
+		{[]string{"image", "list", "example.test/app"}, `unknown command "example.test/app"`},
 	} {
 		out.Reset()
-		if _, err := Dispatch(ctx, args); err == nil || !strings.Contains(err.Error(), "unknown images option") || out.Len() != 0 {
-			t.Fatalf("%v: output %q, error %v", args, out.String(), err)
+		if code, err := Dispatch(ctx, tt.args); code != 1 || err == nil || !strings.Contains(err.Error(), tt.want) || out.Len() != 0 {
+			t.Fatalf("%v: exit %d, output %q, error %v", tt.args, code, out.String(), err)
 		}
 	}
 	missing := historyDigest(42)
@@ -386,7 +389,8 @@ func TestImageListMetadataAndFormat(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--filter"}, "needs a nonempty value"},
+		{[]string{"--filter"}, "flag needs an argument"},
+		{[]string{"--filter="}, "expected KEY=VALUE with a nonempty value"},
 		{[]string{"--filter=label"}, "expected KEY=VALUE"},
 		{[]string{"-f=label==yes"}, "label key is empty"},
 		{[]string{"-f=dangling=maybe"}, "expected true or false"},

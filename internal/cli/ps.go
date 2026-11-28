@@ -9,6 +9,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/lifecycle"
 	"github.com/quasidock/quasidock/internal/store"
@@ -73,109 +76,27 @@ func (f *containerListFilters) add(raw string) error {
 	return nil
 }
 
+func bindContainerListFlags(fs *pflag.FlagSet, opts *containerListOptions) {
+	opts.last = -1
+	fs.BoolVarP(&opts.all, "all", "a", false, "Show all containers (default shows just running)")
+	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Only display container IDs")
+	fs.BoolVarP(&opts.size, "size", "s", false, "Display total private-data file sizes")
+	fs.BoolVar(&opts.noTrunc, "no-trunc", false, "Don't truncate output")
+	fs.IntVarP(&opts.last, "last", "n", -1, "Show n last created containers (includes all states)")
+	fs.VarP(newFuncValue("KEY=VALUE", func(raw string) error {
+		return opts.filters.add(raw)
+	}), "filter", "f", "Filter output based on conditions provided")
+}
+
 func parseContainerListOptions(args []string) (containerListOptions, error) {
-	opts := containerListOptions{last: -1}
-	boolOption := func(name string) *bool {
-		switch name {
-		case "all", "a":
-			return &opts.all
-		case "quiet", "q":
-			return &opts.quiet
-		case "size", "s":
-			return &opts.size
-		case "no-trunc":
-			return &opts.noTrunc
-		}
-		return nil
+	var opts containerListOptions
+	fs := newFlagSet("ps", true)
+	bindContainerListFlags(fs, &opts)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
 	}
-	setBool := func(dest *bool, raw string) error {
-		value, err := strconv.ParseBool(raw)
-		if err != nil {
-			return fmt.Errorf("invalid ps boolean %q: expected true or false", raw)
-		}
-		*dest = value
-		return nil
-	}
-	setValue := func(name, raw string) error {
-		if name == "filter" || name == "f" {
-			return opts.filters.add(raw)
-		}
-		n, err := strconv.Atoi(raw)
-		if err != nil {
-			return fmt.Errorf("invalid ps --last %q: expected an integer", raw)
-		}
-		opts.last = n
-		return nil
-	}
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" {
-			if len(args) != 0 {
-				return opts, errors.New(psUsage)
-			}
-			break
-		}
-		if strings.HasPrefix(arg, "--") {
-			name, raw, hasValue := strings.Cut(arg[2:], "=")
-			switch name {
-			case "all", "quiet", "size", "no-trunc", "filter", "last":
-			default:
-				return opts, fmt.Errorf("unknown ps option %q", arg)
-			}
-			if dest := boolOption(name); dest != nil {
-				if !hasValue {
-					raw = "true"
-				}
-				if err := setBool(dest, raw); err != nil {
-					return opts, err
-				}
-				continue
-			}
-			if !hasValue {
-				if len(args) == 0 {
-					return opts, fmt.Errorf("ps --%s needs a value", name)
-				}
-				raw = args[0]
-				args = args[1:]
-			}
-			if err := setValue(name, raw); err != nil {
-				return opts, err
-			}
-			continue
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			return opts, errors.New(psUsage)
-		}
-		for short := arg[1:]; short != ""; {
-			name := short[:1]
-			short = short[1:]
-			if dest := boolOption(name); dest != nil {
-				*dest = true
-				if strings.HasPrefix(short, "=") {
-					if err := setBool(dest, short[1:]); err != nil {
-						return opts, err
-					}
-					short = ""
-				}
-				continue
-			}
-			if name != "f" && name != "n" {
-				return opts, fmt.Errorf("unknown ps option %q", "-"+name)
-			}
-			raw := strings.TrimPrefix(short, "=")
-			if short == "" {
-				if len(args) == 0 {
-					return opts, fmt.Errorf("ps -%s needs a value", name)
-				}
-				raw = args[0]
-				args = args[1:]
-			}
-			if err := setValue(name, raw); err != nil {
-				return opts, err
-			}
-			short = ""
-		}
+	if fs.NArg() != 0 {
+		return opts, errors.New(psUsage)
 	}
 	return opts, nil
 }
@@ -276,6 +197,10 @@ func containerList(ctx *context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	return runContainerList(ctx, opts)
+}
+
+func runContainerList(ctx *context.Context, opts containerListOptions) error {
 	containers, err := ctx.Store.ListContainers(true)
 	if err != nil {
 		return err
@@ -336,4 +261,22 @@ func containerList(ctx *context.Context, args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+func newContainerListCmd(ctx *context.Context, use string, aliases []string) *cobra.Command {
+	var opts containerListOptions
+	cmd := &cobra.Command{
+		Use:     use + " [OPTIONS]",
+		Aliases: aliases,
+		Short:   "List containers",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			return runContainerList(ctx, opts)
+		},
+	}
+	bindContainerListFlags(cmd.Flags(), &opts)
+	return cmd
 }

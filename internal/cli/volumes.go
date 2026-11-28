@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/grants"
 	"github.com/quasidock/quasidock/internal/hkcu"
@@ -12,100 +14,112 @@ import (
 
 const volumeCreateUsage = "usage: quasidock volume create [--label KEY[=VALUE]]... NAME"
 
-func volumeCreate(ctx *context.Context, args []string) error {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, err := fmt.Fprintln(ctx.Stdout, volumeCreateUsage+"\n--label sets metadata on first creation and can be repeated.")
-		return err
-	}
+func newVolumeCreateCmd(ctx *context.Context) *cobra.Command {
 	labels := make(map[string]string)
-	for len(args) > 0 {
-		option, value, assigned := strings.Cut(args[0], "=")
-		if option != "--label" {
-			break
-		}
-		args = args[1:]
-		if !assigned && len(args) > 0 {
-			value, args = args[0], args[1:]
-		}
+	cmd := &cobra.Command{
+		Use:   "create [--label KEY[=VALUE]]... NAME",
+		Short: "Create a volume",
+		Long:  volumeCreateUsage + "\n--label sets metadata on first creation and can be repeated.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectDashArgs(args, cmd.ArgsLenAtDash(), false, volumeCreateUsage); err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			v, err := ctx.Store.CreateVolumeWithLabels(args[0], labels)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(ctx.Stdout, v.Name)
+			return err
+		},
+	}
+	cmd.Flags().Var(newFuncValue("KEY[=VALUE]", func(value string) error {
 		if !validMetadataKeyValue(value) {
 			return errors.New("volume create --label expects KEY[=VALUE] with a nonempty key and no whitespace in the key or NUL characters")
 		}
 		key, label, _ := strings.Cut(value, "=")
 		labels[key] = label
-	}
-	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-		return errors.New(volumeCreateUsage)
-	}
-	v, err := ctx.Store.CreateVolumeWithLabels(args[0], labels)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(ctx.Stdout, v.Name)
-	return err
+		return nil
+	}), "label", "Set metadata for a volume")
+	setNonInterspersed(cmd)
+	return cmd
 }
 
-func volumeCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 0 {
-		return 1, errors.New("usage: quasidock volume <create|ls|inspect|rm|prune>")
+func newVolumeInspectCmd(ctx *context.Context) *cobra.Command {
+	var format string
+	cmd := &cobra.Command{
+		Use:   "inspect [-f TEMPLATE] NAME [NAME...]",
+		Short: "Display detailed information on one or more volumes",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			items := make([]any, 0, len(args))
+			for _, name := range args {
+				v, err := ctx.Store.ReadVolume(name)
+				if err != nil {
+					return err
+				}
+				items = append(items, v)
+			}
+			return renderInspect(ctx.Stdout, format, items)
+		},
 	}
-	cmd, rest := args[0], args[1:]
-	switch cmd {
-	case "create":
-		if err := volumeCreate(ctx, rest); err != nil {
-			return 1, err
-		}
-	case "ls", "list":
-		if err := volumeList(ctx, rest); err != nil {
-			return 1, err
-		}
-	case "inspect":
-		format, names, err := parseInspectFlags(rest, "usage: quasidock volume inspect [-f TEMPLATE] NAME [NAME...]")
-		if err != nil {
-			return 1, err
-		}
-		items := []any{}
-		for _, name := range names {
-			v, err := ctx.Store.ReadVolume(name)
+	bindInspectFlags(cmd.Flags(), &format)
+	return cmd
+}
+
+func newVolumeRemoveCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:     "rm NAME [NAME...]",
+		Aliases: []string{"remove"},
+		Short:   "Remove one or more volumes",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			if err := hkcu.SettleLeftovers(ctx.Store, ""); err != nil {
+				return err
+			}
+			if err := grants.RepairMounts(ctx.Store); err != nil {
+				return err
+			}
+			guard, err := grants.LockMountSources(ctx.Store)
 			if err != nil {
-				return 1, err
+				return err
 			}
-			items = append(items, v)
-		}
-		if err := renderInspect(ctx.Stdout, format, items); err != nil {
-			return 1, err
-		}
-	case "rm", "remove":
-		if len(rest) == 0 {
-			return 1, errors.New("usage: quasidock volume rm NAME [NAME...]")
-		}
-		if err := hkcu.SettleLeftovers(ctx.Store, ""); err != nil {
-			return 1, err
-		}
-		if err := grants.RepairMounts(ctx.Store); err != nil {
-			return 1, err
-		}
-		guard, err := grants.LockMountSources(ctx.Store)
-		if err != nil {
-			return 1, err
-		}
-		defer guard.Close()
-		var errs []error
-		for _, name := range rest {
-			if err := ctx.Store.RemoveVolume(name, guard.Protected); err != nil {
-				errs = append(errs, err)
-			} else {
-				fmt.Fprintln(ctx.Stdout, name)
+			defer guard.Close()
+			var errs []error
+			for _, name := range args {
+				if err := ctx.Store.RemoveVolume(name, guard.Protected); err != nil {
+					errs = append(errs, err)
+				} else {
+					fmt.Fprintln(ctx.Stdout, name)
+				}
 			}
-		}
-		if err := errors.Join(errs...); err != nil {
-			return 1, err
-		}
-	case "prune":
-		return volumePrune(ctx, rest)
-	case "help", "--help":
-		fmt.Fprint(ctx.Stdout, usage)
-	default:
-		return 1, fmt.Errorf("unknown volume command %q", cmd)
+			return errors.Join(errs...)
+		},
 	}
-	return 0, nil
+}
+
+func newVolumeCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "volume",
+		Short: "Manage volumes",
+		Args:  cobra.NoArgs,
+		RunE:  missingSubcommandRunE,
+	}
+	cmd.AddCommand(
+		newVolumeCreateCmd(ctx),
+		newVolumeListCmd(ctx),
+		newVolumeInspectCmd(ctx),
+		newVolumeRemoveCmd(ctx),
+		newVolumePruneCmd(ctx),
+	)
+	return cmd
 }
