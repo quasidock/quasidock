@@ -34,12 +34,21 @@ func TestExecSharesMountsRegistryAndSandbox(t *testing.T) {
 		t.Run(sandbox, func(t *testing.T) {
 			name := "exec-" + sandbox
 			outside := filepath.Join(t.TempDir(), "outside.txt")
+			assertTerminal := func(args ...string) {
+				t.Helper()
+				out, code := call(st.Root, args...)
+				if code != 29 || !strings.Contains(out, "terminal-stdout-80x25") || !strings.Contains(out, "terminal-stderr") {
+					t.Fatalf("terminal %v: %d %q", args, code, out)
+				}
+			}
+			assertTerminal("run", "--rm", "-t", "--sandbox="+sandbox, app, "fixture.exe", "console-info")
 			must(t, "run", "-d", "--rm", "--name", name, "--sandbox="+sandbox, "-v", name+":${data}/workspace", app, "fixture.exe", "state-hold", `$HOME\..\workspace\counter`, key)
 			rec, err := st.ResolveContainer(name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			source := rec.Mounts[0].Source
+			assertTerminal("exec", "-t", name, "fixture.exe", "console-info")
 			waitFile := func(path string) string {
 				t.Helper()
 				deadline := time.Now().Add(5 * time.Second)
