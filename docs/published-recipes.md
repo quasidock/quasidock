@@ -86,6 +86,8 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`mariadb`](../recipes/mariadb.json) | `12.3.4` | `bin/mariadb-server.exe` (`mariadb`, `mariadb-dump` in `bin/`) | MariaDB server and clients with persistent initialization and TLS (`mariadb` on `3306`) |
 | [`erlang`](../recipes/erlang.json) | `29.1.3` | `bin/erl.exe` (`erlc`, `escript` in `bin/`) | Erlang/OTP runtime, compiler, and development tools |
 | [`rabbitmq`](../recipes/rabbitmq.json) | `4.4.1` | `bin/rabbitmq-server.exe` (`rabbitmqctl`, `rabbitmq-diagnostics` in `bin/`) | RabbitMQ broker and management UI (`from: erlang`, `amqp` on `5672`, `management` on `15672`) |
+| [`elasticsearch`](../recipes/elasticsearch.json) | `9.5.7` | `bin/elasticsearch.exe` | Source-built Elasticsearch for local development (`http` on `9200`, Elastic License 2.0) |
+| [`opensearch`](../recipes/opensearch.json) | `3.10.1` | `bin/opensearch.exe` | Source-built OpenSearch core for local development (`http` on `9200`) |
 
 ### Running images, `from` base images, and commands
 
@@ -212,7 +214,7 @@ and Mondays at 03:17 UTC:
   `mounts.sh`, `ctrlc.sh`, `network.sh`, `reach.sh`, `install.sh`, the local
   `zot` registry suites (`registry.sh`, `lazy.sh`, `signing.sh`, `oci.sh`),
   `zls.sh`, `texlive.sh`, `gdal.sh`, `postgresql.sh`, `osm2pgsql.sh`,
-  `nginx.sh`, `apache.sh`, `mariadb.sh`, `erlang.sh`, `rabbitmq.sh`,
+  `nginx.sh`, `apache.sh`, `mariadb.sh`, `erlang.sh`, `rabbitmq.sh`, `search-engines.sh`,
   `certs.sh`, and `matrix.sh`. Interactive GUI and `no-publish` suites
   (`gtk.sh`, `gtk3.sh`, `qt.sh`, `java.sh`, `php.sh`, `files.sh`, `chromium.sh`)
   are run manually outside CI.

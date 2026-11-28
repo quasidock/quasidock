@@ -7,6 +7,9 @@ source "$root/scripts/images.sh"
 cli=${QUASIDOCK:-$root/out/bin/quasidock.exe}
 id=$1 image=$2
 "$cli" pull "$image"
+case $id in
+elasticsearch|opensearch) exec bash "$root/tests/search-engines.sh" smoke "$id" "$image" ;;
+esac
 # Always run away from the checkout: low-integrity cwd grants belong to scratch.
 scratch=$(mktemp -d)
 trap 'rmdir "$scratch" 2>/dev/null || true' EXIT
