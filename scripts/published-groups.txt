@@ -90,3 +90,6 @@ apache: apache.json
 mariadb: mariadb-sdk.json mariadb.json
 # Erlang/OTP and the RabbitMQ broker built on it.
 rabbitmq: erlang.json rabbitmq.json
+# Source-built Windows search engines and bundled JDKs.
+elasticsearch: elasticsearch.json
+opensearch: opensearch.json
