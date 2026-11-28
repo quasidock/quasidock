@@ -14,6 +14,9 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/lifecycle"
 	"github.com/quasidock/quasidock/internal/oci"
@@ -28,59 +31,35 @@ type historyOptions struct {
 	quiet, noTrunc, human bool
 }
 
-func parseHistoryOptions(args []string) (historyOptions, error) {
-	opts := historyOptions{human: true}
-	var targets []string
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" {
-			targets = append(targets, args...)
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			targets = append(targets, arg)
-			continue
-		}
-		name, value, hasValue := strings.Cut(arg, "=")
-		if name == "--format" {
-			if !hasValue {
-				if len(args) == 0 {
-					return opts, errors.New("history --format needs a value")
-				}
-				value, args = args[0], args[1:]
-			}
-			if value == "" {
-				return opts, errors.New("history --format needs a nonempty value")
-			}
-			opts.format = value
-			continue
-		}
-		var dest *bool
-		switch name {
-		case "-q", "--quiet":
-			dest = &opts.quiet
-		case "--no-trunc":
-			dest = &opts.noTrunc
-		case "-H", "--human":
-			dest = &opts.human
-		default:
-			return opts, fmt.Errorf("unknown history option %q; %s", arg, historyUsage)
-		}
-		if !hasValue {
-			value = "true"
-		}
-		parsed, err := strconv.ParseBool(value)
-		if err != nil {
-			return opts, fmt.Errorf("history %s expects true or false, got %q", name, value)
-		}
-		*dest = parsed
+func bindHistoryFlags(fs *pflag.FlagSet, opts *historyOptions) {
+	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Only show image IDs")
+	fs.BoolVar(&opts.noTrunc, "no-trunc", false, "Don't truncate output")
+	fs.BoolVarP(&opts.human, "human", "H", true, "Print sizes and dates in human readable format")
+	fs.StringVar(&opts.format, "format", "", "Format output using table, json, or a Go template")
+}
+
+func finalizeHistoryOptions(fs *pflag.FlagSet, opts historyOptions, targets []string, dash int) (historyOptions, error) {
+	if fs.Changed("format") && opts.format == "" {
+		return opts, errors.New("history --format needs a nonempty value")
 	}
 	if len(targets) != 1 || targets[0] == "" {
 		return opts, errors.New(historyUsage)
 	}
+	if err := rejectDashArgs(targets, dash, false, historyUsage); err != nil {
+		return opts, err
+	}
 	opts.image = targets[0]
 	return opts, nil
+}
+
+func parseHistoryOptions(args []string) (historyOptions, error) {
+	var opts historyOptions
+	fs := newFlagSet("history", true)
+	bindHistoryFlags(fs, &opts)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
+	}
+	return finalizeHistoryOptions(fs, opts, fs.Args(), fs.ArgsLenAtDash())
 }
 
 // historyRow is the string-valued JSON/template contract. ID is always a
@@ -247,34 +226,45 @@ func (r *historyRenderer) render(out io.Writer, rows []historyRow) error {
 	return err
 }
 
-// imageCommand holds the shared store lock while history reads and renders.
-func historyCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, historyUsage+"\nShow local image layers: current data snapshot, app, then runtimes in reverse manifest order.\nCREATED BY contains synthesized layer descriptions, not recorded build commands.\nSIZE counts stored layer bytes, excluding the config; unknown dates are --.\nImage IDs are manifests; <missing> means the original app image is unknown.\n--format accepts json (JSON Lines), table TEMPLATE, or Go templates with ID, CreatedAt, CreatedSince, CreatedBy, Size, Comment, LayerDigest, Author.\n-q overrides --format; --no-trunc preserves full IDs and descriptions.\n--human=false prints UTC RFC3339 timestamps and decimal byte counts.\nHistory works offline, including with lazy images; parent images are not traversed.")
-		return 0, err
+func newHistoryCmd(ctx *context.Context) *cobra.Command {
+	var opts historyOptions
+	cmd := &cobra.Command{
+		Use:   "history [OPTIONS] IMAGE",
+		Short: "Show the history of an image",
+		Long:  historyUsage + "\nShow local image layers: current data snapshot, app, then runtimes in reverse manifest order.\nCREATED BY contains synthesized layer descriptions, not recorded build commands.\nSIZE counts stored layer bytes, excluding the config; unknown dates are --.\nImage IDs are manifests; <missing> means the original app image is unknown.\n--format accepts json (JSON Lines), table TEMPLATE, or Go templates with ID, CreatedAt, CreatedSince, CreatedBy, Size, Comment, LayerDigest, Author.\n-q overrides --format; --no-trunc preserves full IDs and descriptions.\n--human=false prints UTC RFC3339 timestamps and decimal byte counts.\nHistory works offline, including with lazy images; parent images are not traversed.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeHistoryOptions(cmd.Flags(), opts, args, cmd.ArgsLenAtDash())
+			if err != nil {
+				return err
+			}
+			renderer, err := newHistoryRenderer(finalized)
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			ref, err := ctx.Store.ResolveLocalImage(ctx.Env["QUASIDOCK_REGISTRY"], finalized.image)
+			if err != nil {
+				return err
+			}
+			img, err := ctx.Store.ReadImage(finalized.image, ref.Manifest)
+			if err != nil {
+				return err
+			}
+			rows, err := imageHistoryRows(img, ref.Manifest, finalized, ctx.Now())
+			if err != nil {
+				return err
+			}
+			return renderer.render(ctx.Stdout, rows)
+		},
 	}
-	opts, err := parseHistoryOptions(args)
-	if err != nil {
-		return 1, err
-	}
-	renderer, err := newHistoryRenderer(opts)
-	if err != nil {
-		return 1, err
-	}
-	ref, err := ctx.Store.ResolveLocalImage(ctx.Env["QUASIDOCK_REGISTRY"], opts.image)
-	if err != nil {
-		return 1, err
-	}
-	img, err := ctx.Store.ReadImage(opts.image, ref.Manifest)
-	if err != nil {
-		return 1, err
-	}
-	rows, err := imageHistoryRows(img, ref.Manifest, opts, ctx.Now())
-	if err != nil {
-		return 1, err
-	}
-	if err := renderer.render(ctx.Stdout, rows); err != nil {
-		return 1, err
-	}
-	return 0, nil
+	bindHistoryFlags(cmd.Flags(), &opts)
+	return cmd
 }

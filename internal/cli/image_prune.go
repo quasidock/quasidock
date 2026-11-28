@@ -3,9 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/lifecycle"
@@ -14,36 +16,32 @@ import (
 
 const imagePruneUsage = "usage: quasidock image prune [-a|--all] [-f|--force] [--dry-run] [--filter FILTER...]"
 
+const imagePruneHelp = imagePruneUsage + `
+Remove unnamed, nondefault images; --all also removes unused names and defaults.
+Container records and active leases protect images. Build-cache content is retained.
+Filters: until=TIME, label=KEY[=VALUE], label!=KEY[=VALUE].
+until uses first local cache registration, not image creation time; unknown cache ages are skipped.
+Repeated filters within a key use OR; different keys use AND.
+--dry-run previews without changing images or containers. Commands never prompt; --force is a compatibility flag.`
+
 type imagePruneOptions struct {
 	selection store.ImagePruneOptions
-	dry, help bool
+	dry       bool
 }
 
-func parseImagePruneOptions(args []string, now time.Time) (imagePruneOptions, error) {
-	var opts imagePruneOptions
-	setBool := func(name, raw string) error {
-		value, err := strconv.ParseBool(raw)
-		if err != nil {
-			return fmt.Errorf("invalid image prune --%s boolean %q", name, raw)
-		}
-		switch name {
-		case "all", "a":
-			opts.selection.All = value
-		case "dry-run":
-			opts.dry = value
-		case "help", "h":
-			opts.help = value
-		}
-		return nil
-	}
-	addFilter := func(raw string) error {
+func bindImagePruneFlags(fs *pflag.FlagSet, opts *imagePruneOptions, now func() time.Time) {
+	var force bool
+	fs.BoolVarP(&opts.selection.All, "all", "a", false, "Remove all unused images, not just dangling ones")
+	fs.BoolVarP(&force, "force", "f", false, "Compatibility flag (prune never prompts)")
+	fs.BoolVar(&opts.dry, "dry-run", false, "Preview removals without changing images or containers")
+	fs.Var(newFuncValue("FILTER", func(raw string) error {
 		key, value, ok := strings.Cut(raw, "=")
 		if !ok || value == "" {
 			return fmt.Errorf("invalid image prune filter %q: expected KEY=VALUE", raw)
 		}
 		switch key {
 		case "until":
-			cutoff, err := parseCommandTime(value, now)
+			cutoff, err := parseCommandTime(value, now())
 			if err != nil {
 				return fmt.Errorf("image prune until: %w", err)
 			}
@@ -63,74 +61,41 @@ func parseImagePruneOptions(args []string, now time.Time) (imagePruneOptions, er
 			return fmt.Errorf("unsupported image prune filter %q: use until, label, or label!", key)
 		}
 		return nil
+	}), "filter", "Provide filter values (e.g. \"until=168h\", \"label=...\")")
+}
+
+func parseImagePruneOptions(args []string, now time.Time) (imagePruneOptions, error) {
+	var opts imagePruneOptions
+	fs := newFlagSet("image prune", true)
+	bindImagePruneFlags(fs, &opts, func() time.Time { return now })
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
 	}
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" && len(args) == 0 {
-			break
-		}
-		if strings.HasPrefix(arg, "--") {
-			name, raw, hasValue := strings.Cut(arg[2:], "=")
-			switch name {
-			case "filter":
-				if !hasValue {
-					if len(args) == 0 {
-						return opts, errors.New("image prune --filter needs a value")
-					}
-					raw, args = args[0], args[1:]
-				}
-				if err := addFilter(raw); err != nil {
-					return opts, err
-				}
-			case "all", "force", "dry-run", "help":
-				if !hasValue {
-					raw = "true"
-				}
-				if err := setBool(name, raw); err != nil {
-					return opts, err
-				}
-			default:
-				return opts, fmt.Errorf("unknown image prune option %q", arg)
-			}
-			continue
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			return opts, errors.New(imagePruneUsage)
-		}
-		for short := arg[1:]; short != ""; {
-			name, raw := short[:1], "true"
-			short = short[1:]
-			if name != "a" && name != "f" && name != "h" {
-				return opts, fmt.Errorf("unknown image prune option -%s", name)
-			}
-			if strings.HasPrefix(short, "=") {
-				raw, short = short[1:], ""
-			}
-			if err := setBool(name, raw); err != nil {
-				return opts, err
-			}
-		}
+	if fs.NArg() != 0 {
+		return opts, errors.New(imagePruneUsage)
 	}
 	return opts, nil
 }
 
-func imagePrune(ctx *context.Context, args []string) (uint32, error) {
-	opts, err := parseImagePruneOptions(args, ctx.Now())
-	if err != nil {
-		return 1, err
+func newImagePruneCmd(ctx *context.Context) *cobra.Command {
+	var opts imagePruneOptions
+	cmd := &cobra.Command{
+		Use:   "prune [OPTIONS]",
+		Short: "Remove unused images",
+		Long:  imagePruneHelp,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(true)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			return lifecycle.PruneImages(ctx, opts.selection, opts.dry)
+		},
 	}
-	if opts.help {
-		_, err := fmt.Fprintln(ctx.Stdout, imagePruneUsage+"\nRemove unnamed, nondefault images; --all also removes unused names and defaults.\nContainer records and active leases protect images. Build-cache content is retained.\nFilters: until=TIME, label=KEY[=VALUE], label!=KEY[=VALUE].\nuntil uses first local cache registration, not image creation time; unknown cache ages are skipped.\nRepeated filters within a key use OR; different keys use AND.\n--dry-run previews without changing images or containers. Commands never prompt; --force is a compatibility flag.")
-		return 0, err
-	}
-	lock, err := ctx.Store.Lock(true)
-	if err != nil {
-		return 1, err
-	}
-	defer lock.Release()
-	if err := lifecycle.PruneImages(ctx, opts.selection, opts.dry); err != nil {
-		return 1, err
-	}
-	return 0, nil
+	bindImagePruneFlags(cmd.Flags(), &opts, ctx.Now)
+	return cmd
 }

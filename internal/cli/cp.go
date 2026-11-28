@@ -4,14 +4,14 @@ import (
 	"bytes"
 	stdcontext "context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/quasidock/quasidock/internal/containercopy"
 	"github.com/quasidock/quasidock/internal/context"
@@ -27,23 +27,19 @@ archive; tar input requires an existing destination directory. Running container
 stay running. Links, ownership flags, and progress reporting are unsupported.`
 
 func cpCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		_, err := fmt.Fprintln(ctx.Stdout, cpUsage)
-		return 0, err
+	fs := newFlagSet("cp", true)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return 1, err
 	}
-	escaped := len(args) > 0 && args[0] == "--"
-	if escaped {
-		args = args[1:]
-	}
+	return runCp(ctx, fs.Args(), fs.ArgsLenAtDash())
+}
+
+func runCp(ctx *context.Context, args []string, dash int) (uint32, error) {
 	if len(args) != 2 {
 		return 1, errors.New(cpUsage)
 	}
-	if !escaped {
-		for _, arg := range args {
-			if arg != "-" && strings.HasPrefix(arg, "-") {
-				return 1, fmt.Errorf("unknown cp option %q; %s", arg, cpUsage)
-			}
-		}
+	if err := rejectDashArgs(args, dash, true, cpUsage); err != nil {
+		return 1, err
 	}
 	signals, stop := signal.NotifyContext(stdcontext.Background(), os.Interrupt)
 	defer stop()
@@ -60,6 +56,22 @@ func cpCommand(ctx *context.Context, args []string) (uint32, error) {
 	return runTransfer(cancel, streams, func() error {
 		return containercopy.Copy(cancel, ctx.Store, args[0], args[1], streams, streams)
 	})
+}
+
+func newCpCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "cp [--] SOURCE DESTINATION",
+		Short: "Copy files/folders between a container and the local filesystem",
+		Long:  cpUsage,
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			code, err := runCp(ctx, args, cmd.ArgsLenAtDash())
+			return withCode(code, err)
+		},
+	}
 }
 
 // runTransfer joins the I/O thread before returning, so cancellation cannot

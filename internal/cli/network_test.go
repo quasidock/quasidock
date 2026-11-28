@@ -28,7 +28,7 @@ func TestNetworkArguments(t *testing.T) {
 		{"create"}, {"create", "one", "two"},
 		{"create", ""}, {"create", ".hidden"}, {"create", "white space"},
 		{"create", "path/name"}, {"create", "héllo"}, {"create", strings.Repeat("a", 129)},
-		{"ls", "example"}, {"list", "--quiet=true"},
+		{"ls", "example"}, {"list", "--quiet=invalid"},
 		{"inspect"}, {"inspect", "-f"}, {"inspect", "--format={{.Id}}"}, {"inspect", "--quiet", "example"},
 		{"connect"}, {"connect", "example"}, {"connect", "example", ""},
 		{"disconnect", "", "container"}, {"disconnect", "example", "container", "extra"},
@@ -40,10 +40,10 @@ func TestNetworkArguments(t *testing.T) {
 	// An invalid network command must reach its parser without opening the store.
 	root := filepath.Join(t.TempDir(), "unopened-store")
 	t.Setenv("QUASIDOCK_HOME", root)
-	if code, err := Dispatch(ctx, []string{"network", "inspect", "--invalid"}); code != 1 || err == nil || !strings.Contains(err.Error(), "unknown inspect option") {
+	if code, err := Dispatch(ctx, []string{"network", "inspect", "--invalid"}); code != 1 || err == nil || !strings.Contains(err.Error(), "unknown flag: --invalid") {
 		t.Fatalf("network dispatch: exit %d, error %v", code, err)
 	}
-	if code, err := Dispatch(ctx, []string{"network", "rm", "--force", "example"}); code != 1 || err == nil || !strings.Contains(err.Error(), "unknown network rm option") {
+	if code, err := Dispatch(ctx, []string{"network", "rm", "--force", "example"}); code != 1 || err == nil || !strings.Contains(err.Error(), "unknown flag: --force") {
 		t.Fatalf("network rm dispatch: exit %d, error %v", code, err)
 	}
 	if _, err := os.Stat(root); ctx.Store != nil || !errors.Is(err, fs.ErrNotExist) {

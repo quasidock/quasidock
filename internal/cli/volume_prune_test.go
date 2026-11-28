@@ -157,7 +157,10 @@ func TestVolumePruneArgumentErrorsAndHelp(t *testing.T) {
 		}
 	}
 	for _, help := range []string{"-h", "--help"} {
-		expectVolumePrune(t, call, volumePruneHelp+"\n", "--all", help)
+		out, code, err := call("prune", "--all", help)
+		if code != 0 || err != nil || !strings.Contains(out, volumePruneHelp) || !strings.Contains(out, "--all") {
+			t.Fatalf("prune --all %s returned %d, %v, %q", help, code, err, out)
+		}
 	}
 	if _, err := st.ReadVolume("kept"); err != nil {
 		t.Fatalf("argument validation or help removed volume: %v", err)

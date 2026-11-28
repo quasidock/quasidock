@@ -8,9 +8,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/containerlog"
 	"github.com/quasidock/quasidock/internal/context"
@@ -26,74 +27,31 @@ type logOptions struct {
 	since, until                *time.Time
 }
 
-func parseLogOptions(args []string, now time.Time) (logOptions, error) {
-	opts := logOptions{tail: -1}
-	var targets []string
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" {
-			targets = append(targets, args...)
-			break
+func bindLogFlags(fs *pflag.FlagSet, opts *logOptions, now func() time.Time) {
+	opts.tail = -1
+	fs.BoolVarP(&opts.follow, "follow", "f", false, "Follow log output")
+	fs.BoolVarP(&opts.timestamps, "timestamps", "t", false, "Show timestamps")
+	fs.BoolVar(&opts.details, "details", false, "Show extra details provided to logs")
+	fs.VarP(&tailValue{lines: &opts.tail}, "tail", "n", "Number of lines to show from the end of the logs (default \"all\")")
+	fs.Var(newFuncValue("TIME", func(raw string) error {
+		ts, err := parseCommandTime(raw, now())
+		if err != nil {
+			return err
 		}
-		if !strings.HasPrefix(arg, "-") {
-			targets = append(targets, arg)
-			continue
+		opts.since = &ts
+		return nil
+	}), "since", "Show logs since timestamp (e.g., 2013-01-02T13:23:37Z) or relative (e.g., 42m)")
+	fs.Var(newFuncValue("TIME", func(raw string) error {
+		ts, err := parseCommandTime(raw, now())
+		if err != nil {
+			return err
 		}
-		name, value, hasValue := strings.Cut(arg, "=")
-		if strings.HasPrefix(name, "-n") && len(name) > 2 && !hasValue {
-			name, value, hasValue = "-n", arg[2:], true
-		}
-		switch name {
-		case "--since", "--until", "-n", "--tail":
-			if !hasValue {
-				if len(args) == 0 {
-					return opts, fmt.Errorf("logs %s needs a value", name)
-				}
-				value, args = args[0], args[1:]
-			}
-			if name == "-n" || name == "--tail" {
-				if value == "all" {
-					opts.tail = -1
-				} else {
-					n, err := strconv.Atoi(value)
-					if err != nil || n < 0 {
-						return opts, fmt.Errorf("invalid --tail %q: expected non-negative integer or \"all\"", value)
-					}
-					opts.tail = n
-				}
-			} else {
-				ts, err := parseCommandTime(value, now)
-				if err != nil {
-					return opts, err
-				}
-				if name == "--since" {
-					opts.since = &ts
-				} else {
-					opts.until = &ts
-				}
-			}
-		case "-f", "--follow", "-t", "--timestamps", "--details":
-			parsed := true
-			if hasValue {
-				var err error
-				parsed, err = strconv.ParseBool(value)
-				if err != nil {
-					return opts, fmt.Errorf("invalid logs boolean %q: expected true or false", value)
-				}
-			}
-			switch name {
-			case "-f", "--follow":
-				opts.follow = parsed
-			case "-t", "--timestamps":
-				opts.timestamps = parsed
-			case "--details":
-				opts.details = parsed
-			}
-		default:
-			return opts, fmt.Errorf("unknown logs option %q; %s", arg, logsUsage)
-		}
-	}
+		opts.until = &ts
+		return nil
+	}), "until", "Show logs before a timestamp (e.g., 2013-01-02T13:23:37Z) or relative (e.g., 42m)")
+}
+
+func finalizeLogOptions(opts logOptions, targets []string) (logOptions, error) {
 	if len(targets) != 1 || targets[0] == "" {
 		return opts, errors.New(logsUsage)
 	}
@@ -104,15 +62,25 @@ func parseLogOptions(args []string, now time.Time) (logOptions, error) {
 	return opts, nil
 }
 
-func logsCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, logsUsage+"\nTimes accept Unix seconds, RFC3339/local dates and Go durations (positive = past).\nSince is inclusive; until is exclusive. Details shows configured attributes (currently none).\nTime flags skip untimestamped history with a warning. -f follows until exit or the until deadline.")
-		return 0, err
+func parseLogOptions(args []string, now time.Time) (logOptions, error) {
+	var opts logOptions
+	fs := newFlagSet("logs", true)
+	bindLogFlags(fs, &opts, func() time.Time { return now })
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
 	}
+	return finalizeLogOptions(opts, fs.Args())
+}
+
+func logsCommand(ctx *context.Context, args []string) (uint32, error) {
 	opts, err := parseLogOptions(args, time.Now())
 	if err != nil {
 		return 1, err
 	}
+	return runLogs(ctx, opts)
+}
+
+func runLogs(ctx *context.Context, opts logOptions) (uint32, error) {
 	cancel, stop := signal.NotifyContext(stdcontext.Background(), os.Interrupt)
 	defer stop()
 	rec, err := ctx.Store.ResolveContainerContext(cancel, opts.target)
@@ -130,6 +98,29 @@ func logsCommand(ctx *context.Context, args []string) (uint32, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func newLogsCmd(ctx *context.Context) *cobra.Command {
+	var opts logOptions
+	cmd := &cobra.Command{
+		Use:   "logs [OPTIONS] CONTAINER",
+		Short: "Fetch the logs of a container",
+		Long:  logsUsage + "\nTimes accept Unix seconds, RFC3339/local dates and Go durations (positive = past).\nSince is inclusive; until is exclusive. Details shows configured attributes (currently none).\nTime flags skip untimestamped history with a warning. -f follows until exit or the until deadline.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeLogOptions(opts, args)
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			code, err := runLogs(ctx, finalized)
+			return withCode(code, err)
+		},
+	}
+	bindLogFlags(cmd.Flags(), &opts, ctx.Now)
+	return cmd
 }
 
 // logStream retains line state even when the initial tail hides part of a line.

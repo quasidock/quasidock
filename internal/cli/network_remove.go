@@ -5,43 +5,46 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
-func networkCleanupCommand(ctx *context.Context, backend networkBackend, command string, args []string) error {
-	var targets []string
-	dry := false
-	if command == "rm" {
-		literal := false
-		for _, arg := range args {
-			if !literal && arg == "--" {
-				literal = true
-				continue
+func newNetworkRemoveCmd(ctx *context.Context, backend networkBackend) *cobra.Command {
+	return &cobra.Command{
+		Use:   "rm [--] NAME|GUID [NAME|GUID...]",
+		Short: "Remove one or more unused private networks",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, arg := range args {
+				if arg == "" {
+					return errors.New("network rm requires a nonempty name or GUID")
+				}
 			}
-			if !literal && strings.HasPrefix(arg, "-") {
-				return fmt.Errorf("unknown network rm option %q", arg)
-			}
-			if arg == "" {
-				return errors.New("network rm requires a nonempty name or GUID")
-			}
-			targets = append(targets, arg)
-		}
-		if len(targets) == 0 {
-			return errors.New("usage: quasidock network rm [--] NAME|GUID [NAME|GUID...]")
-		}
-	} else {
-		for _, arg := range args {
-			if arg != "--dry-run" {
-				return fmt.Errorf("unexpected network prune argument %q (usage: quasidock network prune [--dry-run])", arg)
-			}
-			dry = true
-		}
+			return runNetworkCleanup(ctx, backend, args, false)
+		},
 	}
+}
+
+func newNetworkPruneCmd(ctx *context.Context, backend networkBackend) *cobra.Command {
+	var dry bool
+	cmd := &cobra.Command{
+		Use:   "prune [--dry-run]",
+		Short: "Remove all unused tracked private networks",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runNetworkCleanup(ctx, backend, nil, dry)
+		},
+	}
+	cmd.Flags().BoolVar(&dry, "dry-run", false, "Preview networks that would be removed")
+	return cmd
+}
+
+func runNetworkCleanup(ctx *context.Context, backend networkBackend, targets []string, dry bool) error {
 	if err := openNetworkStore(ctx); err != nil {
 		return err
 	}

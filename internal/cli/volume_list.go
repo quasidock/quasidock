@@ -13,6 +13,9 @@ import (
 	"text/tabwriter"
 	"text/template"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/store"
 )
@@ -73,33 +76,20 @@ func (opts *volumeListOptions) addFilter(raw string) error {
 	return nil
 }
 
-func parseVolumeListOptions(args []string) (volumeListOptions, error) {
-	var opts volumeListOptions
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		switch arg {
-		case "-q", "--quiet":
-			opts.quiet = true
-			continue
-		}
-		option, value, assigned := strings.Cut(arg, "=")
-		switch option {
-		case "-f", "--filter", "--format":
-		default:
-			return opts, fmt.Errorf("unknown volume ls option %q", arg)
-		}
-		if !assigned && len(args) > 0 {
-			value, args = args[0], args[1:]
-		}
-		if strings.TrimSpace(value) == "" {
-			return opts, fmt.Errorf("volume ls %s needs a nonempty value", option)
-		}
-		if option == "--format" {
-			opts.format = value
-		} else if err := opts.addFilter(value); err != nil {
-			return opts, err
-		}
+func bindVolumeListFlags(fs *pflag.FlagSet, opts *volumeListOptions) {
+	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Only display volume names")
+	fs.VarP(newFuncValue("KEY=VALUE", func(raw string) error {
+		return opts.addFilter(raw)
+	}), "filter", "f", "Filter output based on conditions provided")
+	fs.StringVar(&opts.format, "format", "", "Format output using table, json, or a Go template")
+}
+
+func finalizeVolumeListOptions(fs *pflag.FlagSet, opts volumeListOptions, posArgs []string) (volumeListOptions, error) {
+	if len(posArgs) != 0 {
+		return opts, errors.New(volumeListUsage)
+	}
+	if fs.Changed("format") && strings.TrimSpace(opts.format) == "" {
+		return opts, errors.New("volume ls --format needs a nonempty value")
 	}
 	return opts, nil
 }
@@ -210,22 +200,18 @@ func writeVolumeList(out io.Writer, opts volumeListOptions, tmpl *template.Templ
 	return err
 }
 
-func volumeList(ctx *context.Context, args []string) error {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, volumeListHelp)
-		return err
-	}
-	opts, err := parseVolumeListOptions(args)
-	if err != nil {
-		return err
-	}
+func runVolumeList(ctx *context.Context, opts volumeListOptions) error {
 	var tmpl *template.Template
 	var table bool
+	var err error
 	if !opts.quiet && opts.format != "json" {
 		tmpl, table, err = parseVolumeListTemplate(opts.format)
 		if err != nil {
 			return err
 		}
+	}
+	if err := openCommandStore(ctx); err != nil {
+		return err
 	}
 	var volumes []store.Volume
 	wantDangling := slices.Contains(opts.dangling, true)
@@ -240,4 +226,24 @@ func volumeList(ctx *context.Context, args []string) error {
 	}
 	volumes = slices.DeleteFunc(volumes, func(v store.Volume) bool { return !opts.matches(v) })
 	return writeVolumeList(ctx.Stdout, opts, tmpl, table, volumes)
+}
+
+func newVolumeListCmd(ctx *context.Context) *cobra.Command {
+	var opts volumeListOptions
+	cmd := &cobra.Command{
+		Use:     "ls [OPTIONS]",
+		Aliases: []string{"list"},
+		Short:   "List volumes",
+		Long:    volumeListHelp,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeVolumeListOptions(cmd.Flags(), opts, args)
+			if err != nil {
+				return err
+			}
+			return runVolumeList(ctx, finalized)
+		},
+	}
+	bindVolumeListFlags(cmd.Flags(), &opts)
+	return cmd
 }

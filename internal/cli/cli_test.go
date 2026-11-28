@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -96,9 +97,11 @@ func TestParseRunOptionsRejectsRemovedFlags(t *testing.T) {
 func TestUsageError(t *testing.T) {
 	for _, cmd := range []string{"nonexistent-cmd", "override"} {
 		ctx := context.New()
+		var out, errOut bytes.Buffer
+		ctx.Stdout, ctx.Stderr = &out, &errOut
 		code, err := Dispatch(ctx, []string{cmd})
-		if err != nil {
-			t.Fatalf("expected nil error on usage error for %q, got %v", cmd, err)
+		if err == nil || !strings.Contains(err.Error(), "unknown command") {
+			t.Fatalf("expected unknown command error for %q, got code=%d err=%v", cmd, code, err)
 		}
 		if code != 1 {
 			t.Fatalf("expected code 1 for %q, got %d", cmd, code)
@@ -106,21 +109,40 @@ func TestUsageError(t *testing.T) {
 	}
 }
 
-func TestIsFlag(t *testing.T) {
-	if isFlag("-v", "verbose") {
-		t.Fatal("-v is reserved for volumes")
+func TestCobraHelpAndCompletion(t *testing.T) {
+	ctx := context.New()
+	var out, errOut bytes.Buffer
+	ctx.Stdout, ctx.Stderr = &out, &errOut
+	if code, err := Dispatch(ctx, []string{"--help"}); code != 0 || err != nil {
+		t.Fatalf("root help: %d %v", code, err)
 	}
-	if !isFlag("--verbose", "verbose") {
-		t.Fatal("expected --verbose to match verbose")
+	help := out.String()
+	for _, want := range []string{"Container Commands:", "Image Commands:", "Management Commands:", "Quasidock Commands:", "--verbose", "--version", "completion"} {
+		if !strings.Contains(help, want) {
+			t.Fatalf("root help missing %q:\n%s", want, help)
+		}
 	}
-	if !isFlag("--rebuild", "rebuild") {
-		t.Fatal("expected --rebuild to match rebuild")
+
+	out.Reset()
+	if code, err := Dispatch(ctx, []string{"run", "--help"}); code != 0 || err != nil || !strings.Contains(out.String(), "--filesystem") {
+		t.Fatalf("run help: %d %v %s", code, err, out.String())
 	}
-	if isFlag("-r", "rebuild") {
-		t.Fatal("expected -r not to match rebuild")
+
+	out.Reset()
+	if code, err := Dispatch(ctx, []string{"-V"}); code != 0 || err != nil || !strings.Contains(out.String(), "quasidock ") {
+		t.Fatalf("-V: %d %v %q", code, err, out.String())
 	}
-	if !strings.Contains(usage, "--filesystem=<location>[:ro]") {
-		t.Fatal("usage text missing --filesystem description")
+
+	out.Reset()
+	if code, err := Dispatch(ctx, []string{"-v"}); code != 1 || err == nil || !strings.Contains(err.Error(), "--verbose") {
+		t.Fatalf("-v hint: %d %v", code, err)
+	}
+
+	for _, shell := range []string{"powershell", "bash", "zsh", "fish"} {
+		out.Reset()
+		if code, err := Dispatch(ctx, []string{"completion", shell}); code != 0 || err != nil || out.Len() == 0 {
+			t.Fatalf("completion %s: %d %v %d", shell, code, err, out.Len())
+		}
 	}
 }
 
@@ -149,9 +171,5 @@ func TestParsePullOptions(t *testing.T) {
 		if _, err := parsePullOptions(bad); err == nil {
 			t.Fatalf("expected error for %v, got nil", bad)
 		}
-	}
-
-	if !strings.Contains(usage, "pull [--lazy] <image>") {
-		t.Fatal("usage text missing updated pull description")
 	}
 }

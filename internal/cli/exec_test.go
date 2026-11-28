@@ -28,7 +28,7 @@ func TestParseExecOptions(t *testing.T) {
 			t.Fatalf("%v: %+v %v", flags, opts, err)
 		}
 	}
-	for _, args := range [][]string{nil, {"target"}, {"target", ""}, {"-x", "target", "app"}, {"--mount=x", "target", "app"}, {"--detach=true", "target", "app"}, {"--workdir=", "target", "app"}, {"-e"}, {"-w"}} {
+	for _, args := range [][]string{nil, {"target"}, {"target", ""}, {"-x", "target", "app"}, {"--mount=x", "target", "app"}, {"--detach=invalid", "target", "app"}, {"--workdir=", "target", "app"}, {"-e"}, {"-w"}} {
 		if _, err := parseExecOptions(context.New(), args); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

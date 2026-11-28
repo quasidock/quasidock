@@ -2,9 +2,9 @@ package cli
 
 import (
 	"errors"
-	"fmt"
-	"strconv"
-	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
@@ -16,92 +16,42 @@ type startOptions struct {
 	stream              run.AttachOptions
 }
 
-func parseStreamOptions(ctx *context.Context, args []string, start bool) (startOptions, error) {
-	opts := startOptions{stream: run.AttachOptions{SigProxy: true}}
-	streamFlag := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			opts.targets = append(opts.targets, args[i+1:]...)
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			opts.targets = append(opts.targets, arg)
-			continue
-		}
-		if start && !strings.HasPrefix(arg, "--") && len(arg) > 1 {
-			for _, c := range arg[1:] {
-				switch c {
-				case 'a':
-					opts.attach = true
-				case 'i':
-					opts.interactive = true
-				default:
-					return opts, fmt.Errorf("unknown start option %q", arg)
-				}
-			}
-			continue
-		}
-		if !strings.HasPrefix(arg, "--") {
-			return opts, fmt.Errorf("unknown stream option %q", arg)
-		}
-		opt, err := readOption(args, &i, []string{"attach", "interactive", "no-stdin", "sig-proxy", "verbose"})
-		if err != nil {
-			return opts, err
-		}
-		switch opt.Name {
-		case "sig-proxy":
-			streamFlag = true
-			if opt.Value != nil {
-				if *opt.Value != "true" && *opt.Value != "false" {
-					return opts, errors.New("--sig-proxy expects true or false")
-				}
-				opts.stream.SigProxy, _ = strconv.ParseBool(*opt.Value)
-			}
-		case "detach-keys":
-			streamFlag = true
-			if err := run.ValidateDetachKeys(*opt.Value); err != nil {
-				return opts, err
-			}
-			opts.stream.DetachKeys = opt.Value
-		case "attach", "interactive", "no-stdin", "verbose":
-			if opt.Value != nil {
-				return opts, fmt.Errorf("--%s takes no value", opt.Name)
-			}
-			switch opt.Name {
-			case "attach":
-				if !start {
-					return opts, errors.New("attach does not support --attach")
-				}
-				opts.attach = true
-			case "interactive":
-				if !start {
-					return opts, errors.New("attach uses the saved stdin preference; use --no-stdin to disable input")
-				}
-				opts.interactive = true
-			case "no-stdin":
-				if start {
-					return opts, errors.New("start uses -i to attach stdin")
-				}
-				opts.stream.NoStdin = true
-			case "verbose":
-				ctx.Verbose = true
-				if ctx.Store != nil {
-					ctx.Store.Verbose = true
-				}
-			}
-		default:
-			return opts, fmt.Errorf("unknown stream option --%s", opt.Name)
-		}
+func bindStreamFlags(fs *pflag.FlagSet, ctx *context.Context, opts *startOptions, detachKeys *string, start, includeVerbose bool) {
+	if start {
+		fs.BoolVarP(&opts.attach, "attach", "a", false, "Attach STDOUT/STDERR and forward signals")
+		fs.BoolVarP(&opts.interactive, "interactive", "i", false, "Attach container's STDIN")
+	} else {
+		fs.BoolVar(&opts.stream.NoStdin, "no-stdin", false, "Do not attach STDIN")
 	}
+	fs.BoolVar(&opts.stream.SigProxy, "sig-proxy", true, "Proxy all received signals to the process")
+	fs.Var(newFuncValue("KEYS", func(val string) error {
+		if err := run.ValidateDetachKeys(val); err != nil {
+			return err
+		}
+		*detachKeys = val
+		return nil
+	}), "detach-keys", "Override the key sequence for detaching a container")
+	if includeVerbose {
+		fs.BoolVar(&ctx.Verbose, "verbose", false, "Print runtime diagnostics")
+	}
+}
+
+func finalizeStreamOptions(fs *pflag.FlagSet, ctx *context.Context, opts startOptions, detachKeys string, targets []string, start bool) (startOptions, error) {
+	if fs.Changed("detach-keys") {
+		v := detachKeys
+		opts.stream.DetachKeys = &v
+	}
+	if ctx.Store != nil && ctx.Verbose {
+		ctx.Store.Verbose = true
+	}
+	opts.targets = targets
 	if len(opts.targets) == 0 {
 		return opts, errors.New("a container name or ID is required")
 	}
-	for _, target := range opts.targets {
-		if target == "" {
-			return opts, errors.New("container name cannot be empty")
-		}
+	if err := rejectDashArgs(opts.targets, fs.ArgsLenAtDash(), false, "a container name or ID cannot be empty or start with '-'"); err != nil {
+		return opts, err
 	}
+	streamFlag := fs.Changed("sig-proxy") || fs.Changed("detach-keys")
 	if !start || opts.attach || opts.interactive {
 		if len(opts.targets) != 1 {
 			return opts, errors.New("attachment requires exactly one container")
@@ -116,21 +66,67 @@ func parseStreamOptions(ctx *context.Context, args []string, start bool) (startO
 	return opts, nil
 }
 
-func attachCommand(ctx *context.Context, args []string) (uint32, error) {
-	opts, err := parseStreamOptions(ctx, args, false)
-	if err != nil {
-		return 1, err
+func parseStreamOptions(ctx *context.Context, args []string, start bool) (startOptions, error) {
+	opts := startOptions{stream: run.AttachOptions{SigProxy: true}}
+	var detachKeys string
+	name := "attach"
+	if start {
+		name = "start"
 	}
-	return run.Attach(ctx, opts.stream)
+	fs := newFlagSet(name, true)
+	bindStreamFlags(fs, ctx, &opts, &detachKeys, start, true)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
+	}
+	return finalizeStreamOptions(fs, ctx, opts, detachKeys, fs.Args(), start)
 }
 
-func startCommand(ctx *context.Context, args []string) (uint32, error) {
-	opts, err := parseStreamOptions(ctx, args, true)
-	if err != nil {
-		return 1, err
+func newAttachCmd(ctx *context.Context) *cobra.Command {
+	opts := startOptions{stream: run.AttachOptions{SigProxy: true}}
+	var detachKeys string
+	cmd := &cobra.Command{
+		Use:   "attach [OPTIONS] CONTAINER",
+		Short: "Attach local standard input, output, and error streams to a running container",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeStreamOptions(cmd.Flags(), ctx, opts, detachKeys, args, false)
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			code, err := run.Attach(ctx, finalized.stream)
+			return withCode(code, err)
+		},
 	}
-	if opts.attach || opts.interactive {
-		return run.StartAttached(ctx, opts.stream)
+	bindStreamFlags(cmd.Flags(), ctx, &opts, &detachKeys, false, false)
+	return cmd
+}
+
+func newStartCmd(ctx *context.Context) *cobra.Command {
+	opts := startOptions{stream: run.AttachOptions{SigProxy: true}}
+	var detachKeys string
+	cmd := &cobra.Command{
+		Use:   "start [OPTIONS] CONTAINER [CONTAINER...]",
+		Short: "Start one or more stopped containers",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeStreamOptions(cmd.Flags(), ctx, opts, detachKeys, args, true)
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			if finalized.attach || finalized.interactive {
+				code, err := run.StartAttached(ctx, finalized.stream)
+				return withCode(code, err)
+			}
+			code, err := executeContainerLifecycle(ctx, "start", nil, run.SignalKILL, finalized.targets)
+			return withCode(code, err)
+		},
 	}
-	return containerLifecycle(ctx, "start", opts.targets)
+	bindStreamFlags(cmd.Flags(), ctx, &opts, &detachKeys, true, false)
+	return cmd
 }

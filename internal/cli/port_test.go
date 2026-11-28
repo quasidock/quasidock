@@ -24,7 +24,13 @@ func TestParsePublishingOptions(t *testing.T) {
 			}
 		}
 	}
-	for _, args := range [][]string{{"-p"}, {"--publish"}, {"-p", "80/udp", "image"}, {"-dp8080:80", "image"}, {"-P", "image"}} {
+	if opts, err := parseRunOptions(context.New(), []string{"-dp8080:80", "image"}); err != nil || !opts.Detach || len(opts.Publish) != 1 || opts.Publish[0].HostPort != "8080" {
+		t.Fatalf("-dp8080:80: %+v %v", opts, err)
+	}
+	if _, err := parseCreateOptions(context.New(), []string{"-dp8080:80", "image"}); err == nil {
+		t.Error("create accepted -dp8080:80")
+	}
+	for _, args := range [][]string{{"-p"}, {"--publish"}, {"-p", "80/udp", "image"}, {"-p=", "image"}, {"-P", "image"}} {
 		if _, err := parseRunOptions(context.New(), args); err == nil {
 			t.Errorf("accepted %v", args)
 		}

@@ -3,13 +3,14 @@ package cli
 import (
 	stdcontext "context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/imageimport"
@@ -30,46 +31,47 @@ type importOptions struct {
 	input, config string
 }
 
-func parseImportOptions(args []string) (importOptions, error) {
-	var opts importOptions
-	flags := flag.NewFlagSet("import", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.StringVar(&opts.config, "config", "", "app config JSON file")
-	flags.BoolVar(&opts.Force, "force", false, "replace a conflicting alias")
-	change := func(value string) error {
+func bindImportFlags(fs *pflag.FlagSet, opts *importOptions) {
+	fs.StringVar(&opts.config, "config", "", "App config JSON file")
+	fs.BoolVar(&opts.Force, "force", false, "Replace a conflicting alias")
+	fs.VarP(newFuncValue("INSTRUCTION", func(value string) error {
 		opts.Changes = append(opts.Changes, value)
 		return nil
+	}), "change", "c", "Apply launch configuration instruction to the imported image")
+}
+
+func finalizeImportOptions(opts importOptions, args []string, dash int) (importOptions, error) {
+	if opts.config == "" || opts.config == "-" || len(args) < 1 || len(args) > 2 {
+		return opts, errors.New(importUsage)
 	}
-	flags.Func("c", "configuration instruction", change)
-	flags.Func("change", "configuration instruction", change)
-	if err := flags.Parse(args); err != nil {
+	if err := rejectDashArgs(args[:1], dash, true, importUsage); err != nil {
 		return opts, err
 	}
-	if opts.config == "" || opts.config == "-" || flags.NArg() < 1 || flags.NArg() > 2 {
-		return opts, errors.New(importUsage)
-	}
-	opts.input = flags.Arg(0)
-	if opts.input == "" || opts.input != "-" && strings.HasPrefix(opts.input, "-") {
-		return opts, errors.New(importUsage)
-	}
-	if flags.NArg() == 2 {
-		opts.Target = flags.Arg(1)
-		if opts.Target == "" || strings.HasPrefix(opts.Target, "-") {
-			return opts, errors.New(importUsage + "; options precede input")
+	opts.input = args[0]
+	if len(args) == 2 {
+		targetDash := -1
+		if dash != -1 {
+			targetDash = max(0, dash-1)
 		}
+		if err := rejectDashArgs(args[1:2], targetDash, false, importUsage+"; options precede input"); err != nil {
+			return opts, err
+		}
+		opts.Target = args[1]
 	}
 	return opts, nil
 }
 
-func importCommand(ctx *context.Context, args []string) (uint32, error) {
-	opts, err := parseImportOptions(args)
-	if errors.Is(err, flag.ErrHelp) {
-		_, err = fmt.Fprintln(ctx.Stdout, importUsage)
-		return 0, err
+func parseImportOptions(args []string) (importOptions, error) {
+	var opts importOptions
+	fs := newFlagSet("import", false)
+	bindImportFlags(fs, &opts)
+	if err := parseFlagSet(fs, false, args); err != nil {
+		return opts, err
 	}
-	if err != nil {
-		return 1, err
-	}
+	return finalizeImportOptions(opts, fs.Args(), fs.ArgsLenAtDash())
+}
+
+func runImageImport(ctx *context.Context, opts importOptions) (uint32, error) {
 	config, err := os.Open(opts.config)
 	if err != nil {
 		return 1, err
@@ -111,4 +113,28 @@ func importCommand(ctx *context.Context, args []string) (uint32, error) {
 	}
 	_, err = fmt.Fprintln(ctx.Stdout, digest)
 	return 0, err
+}
+
+func newImportCmd(ctx *context.Context) *cobra.Command {
+	var opts importOptions
+	cmd := &cobra.Command{
+		Use:   "import --config FILE [OPTIONS] FILE|- [REPOSITORY[:TAG]]",
+		Short: "Create an image from an export tar and app-config JSON",
+		Long:  importUsage,
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeImportOptions(opts, args, cmd.ArgsLenAtDash())
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			code, err := runImageImport(ctx, finalized)
+			return withCode(code, err)
+		},
+	}
+	bindImportFlags(cmd.Flags(), &opts)
+	setNonInterspersed(cmd)
+	return cmd
 }

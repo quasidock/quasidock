@@ -16,6 +16,9 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
@@ -81,43 +84,35 @@ func (f *imageListFilters) add(raw string) error {
 	return nil
 }
 
-func parseImageListOptions(args []string) (imageListOptions, error) {
-	var opts imageListOptions
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		switch arg {
-		case "-a", "--all":
-			opts.all = true
-		case "-q", "--quiet":
-			opts.quiet = true
-		case "-aq", "-qa":
-			opts.all, opts.quiet = true, true
-		case "--digests":
-			opts.showDigests = true
-		case "--no-trunc":
-			opts.noTrunc = true
-		default:
-			name, value, hasValue := strings.Cut(arg, "=")
-			switch name {
-			case "-f", "--filter", "--format":
-			default:
-				return opts, fmt.Errorf("unknown images option %q", arg)
-			}
-			if !hasValue && len(args) > 0 {
-				value, args = args[0], args[1:]
-			}
-			if value == "" {
-				return opts, fmt.Errorf("images %s needs a nonempty value", name)
-			}
-			if name == "--format" {
-				opts.format = value
-			} else if err := opts.filters.add(value); err != nil {
-				return opts, err
-			}
-		}
+func bindImageListFlags(fs *pflag.FlagSet, opts *imageListOptions) {
+	fs.BoolVarP(&opts.all, "all", "a", false, "Show all images (default hides unnamed nondefault images)")
+	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Only show full manifest digests")
+	fs.BoolVar(&opts.showDigests, "digests", false, "Show digests")
+	fs.BoolVar(&opts.noTrunc, "no-trunc", false, "Don't truncate output")
+	fs.VarP(newFuncValue("KEY=VALUE", func(raw string) error {
+		return opts.filters.add(raw)
+	}), "filter", "f", "Filter output based on conditions provided")
+	fs.StringVar(&opts.format, "format", "", "Format output using table, json, or a Go template")
+}
+
+func finalizeImageListOptions(fs *pflag.FlagSet, opts imageListOptions, posArgs []string) (imageListOptions, error) {
+	if len(posArgs) != 0 {
+		return opts, errors.New(imageListUsage)
+	}
+	if fs.Changed("format") && opts.format == "" {
+		return opts, errors.New("images --format needs a nonempty value")
 	}
 	return opts, nil
+}
+
+func parseImageListOptions(args []string) (imageListOptions, error) {
+	var opts imageListOptions
+	fs := newFlagSet("images", true)
+	bindImageListFlags(fs, &opts)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
+	}
+	return finalizeImageListOptions(fs, opts, fs.Args())
 }
 
 type imageListRow struct {
@@ -379,17 +374,10 @@ func writeImageList(out io.Writer, opts imageListOptions, tmpl *template.Templat
 	return err
 }
 
-func imageList(ctx *context.Context, args []string) error {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, imageListHelp)
-		return err
-	}
-	opts, err := parseImageListOptions(args)
-	if err != nil {
-		return err
-	}
+func runImageList(ctx *context.Context, opts imageListOptions) error {
 	var tmpl *template.Template
 	var customTable bool
+	var err error
 	if !opts.quiet && opts.format != "" && opts.format != "table" && opts.format != "json" {
 		format := opts.format
 		format, customTable = strings.CutPrefix(format, "table ")
@@ -407,6 +395,14 @@ func imageList(ctx *context.Context, args []string) error {
 			return err
 		}
 	}
+	if err := openCommandStore(ctx); err != nil {
+		return err
+	}
+	lock, err := ctx.Store.Lock(false)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	idx, err := ctx.Store.ImageCatalog()
 	if err != nil {
 		return err
@@ -416,4 +412,24 @@ func imageList(ctx *context.Context, args []string) error {
 		return err
 	}
 	return writeImageList(ctx.Stdout, opts, tmpl, customTable, rows)
+}
+
+func newImageListCmd(ctx *context.Context, use string, aliases []string) *cobra.Command {
+	var opts imageListOptions
+	cmd := &cobra.Command{
+		Use:     use + " [OPTIONS]",
+		Aliases: aliases,
+		Short:   "List images",
+		Long:    imageListHelp,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeImageListOptions(cmd.Flags(), opts, args)
+			if err != nil {
+				return err
+			}
+			return runImageList(ctx, finalized)
+		},
+	}
+	bindImageListFlags(cmd.Flags(), &opts)
+	return cmd
 }

@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
+
+	"github.com/spf13/cobra"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
@@ -16,20 +17,19 @@ import (
 const waitUsage = "usage: quasidock wait CONTAINER [CONTAINER...]"
 
 func parseWaitOptions(args []string) ([]string, error) {
-	var targets []string
-	endOptions := false
-	for _, arg := range args {
-		if arg == "--" && !endOptions {
-			endOptions = true
-			continue
-		}
-		if arg == "" || !endOptions && strings.HasPrefix(arg, "-") {
-			return nil, fmt.Errorf("invalid wait argument %q; %s", arg, waitUsage)
-		}
-		targets = append(targets, arg)
+	fs := newFlagSet("wait", true)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return nil, err
 	}
+	return finalizeWaitOptions(fs.Args(), fs.ArgsLenAtDash())
+}
+
+func finalizeWaitOptions(targets []string, dash int) ([]string, error) {
 	if len(targets) == 0 {
 		return nil, errors.New(waitUsage)
+	}
+	if err := rejectDashArgs(targets, dash, false, waitUsage); err != nil {
+		return nil, err
 	}
 	return targets, nil
 }
@@ -72,22 +72,29 @@ func waitContainers(cancel stdcontext.Context, ctx *context.Context, targets []s
 	return errors.Join(errs...)
 }
 
-func waitCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, err := fmt.Fprintln(ctx.Stdout, waitUsage+"\nPrint each exit code in argument order; waiting succeeds even when a container exits nonzero.\nReturns on the first exit, including before automatic restart. Ctrl+C disconnects without stopping containers.")
-		return 0, err
+func newWaitCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "wait CONTAINER [CONTAINER...]",
+		Short: "Block until one or more containers stop, then print their exit codes",
+		Long:  waitUsage + "\nPrint each exit code in argument order; waiting succeeds even when a container exits nonzero.\nReturns on the first exit, including before automatic restart. Ctrl+C disconnects without stopping containers.",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			targets, err := finalizeWaitOptions(args, cmd.ArgsLenAtDash())
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			cancel, stop := signal.NotifyContext(stdcontext.Background(), os.Interrupt)
+			defer stop()
+			if err := waitContainers(cancel, ctx, targets, run.WaitContainer); err != nil {
+				if cancel.Err() != nil {
+					return withCode(130, nil)
+				}
+				return err
+			}
+			return nil
+		},
 	}
-	targets, err := parseWaitOptions(args)
-	if err != nil {
-		return 1, err
-	}
-	cancel, stop := signal.NotifyContext(stdcontext.Background(), os.Interrupt)
-	defer stop()
-	if err := waitContainers(cancel, ctx, targets, run.WaitContainer); err != nil {
-		if cancel.Err() != nil {
-			return 130, nil
-		}
-		return 1, err
-	}
-	return 0, nil
 }

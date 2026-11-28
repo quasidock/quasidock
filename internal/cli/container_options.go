@@ -9,33 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-func containerValueOption(arg string) string {
-	if len(arg) < 2 || arg[0] != '-' {
-		return arg
-	}
-	var name string
-	switch arg[1] {
-	case 'p':
-		name = "publish"
-	case 'v':
-		name = "volume"
-	case 'e':
-		name = "env"
-	case 'w':
-		name = "workdir"
-	case 'u':
-		name = "user"
-	case 'l':
-		name = "label"
-	default:
-		return arg
-	}
-	if len(arg) == 2 {
-		return "--" + name
-	}
-	return "--" + name + "=" + strings.TrimPrefix(arg[2:], "=")
-}
-
 func validMetadataKeyValue(entry string) bool {
 	key, _, _ := strings.Cut(entry, "=")
 	return key != "" && strings.IndexFunc(key, unicode.IsSpace) == -1 && !strings.ContainsRune(entry, 0)

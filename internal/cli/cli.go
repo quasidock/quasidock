@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/builder"
 	"github.com/quasidock/quasidock/internal/catalog"
 	"github.com/quasidock/quasidock/internal/context"
@@ -29,354 +32,19 @@ import (
 	"github.com/quasidock/quasidock/internal/version"
 )
 
-const usage = `usage: quasidock [--verbose] <command> [options]
-
-Docker-style container commands:
-  container rename | rename CONTAINER NEW_NAME
-                                       rename a container without changing its ID or data
-  container update | update [options] CONTAINER [CONTAINER...]
-                                       change resource limits and restart policy
-  container create | create [options] IMAGE [COMMAND] [ARG...]
-                                       create a container without starting it; print its ID
-  container ls | ps [options]
-                                       list running containers (or all with -a)
-  container stats | stats [options] [CONTAINER...]
-                                       stream CPU, private memory, I/O and process counts
-  container top | top [--format table|json|TEMPLATE] CONTAINER
-                                       list processes once, including exec commands
-  container port | port CONTAINER [PORT[/tcp]|SERVICE]
-                                       list active published ports or one mapping
-  container inspect | inspect [-f TEMPLATE] NAME|ID [NAME|ID...]
-                                       inspect containers or images (JSON by default)
-  container diff | diff CONTAINER      list additions to private data; exclude mounts
-  container cp | cp SOURCE DESTINATION copy files/folders between container data and host
-                                       use CONTAINER:PATH; - streams a tar archive
-  container commit | commit [options] CONTAINER [REPOSITORY[:TAG]]
-                                       capture private data and configuration as an image
-  container export | export [-o FILE|--output FILE] [--pause=false] CONTAINER
-                                       export app, runtimes and private data as filesystem tar
-  container logs | logs [-f|--follow] [-n|--tail LINES] [--since TIME] [--until TIME]
-                        [-t|--timestamps] [--details] CONTAINER
-                                       fetch logs; time flags skip untimestamped history
-  container exec | exec [options] CONTAINER COMMAND [ARG...]
-                                       run another command in a running container
-  container attach | attach [--no-stdin] [--sig-proxy=false] [--detach-keys KEYS] CONTAINER
-                                       attach to a background container's live streams
-  container wait | wait CONTAINER [CONTAINER...]
-                                       wait for container exits; print codes in argument order
-  container start | start [-a|--attach] [-i|--interactive] [--sig-proxy=false] [--detach-keys KEYS] CONTAINER [CONTAINER...]
-                                       start containers; -a/-i attaches to one container
-  container restart | restart [-t|--time SECONDS] CONTAINER [CONTAINER...]
-                                       restart containers using their saved shutdown settings
-  container pause | pause CONTAINER [CONTAINER...]
-                                       freeze all processes in running containers
-  container unpause | unpause CONTAINER [CONTAINER...]
-                                       resume paused containers
-  container kill | kill [-s|--signal KILL|TERM] CONTAINER [CONTAINER...]
-                                       kill a process tree, or request graceful shutdown
-  container stop | stop [-t|--time SECONDS] CONTAINER [CONTAINER...]
-                                       stop containers using their saved shutdown settings
-  container rm | rm [-f|--force] [-v|--volumes] CONTAINER [CONTAINER...]
-                                       remove containers and optionally their anonymous volumes
-  container rm | rm --link SOURCE/ALIAS [SOURCE/ALIAS...]
-                                       remove saved container links
-  container prune                      remove all stopped containers
-  run [options] IMAGE [COMMAND] [ARG...] run an image in a new container
-
-System commands:
-  system info [-f|--format json|TEMPLATE]
-                                       show the Windows host and local store
-  system df [-v|--verbose] [--format table|json|TEMPLATE]
-                                       show local disk usage and reclaimable bytes
-  system events | events [options]     follow container events or replay retained history
-  system prune [-a|--all] [-f|--force] [--dry-run] [--volumes] [--networks] [--filter until=TIME]...
-                                       remove stopped containers, unused images, and build cache
-
-Docker-style image commands:
-  image ls | images [-a|--all] [-q|--quiet] [--digests] [--no-trunc]
-                    [-f|--filter KEY=VALUE]... [--format table|json|TEMPLATE]
-                                       list named images and app defaults (--all includes unnamed images)
-  image inspect [-f TEMPLATE] IMAGE [IMAGE...]
-                                       inspect local images (JSON by default)
-  image history | history [options] IMAGE
-                                       show local app, runtime and data layers
-  image pull | pull [--lazy] <image>   cache an image, without prompting
-  image tag | tag SOURCE TARGET       name a cached image; an omitted tag is latest
-  image push | push [--sources] IMAGE  publish the exact local image
-  image save | save [-o|--output FILE] IMAGE [IMAGE...]
-                                       save local images and all their aliases as OCI tar
-  image load | load [-i|--input FILE] [-q|--quiet] [--force]
-                                       load OCI tar (or gzip); --force replaces names
-  image import | import --config FILE [-c INSTRUCTION...] [--force] FILE|- [REPOSITORY[:TAG]]
-                                       create an image from an export tar and app config
-  image rm | rmi IMAGE [IMAGE...]      untag a reference or remove a manifest ID
-  image prune [-a|--all] [-f|--force] [--dry-run] [--filter FILTER...]
-                                       collect unused images; preserve build caches
-
-Windows host networking:
-  network create NAME                create a private Windows network and print its ID (elevated)
-  network ls | network list [-q|--quiet]
-                                     list Windows host networks (elevated)
-  network inspect [-f TEMPLATE|--format TEMPLATE] NAME|ID [NAME|ID...]
-                                     show live Windows network properties (elevated, JSON by default)
-  network connect NETWORK CONTAINER   attach a container to a private Windows network
-  network disconnect NETWORK CONTAINER
-                                     detach a container from a private Windows network
-  network rm NAME|GUID [NAME|GUID...]  remove selected unused private networks (elevated)
-  network prune [--dry-run]            remove unused private networks tracked in this store (elevated)
-
-Persistent storage:
-  volume create [--label KEY[=VALUE]]... NAME
-                                     create a reusable named volume
-  volume ls | volume list [-q|--quiet] [-f|--filter KEY=VALUE]... [--format table|json|TEMPLATE]
-                                     list local volumes
-  volume inspect [-f TEMPLATE] NAME [NAME...]
-  volume rm NAME [NAME...]            remove unreferenced volumes
-  volume prune [-a|--all] [-f|--force] [--dry-run] [--filter FILTER]...
-                                     collect unused anonymous volumes by default
-
-Quasidock extensions:
-  convert [CONTEXT] [-f DOCKERFILE] [-o RECIPE] [--target NAME] [--base IMAGE] [--stage-base NAME_OR_INDEX=IMAGE]...
-                                       convert a supported Linux Dockerfile to a recipe
-  build [--rebuild] [--clean] [--keep-build-dir] [<recipe.json> | <dir>]
-                                       build a recipe and cache its image
-  image info IMAGE                    describe an image in a registry
-  image files IMAGE                   list a remote eStargz image's files
-  image cat IMAGE PATH                read a remote eStargz image's file
-  push --catalog <app-id>...           publish the default registry's catalog
-  search [<words>...]                 search that catalog
-  login [--username=USER] [--password-stdin] REGISTRY
-  logout REGISTRY
-  trust [add REGISTRY/PATH KEY | rm REGISTRY/PATH [FINGERPRINT]]
-  signature payload IMAGE
-  signature push IMAGE PAYLOAD SIGNATURE
-  signature check IMAGE
-  grants [APP-ID] | grants --take-back PATH
-  prune [--dry-run] [--downloads] [--data]
-                                       collect stopped containers, unreferenced images,
-                                       and unused files (--data removes orphan data)
-  repair                              settle obsolete host grants
-  version                             print quasidock's version
-
-ps/container ls options:
-  -a, --all                          include created and exited containers
-  -q, --quiet                        print container IDs only
-  -f, --filter KEY=VALUE              id, name (regexp), status, exited, before, or since
-  -n, --last N                       newest N matches, including all states (default: -1)
-  -s, --size                         private-data file bytes, excluding mounted storage
-  --no-trunc                         show full IDs and recorded commands
-
-stats/container stats options:
-  -a, --all                          include created and exited containers
-  --no-stream                        sample once and exit (after one second)
-  --no-trunc                         show full container IDs
-  --format table|json|TEMPLATE        table, JSON Lines, or a Go template
-
-top/container top options:
-  --format table|json|TEMPLATE        table, JSON Lines, or a Go template
-                                     fields: PID, PPID, Time, Command
-
-history/image history options:
-  -q, --quiet                        print image IDs only (overrides --format)
-  --no-trunc                         show full IDs and layer descriptions
-  -H, --human[=true|false]            human-readable sizes and dates (default: true)
-  --format table|json|TEMPLATE        table, JSON Lines, or a Go template
-                                     fields: ID, CreatedAt, CreatedSince, CreatedBy,
-                                     Size, Comment, LayerDigest, Author
-
-events/system events options:
-  --since TIME                       replay retained events since TIME, then follow
-  --until TIME                       stop at TIME (past values query history only)
-  -f, --filter KEY=VALUE              event, container, image, or type=container
-  --format json|TEMPLATE              JSON Lines or a Go template (default: text)
-
-exec options (before CONTAINER):
-  -d, --detach                        return after launch; discard command output
-  -i, --interactive                   forward STDIN and EOF
-  -t, --tty                           pipe-backed TTY preference (no ConPTY)
-  -e, --env NAME[=VALUE]               override, inherit, or unset an environment variable
-  -w, --workdir DIR                   existing directory (default: container's initial cwd)
-  --verbose                           print runtime diagnostics
-
-run/create options (before IMAGE; create rejects -d/--detach):
-  --cpus NUMBER                       logical CPU limit; 0 removes the limit
-  -m, --memory SIZE                    committed-memory limit; 0 removes the limit
-  --pids-limit N                       process limit; 0 or -1 removes the limit
-  --restart POLICY                     no, on-failure[:N], always, or unless-stopped
-  --stop-signal KILL|TERM              signal for stop and restart (default: TERM)
-  --stop-timeout SECONDS               grace period for stop and restart (default: 10)
-                                       0 forces termination; -1 waits indefinitely
-  --name NAME                         assign a name to the container
-  --rm                                automatically remove the container when it exits
-  -d, --detach                        run container in background and print container ID
-  -i, --interactive                   keep STDIN open (attach console STDIN in foreground)
-  -t, --tty                           allocate a pseudo-TTY flag on container config
-  --pull=missing|always|never          default: missing; failed pulls never use stale images
-  --entrypoint=COMMAND                override the entrypoint and clear the default cmd
-  -w, --workdir DIR                   set an existing startup directory
-  -u, --user ACCOUNT                  require the current Windows account name or SID
-  -e, --env NAME[=VALUE]               set or inherit an environment variable
-  --env-file FILE                     load environment entries; repeatable
-  -l, --label KEY[=VALUE]              set container metadata; repeatable
-  --label-file FILE                   load container labels; repeatable
-  -p, --publish [IP:]HOST_PORT:PORT    publish TCP; PORT may be a service name
-                                       PORT alone or an empty/zero HOST_PORT allocates one
-                                       defaults to loopback; repeat for multiple bindings
-  -v, --volume [SOURCE:]TARGET[:rw]    mount at ${data} or a data subpath
-  --link TARGET[:ALIAS]               link to a container's declared TCP services
-  --mount type=volume|bind,source=SOURCE,target=TARGET
-                                       mount a writable local NTFS directory
-  --sandbox=soft|low|appcontainer      choose the Windows sandbox (default: image, then low)
-  --filesystem=<location>[:ro]         grant cwd or an absolute host path
-  --nofilesystem=LOCATION             remove an image's filesystem grant
-  --share=network|host                grant network access or quasidock-host
-  --unshare=network|host              remove that grant
-  --port=SERVICE=PORT                 override a declared service's localhost port
-  --verbose                           print runtime diagnostics
-
-Images use registry/repository[:tag][@sha256:...], or app-id[:tag][@digest].
-QUASIDOCK_REGISTRY changes the default registry (ghcr.io/quasidock/quasidock).
-A bare cached app ID selects its last successful build/pull; full sha256 IDs
-select local manifests. Explicit names and tags select exactly that reference.
-Image IDs are manifest digests. images --digests adds a full digest column.
-images --no-trunc prints full image IDs, and images -q prints only full IDs.
-Use images --all -q for the full local image inventory or images --help for filter and format details.
-Inspect is local-only.
-history is local-only; CREATED BY describes current layers, not build commands.
-history --human=false prints UTC timestamps and byte counts; unknown dates are --.
-save writes tar to stdout by default; load reads stdin by default (use -o/-i on Windows).
-save/load are offline; incomplete lazy images must be fully pulled before saving.
-load preserves existing app defaults; conflicting names require --force.
-import accepts export-layout tar/gzip plus --config JSON; a target adds an alias only.
-Each run or create allocates isolated data under containers/<id>/data.
-create saves configuration without launching; start defaults to background.
-update accepts --cpus, -m/--memory, --pids-limit and --restart; omitted settings stay.
-Limits apply live and on future starts, including exec children and the relay.
-Restart policies cannot be combined with --rm; the default policy is no.
-Automatic recovery ends if the supervisor exits or Windows restarts; use start.
-stop and restart accept -t/--time to override the saved grace period.
-Ctrl+C cancels their wait and exits with status 130.
-Foreground run attaches through pipes and returns after its first payload exits.
-ps filters repeat (same key: OR; different keys: AND); status includes all states.
-ps --last values <= 0 leave results unlimited with normal visibility rules.
-ps --size includes copied image seed files, excludes logs, and has no virtual total.
-top accepts running or paused containers; TIME is cumulative CPU time, COMMAND is full.
-top does not accept Linux ps arguments; unavailable details display --.
-port lists active endpoints for running/paused containers; stopped output is empty.
-port selectors use image service ports or names; /tcp is optional.
-Explicit publishing replaces targeted service defaults; --port cannot target the same service.
-Raw numeric backends keep fixed ports and cannot overlap their host listeners.
-diff lists A/C/D /PATH relative to image data; mounts are excluded.
-export writes filesystem tar to stdout by default; -o FILE replaces only on success.
-export is offline, excludes mounts, and pauses running apps during private-data capture.
-commit supports --pause=false, -a/--author, -m/--message and -c/--change.
---change supports CMD/ENTRYPOINT JSON arrays, ENV, WORKDIR and LABEL.
-attach and start -a/-i use pipes; Ctrl+C forwards TERM, --sig-proxy=false detaches.
-Interactive -t console sessions detach with Ctrl+P, Ctrl+Q (override --detach-keys).
-Use an explicit command after IMAGE to replace the image's entrypoint and default cmd.
-Mount targets are ${data} or ${data}/PATH. Omit the volume source to allocate an
-anonymous volume. Named volumes survive container removal.
-Read-only mounts, overlapping targets, and -p are not supported yet.
-
-Registry credentials use Windows Credential Manager, QUASIDOCK_REGISTRY_USERNAME /
-QUASIDOCK_REGISTRY_PASSWORD (for the default registry), or Docker's saved login.
-Data lives in QUASIDOCK_HOME, or %LOCALAPPDATA%\quasidock.
-`
-
-func isFlag(arg, name string) bool {
-	return arg == "--"+name
-}
-
-type Option struct {
-	Name  string
-	Value *string
-}
-
-func readOption(args []string, i *int, flags []string) (Option, error) {
-	arg := args[*i]
-	eq := strings.IndexByte(arg, '=')
-	var name string
-	if eq != -1 {
-		name = arg[2:eq]
-		val := arg[eq+1:]
-		return Option{Name: name, Value: &val}, nil
-	}
-	name = arg[2:]
-	for _, f := range flags {
-		if name == f {
-			return Option{Name: name, Value: nil}, nil
-		}
-	}
-	*i++
-	if *i == len(args) {
-		return Option{}, fmt.Errorf("--%s needs a value", name)
-	}
-	val := args[*i]
-	return Option{Name: name, Value: &val}, nil
+func init() {
+	// Quasidock launches elevated helpers and subprocesses on Windows without
+	// interactive Explorer prompts.
+	cobra.MousetrapHelpText = ""
+	cobra.EnableTraverseRunHooks = true
 }
 
 type settingsParser struct {
-	command      string
 	settings     run.Settings
 	filesystem   []string
 	nofilesystem []string
 	env          []string
 	ports        []string
-}
-
-func (p *settingsParser) apply(opt Option) error {
-	name := opt.Name
-	if name == "ephemeral" {
-		return errors.New("--ephemeral was removed; use --rm")
-	}
-	if opt.Value == nil {
-		return fmt.Errorf("--%s needs a value", name)
-	}
-	val := *opt.Value
-	switch name {
-	case "sandbox":
-		sb := oci.Sandbox(val)
-		if sb != oci.SandboxSoft && sb != oci.SandboxLow && sb != oci.SandboxAppContainer {
-			return errors.New("--sandbox must be soft, low or appcontainer")
-		}
-		p.settings.Sandbox = &sb
-	case "filesystem", "nofilesystem":
-		g := oci.ParseFsGrant(val)
-		if g == nil || g.Where.Type == oci.FsGrantUnknown {
-			return fmt.Errorf("--%s must be cwd or an absolute path; got %q", name, val)
-		}
-		if name == "filesystem" {
-			p.filesystem = append(p.filesystem, val)
-		} else {
-			if strings.HasSuffix(val, ":ro") || strings.HasSuffix(val, ":rw") {
-				return errors.New("--nofilesystem takes away all access to a location; it takes no :ro or :rw")
-			}
-			p.nofilesystem = append(p.nofilesystem, val)
-		}
-	case "share", "unshare":
-		on := (name == "share")
-		switch val {
-		case "network":
-			p.settings.Network = &on
-		case "host":
-			p.settings.Host = &on
-		default:
-			return fmt.Errorf("--%s takes network or host; got %q", name, val)
-		}
-	case "env":
-		if val == "" || strings.HasPrefix(val, "=") || strings.ContainsRune(val, '\x00') {
-			return fmt.Errorf("--env expects NAME[=VALUE], got %q", val)
-		}
-		p.env = append(p.env, val)
-	case "port":
-		if _, _, ok := services.ParsePort(val); !ok {
-			return fmt.Errorf("--port expects <service>=<port>, a port from 1 to 65535; got %q", val)
-		}
-		p.ports = append(p.ports, val)
-	default:
-		return fmt.Errorf("unknown %s option --%s", p.command, name)
-	}
-	return nil
 }
 
 func (p *settingsParser) finish() run.Settings {
@@ -388,207 +56,257 @@ func (p *settingsParser) finish() run.Settings {
 	return s
 }
 
-func parseRunOptions(ctx *context.Context, args []string) (run.Options, error) {
-	return parseContainerOptions(ctx, args, "run")
+type containerFlagState struct {
+	opts       run.Options
+	parser     settingsParser
+	updates    run.UpdateOptions
+	envFiles   []string
+	labelFiles []string
+	labels     []string
+	entrypoint string
 }
 
-func parseCreateOptions(ctx *context.Context, args []string) (run.Options, error) {
-	return parseContainerOptions(ctx, args, "create")
-}
-
-func parseContainerOptions(ctx *context.Context, args []string, command string) (run.Options, error) {
-	opts := run.Options{Pull: "missing"}
-	args = append([]string(nil), args...)
-	parser := settingsParser{command: command}
-	var updates run.UpdateOptions
-	var envFiles, labelFiles, labels []string
-
-	flags := []string{"rm", "detach", "interactive", "tty", "verbose", "ephemeral"}
-	i := 0
-	for i < len(args) {
-		args[i] = memoryOption(args[i])
-		if args[i] == "--" {
-			i++
-			break
-		}
-		args[i] = containerValueOption(args[i])
-		if !strings.HasPrefix(args[i], "--") {
-			if strings.HasPrefix(args[i], "-") {
-				if len(args[i]) > 1 {
-					allShort := true
-					for _, ch := range args[i][1:] {
-						switch ch {
-						case 'd':
-							if command == "create" {
-								return opts, errors.New("create does not support --detach; use start to launch the container")
-							}
-							opts.Detach = true
-						case 'i':
-							opts.Interactive = true
-						case 't':
-							opts.TTY = true
-						default:
-							allShort = false
-						}
-						if !allShort {
-							break
-						}
-					}
-					if allShort {
-						i++
-						continue
-					}
-				}
-				if strings.ContainsRune(args[i], 'v') {
-					return opts, fmt.Errorf("unsupported %s option %q; pass -v SOURCE:TARGET separately from boolean flag clusters", command, args[i])
-				}
-				return opts, fmt.Errorf("unknown %s option %q", command, args[i])
-			}
-			break
-		}
-		opt, err := readOption(args, &i, flags)
-		if err != nil {
-			return opts, err
-		}
-		switch opt.Name {
-		case "publish":
-			if opt.Value == nil {
-				return opts, errors.New("--publish needs a value")
-			}
-			publication, err := services.ParsePublish(*opt.Value)
-			if err != nil {
-				return opts, err
-			}
-			opts.Publish = append(opts.Publish, publication)
-		case "cpus", "memory", "pids-limit", "restart":
-			if opt.Value == nil {
-				return opts, fmt.Errorf("--%s needs a value", opt.Name)
-			}
-			if err := parseUpdateSetting(&updates, opt.Name, *opt.Value); err != nil {
-				return opts, err
-			}
-		case "stop-signal":
-			opts.StopSignal, err = run.ParseKillSignal(*opt.Value)
-			if err != nil {
-				return opts, fmt.Errorf("--stop-signal: %w", err)
-			}
-		case "stop-timeout":
-			opts.StopTimeout, err = parseStopTimeout("--stop-timeout", *opt.Value)
-			if err != nil {
-				return opts, err
-			}
-		case "link":
-			if opt.Value == nil {
-				return opts, errors.New("--link needs TARGET[:ALIAS]")
-			}
-			link, err := store.ParseLinkRequest(*opt.Value)
-			if err != nil {
-				return opts, err
-			}
-			opts.Links = append(opts.Links, link)
-		case "mount", "volume":
-			if opt.Value == nil {
-				return opts, errors.New("mount needs a value")
-			}
-			m, err := mounts.Parse(*opt.Value, opt.Name == "volume")
-			if err != nil {
-				return opts, err
-			}
-			opts.Mounts = append(opts.Mounts, m)
-		case "ephemeral":
-			return opts, errors.New("--ephemeral was removed; use --rm")
-		case "rm":
-			if opt.Value != nil {
-				return opts, errors.New("--rm takes no value")
-			}
-			opts.AutoRemove = true
-		case "detach":
-			if command == "create" {
-				return opts, errors.New("create does not support --detach; use start to launch the container")
-			}
-			if opt.Value != nil {
-				return opts, errors.New("--detach takes no value")
-			}
-			opts.Detach = true
-		case "interactive":
-			if opt.Value != nil {
-				return opts, errors.New("--interactive takes no value")
-			}
-			opts.Interactive = true
-		case "tty":
-			if opt.Value != nil {
-				return opts, errors.New("--tty takes no value")
-			}
-			opts.TTY = true
-		case "verbose":
-			if opt.Value != nil {
-				return opts, errors.New("--verbose takes no value")
-			}
-			ctx.Verbose = true
-			if ctx.Store != nil {
-				ctx.Store.Verbose = true
-			}
-		case "name":
-			if opt.Value == nil || *opt.Value == "" {
-				return opts, errors.New("--name needs a value")
-			}
-			opts.Name = *opt.Value
-		case "entrypoint":
-			if opt.Value != nil {
-				opts.Entrypoint = opt.Value
-			}
-		case "workdir", "user", "env-file", "label-file":
-			value := *opt.Value
-			if value == "" || strings.ContainsRune(value, 0) {
-				return opts, fmt.Errorf("--%s needs a nonempty value without NUL", opt.Name)
-			}
-			switch opt.Name {
-			case "workdir":
-				opts.Workdir = value
-			case "user":
-				opts.User = value
-			case "env-file":
-				envFiles = append(envFiles, value)
-			case "label-file":
-				labelFiles = append(labelFiles, value)
-			}
-		case "label":
-			if !validMetadataKeyValue(*opt.Value) {
-				return opts, errors.New("--label expects KEY[=VALUE] with a nonempty key and no whitespace in the key or NUL characters")
-			}
-			labels = append(labels, *opt.Value)
-		case "command":
-			return opts, errors.New("--command was removed; use --entrypoint or a command after IMAGE")
-		case "pull":
-			if opt.Value == nil || (*opt.Value != "missing" && *opt.Value != "always" && *opt.Value != "never") {
-				return opts, errors.New("--pull must be missing, always or never")
-			}
-			opts.Pull = *opt.Value
-		default:
-			if err := parser.apply(opt); err != nil {
-				return opts, err
-			}
-		}
-		i++
+func bindContainerOptionsFlags(fs *pflag.FlagSet, ctx *context.Context, command string, includeVerbose bool) *containerFlagState {
+	state := &containerFlagState{
+		opts: run.Options{Pull: "missing"},
 	}
-	if i == len(args) {
+
+	fs.Var(newFuncValue("NUMBER", func(val string) error {
+		return parseUpdateSetting(&state.updates, "cpus", val)
+	}), "cpus", "Logical CPU limit; 0 removes the limit")
+	fs.VarP(newFuncValue("SIZE", func(val string) error {
+		return parseUpdateSetting(&state.updates, "memory", val)
+	}), "memory", "m", "Committed-memory limit; 0 removes the limit")
+	fs.Var(newFuncValue("N", func(val string) error {
+		return parseUpdateSetting(&state.updates, "pids-limit", val)
+	}), "pids-limit", "Process limit; 0 or -1 removes the limit")
+	fs.Var(newFuncValue("POLICY", func(val string) error {
+		return parseUpdateSetting(&state.updates, "restart", val)
+	}), "restart", "Restart policy: no, on-failure[:N], always, or unless-stopped")
+
+	fs.Var(newFuncValue("SIGNAL", func(val string) error {
+		sig, err := run.ParseKillSignal(val)
+		if err != nil {
+			return fmt.Errorf("--stop-signal: %w", err)
+		}
+		state.opts.StopSignal = sig
+		return nil
+	}), "stop-signal", "Signal for stop and restart: KILL or TERM")
+	fs.Var(newFuncValue("SECONDS", func(val string) error {
+		timeout, err := parseStopTimeout("--stop-timeout", val)
+		if err != nil {
+			return err
+		}
+		state.opts.StopTimeout = timeout
+		return nil
+	}), "stop-timeout", "Grace period for stop and restart in seconds (-1 waits indefinitely)")
+
+	fs.Var(newFuncValue("NAME", func(val string) error {
+		if val == "" {
+			return errors.New("--name needs a value")
+		}
+		state.opts.Name = val
+		return nil
+	}), "name", "Assign a name to the container")
+	fs.BoolVar(&state.opts.AutoRemove, "rm", false, "Automatically remove the container when it exits")
+
+	if command == "create" {
+		detachReject := newFuncValue("bool", func(string) error {
+			return errors.New("create does not support --detach; use start to launch the container")
+		})
+		f := fs.VarPF(detachReject, "detach", "d", "Not supported on create")
+		f.NoOptDefVal = "true"
+		f.Hidden = true
+	} else {
+		fs.BoolVarP(&state.opts.Detach, "detach", "d", false, "Run container in background and print container ID")
+	}
+
+	fs.BoolVarP(&state.opts.Interactive, "interactive", "i", false, "Keep STDIN open")
+	fs.BoolVarP(&state.opts.TTY, "tty", "t", false, "Allocate a pseudo-TTY flag on container config")
+
+	pullVal := newFuncValue("POLICY", func(val string) error {
+		if val != "missing" && val != "always" && val != "never" {
+			return errors.New("--pull must be missing, always or never")
+		}
+		state.opts.Pull = val
+		return nil
+	})
+	pullVal.current = "missing"
+	fs.Var(pullVal, "pull", "Pull image before creating/running: missing, always, or never")
+
+	fs.StringVar(&state.entrypoint, "entrypoint", "", "Override the entrypoint and clear the default cmd")
+
+	fs.VarP(newFuncValue("DIR", func(val string) error {
+		if val == "" || strings.ContainsRune(val, 0) {
+			return errors.New("--workdir needs a nonempty value without NUL")
+		}
+		state.opts.Workdir = val
+		return nil
+	}), "workdir", "w", "Set an existing startup directory")
+	fs.VarP(newFuncValue("ACCOUNT", func(val string) error {
+		if val == "" || strings.ContainsRune(val, 0) {
+			return errors.New("--user needs a nonempty value without NUL")
+		}
+		state.opts.User = val
+		return nil
+	}), "user", "u", "Require the current Windows account name or SID")
+	fs.VarP(newFuncValue("NAME[=VALUE]", func(val string) error {
+		if val == "" || strings.HasPrefix(val, "=") || strings.ContainsRune(val, '\x00') {
+			return fmt.Errorf("--env expects NAME[=VALUE], got %q", val)
+		}
+		state.parser.env = append(state.parser.env, val)
+		return nil
+	}), "env", "e", "Set or inherit an environment variable")
+	fs.Var(newFuncValue("FILE", func(val string) error {
+		if val == "" || strings.ContainsRune(val, 0) {
+			return errors.New("--env-file needs a nonempty value without NUL")
+		}
+		state.envFiles = append(state.envFiles, val)
+		return nil
+	}), "env-file", "Load environment entries from a file")
+	fs.VarP(newFuncValue("KEY[=VALUE]", func(val string) error {
+		if !validMetadataKeyValue(val) {
+			return errors.New("--label expects KEY[=VALUE] with a nonempty key and no whitespace in the key or NUL characters")
+		}
+		state.labels = append(state.labels, val)
+		return nil
+	}), "label", "l", "Set container metadata")
+	fs.Var(newFuncValue("FILE", func(val string) error {
+		if val == "" || strings.ContainsRune(val, 0) {
+			return errors.New("--label-file needs a nonempty value without NUL")
+		}
+		state.labelFiles = append(state.labelFiles, val)
+		return nil
+	}), "label-file", "Load container labels from a file")
+
+	fs.VarP(newFuncValue("SPEC", func(val string) error {
+		publication, err := services.ParsePublish(val)
+		if err != nil {
+			return err
+		}
+		state.opts.Publish = append(state.opts.Publish, publication)
+		return nil
+	}), "publish", "p", "Publish a TCP port or declared service ([IP:]HOST_PORT:PORT)")
+	fs.VarP(newFuncValue("SPEC", func(val string) error {
+		m, err := mounts.Parse(val, true)
+		if err != nil {
+			return err
+		}
+		state.opts.Mounts = append(state.opts.Mounts, m)
+		return nil
+	}), "volume", "v", "Mount a volume or host directory at ${data} or a data subpath")
+	fs.Var(newFuncValue("SPEC", func(val string) error {
+		m, err := mounts.Parse(val, false)
+		if err != nil {
+			return err
+		}
+		state.opts.Mounts = append(state.opts.Mounts, m)
+		return nil
+	}), "mount", "Attach a filesystem mount to the container")
+	fs.Var(newFuncValue("TARGET[:ALIAS]", func(val string) error {
+		link, err := store.ParseLinkRequest(val)
+		if err != nil {
+			return err
+		}
+		state.opts.Links = append(state.opts.Links, link)
+		return nil
+	}), "link", "Link to another container's declared TCP services")
+
+	fs.Var(newFuncValue("LEVEL", func(val string) error {
+		sb := oci.Sandbox(val)
+		if sb != oci.SandboxSoft && sb != oci.SandboxLow && sb != oci.SandboxAppContainer {
+			return errors.New("--sandbox must be soft, low or appcontainer")
+		}
+		state.parser.settings.Sandbox = &sb
+		return nil
+	}), "sandbox", "Choose the Windows sandbox: soft, low, or appcontainer")
+	fs.Var(newFuncValue("LOCATION", func(val string) error {
+		g := oci.ParseFsGrant(val)
+		if g == nil || g.Where.Type == oci.FsGrantUnknown {
+			return fmt.Errorf("--filesystem must be cwd or an absolute path; got %q", val)
+		}
+		state.parser.filesystem = append(state.parser.filesystem, val)
+		return nil
+	}), "filesystem", "Grant cwd or an absolute host path (<location>[:ro])")
+	fs.Var(newFuncValue("LOCATION", func(val string) error {
+		g := oci.ParseFsGrant(val)
+		if g == nil || g.Where.Type == oci.FsGrantUnknown {
+			return fmt.Errorf("--nofilesystem must be cwd or an absolute path; got %q", val)
+		}
+		if strings.HasSuffix(val, ":ro") || strings.HasSuffix(val, ":rw") {
+			return errors.New("--nofilesystem takes away all access to a location; it takes no :ro or :rw")
+		}
+		state.parser.nofilesystem = append(state.parser.nofilesystem, val)
+		return nil
+	}), "nofilesystem", "Remove an image's filesystem grant")
+
+	applyShare := func(name string, on bool) *funcValue {
+		return newFuncValue("RESOURCE", func(val string) error {
+			switch val {
+			case "network":
+				state.parser.settings.Network = &on
+			case "host":
+				state.parser.settings.Host = &on
+			default:
+				return fmt.Errorf("--%s takes network or host; got %q", name, val)
+			}
+			return nil
+		})
+	}
+	fs.Var(applyShare("share", true), "share", "Grant network or host access")
+	fs.Var(applyShare("unshare", false), "unshare", "Remove network or host access")
+	fs.Var(newFuncValue("SERVICE=PORT", func(val string) error {
+		if _, _, ok := services.ParsePort(val); !ok {
+			return fmt.Errorf("--port expects <service>=<port>, a port from 1 to 65535; got %q", val)
+		}
+		state.parser.ports = append(state.parser.ports, val)
+		return nil
+	}), "port", "Override a declared service's localhost port")
+
+	if includeVerbose {
+		fs.BoolVar(&ctx.Verbose, "verbose", false, "Print runtime diagnostics")
+	}
+
+	ephemeralFlag := fs.VarPF(newFuncValue("bool", func(string) error {
+		return errors.New("--ephemeral was removed; use --rm")
+	}), "ephemeral", "", "")
+	ephemeralFlag.NoOptDefVal = "true"
+	ephemeralFlag.Hidden = true
+
+	cmdFlag := fs.VarPF(newFuncValue("COMMAND", func(string) error {
+		return errors.New("--command was removed; use --entrypoint or a command after IMAGE")
+	}), "command", "", "")
+	cmdFlag.Hidden = true
+
+	return state
+}
+
+func finalizeContainerOptions(fs *pflag.FlagSet, ctx *context.Context, state *containerFlagState, posArgs []string, command string) (run.Options, error) {
+	opts := state.opts
+	if len(posArgs) == 0 {
 		return opts, fmt.Errorf("usage: quasidock %s [OPTIONS] IMAGE [COMMAND] [ARG...]", command)
 	}
-
-	opts.ID = args[i]
-	opts.Args = args[i+1:]
-	opts.Settings = parser.finish()
-	if updates.NanoCPUs != nil {
-		opts.Resources.NanoCPUs = *updates.NanoCPUs
+	if fs.Changed("entrypoint") {
+		val := state.entrypoint
+		opts.Entrypoint = &val
 	}
-	if updates.Memory != nil {
-		opts.Resources.Memory = *updates.Memory
+	if ctx.Store != nil && ctx.Verbose {
+		ctx.Store.Verbose = true
 	}
-	if updates.PidsLimit != nil {
-		opts.Resources.PidsLimit = *updates.PidsLimit
+	opts.ID = posArgs[0]
+	opts.Args = posArgs[1:]
+	opts.Settings = state.parser.finish()
+	if state.updates.NanoCPUs != nil {
+		opts.Resources.NanoCPUs = *state.updates.NanoCPUs
 	}
-	if updates.RestartPolicy != nil {
-		opts.RestartPolicy = *updates.RestartPolicy
+	if state.updates.Memory != nil {
+		opts.Resources.Memory = *state.updates.Memory
+	}
+	if state.updates.PidsLimit != nil {
+		opts.Resources.PidsLimit = *state.updates.PidsLimit
+	}
+	if state.updates.RestartPolicy != nil {
+		opts.RestartPolicy = *state.updates.RestartPolicy
 	}
 	if opts.AutoRemove && opts.RestartPolicy.Enabled() {
 		return opts, errors.New("--rm and a non-no --restart policy cannot be combined")
@@ -596,16 +314,16 @@ func parseContainerOptions(ctx *context.Context, args []string, command string) 
 	if err := mounts.ValidateTargets(opts.Mounts); err != nil {
 		return opts, err
 	}
-	fileEnv, err := readContainerOptionFiles("env-file", envFiles)
+	fileEnv, err := readContainerOptionFiles("env-file", state.envFiles)
 	if err != nil {
 		return opts, err
 	}
 	opts.Settings.Env = append(fileEnv, opts.Settings.Env...)
-	fileLabels, err := readContainerOptionFiles("label-file", labelFiles)
+	fileLabels, err := readContainerOptionFiles("label-file", state.labelFiles)
 	if err != nil {
 		return opts, err
 	}
-	if entries := append(fileLabels, labels...); len(entries) > 0 {
+	if entries := append(fileLabels, state.labels...); len(entries) > 0 {
 		opts.Labels = make(map[string]string, len(entries))
 		for _, entry := range entries {
 			key, value, _ := strings.Cut(entry, "=")
@@ -615,72 +333,113 @@ func parseContainerOptions(ctx *context.Context, args []string, command string) 
 	return opts, nil
 }
 
+func parseRunOptions(ctx *context.Context, args []string) (run.Options, error) {
+	return parseContainerOptions(ctx, args, "run")
+}
+
+func parseCreateOptions(ctx *context.Context, args []string) (run.Options, error) {
+	return parseContainerOptions(ctx, args, "create")
+}
+
+func parseContainerOptions(ctx *context.Context, args []string, command string) (run.Options, error) {
+	fs := newFlagSet(command, false)
+	state := bindContainerOptionsFlags(fs, ctx, command, true)
+	if err := parseFlagSet(fs, false, args); err != nil {
+		return state.opts, err
+	}
+	return finalizeContainerOptions(fs, ctx, state, fs.Args(), command)
+}
+
+func newRunCmd(ctx *context.Context) *cobra.Command {
+	var state *containerFlagState
+	cmd := &cobra.Command{
+		Use:   "run [OPTIONS] IMAGE [COMMAND] [ARG...]",
+		Short: "Run an image in a new container",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := finalizeContainerOptions(cmd.Flags(), ctx, state, args, "run")
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			code, err := runImage(ctx, opts)
+			return withCode(code, err)
+		},
+	}
+	state = bindContainerOptionsFlags(cmd.Flags(), ctx, "run", false)
+	setNonInterspersed(cmd)
+	return cmd
+}
+
+func newCreateCmd(ctx *context.Context, use string) *cobra.Command {
+	var state *containerFlagState
+	cmd := &cobra.Command{
+		Use:   use + " [OPTIONS] IMAGE [COMMAND] [ARG...]",
+		Short: "Create a new container without starting it",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := finalizeContainerOptions(cmd.Flags(), ctx, state, args, "create")
+			if err != nil {
+				return err
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			opts.Image, err = selectContainerImage(ctx, opts)
+			if err != nil {
+				return err
+			}
+			rec, err := run.Create(ctx, opts)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(ctx.Stdout, rec.ID)
+			return err
+		},
+	}
+	state = bindContainerOptionsFlags(cmd.Flags(), ctx, "create", false)
+	setNonInterspersed(cmd)
+	return cmd
+}
+
 type pullOptions struct {
 	Image string
 	Lazy  bool
 }
 
+func bindPullFlags(fs *pflag.FlagSet) *pullOptions {
+	opts := &pullOptions{}
+	fs.BoolVar(&opts.Lazy, "lazy", false, "Stream image files lazily with Cloud Files placeholders")
+	yesFlag := fs.Bool("yes", false, "")
+	_ = yesFlag
+	if f := fs.Lookup("yes"); f != nil {
+		f.Hidden = true
+	}
+	return opts
+}
+
 func parsePullOptions(args []string) (pullOptions, error) {
-	var opts pullOptions
-	var image *string
-	for _, arg := range args {
-		if isFlag(arg, "yes") {
-			// Accepted as a no-op for compatibility; pull is non-interactive by default.
-		} else if isFlag(arg, "lazy") {
-			opts.Lazy = true
-		} else if image == nil && !strings.HasPrefix(arg, "-") {
-			val := arg
-			image = &val
-		} else {
-			return opts, errors.New("usage error")
-		}
+	fs := newFlagSet("pull", true)
+	opts := bindPullFlags(fs)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return *opts, err
 	}
-	if image == nil {
-		return opts, errors.New("usage error")
+	if fs.NArg() != 1 || fs.Arg(0) == "" {
+		return *opts, errors.New("usage error")
 	}
-	opts.Image = *image
-	return opts, nil
+	if err := rejectDashArgs(fs.Args(), fs.ArgsLenAtDash(), false, "usage error"); err != nil {
+		return *opts, err
+	}
+	opts.Image = fs.Arg(0)
+	return *opts, nil
 }
 
 type loginOptions struct {
 	Registry      string
 	Username      *string
 	PasswordStdin bool
-}
-
-func parseLoginOptions(args []string) (loginOptions, error) {
-	var opts loginOptions
-	var reg *string
-	flags := []string{"password-stdin"}
-	i := 0
-	for i < len(args) {
-		if !strings.HasPrefix(args[i], "--") {
-			if reg != nil {
-				return opts, errors.New("usage error")
-			}
-			val := args[i]
-			reg = &val
-			i++
-			continue
-		}
-		opt, err := readOption(args, &i, flags)
-		if err != nil {
-			return opts, err
-		}
-		if opt.Name == "password-stdin" && opt.Value == nil {
-			opts.PasswordStdin = true
-		} else if opt.Name == "username" && opt.Value != nil {
-			opts.Username = opt.Value
-		} else {
-			return opts, fmt.Errorf("unknown login option --%s", opt.Name)
-		}
-		i++
-	}
-	if reg == nil {
-		return opts, errors.New("usage error")
-	}
-	opts.Registry = *reg
-	return opts, nil
 }
 
 func doLogin(ctx *context.Context, opts loginOptions) error {
@@ -750,418 +509,605 @@ func doLogout(ctx *context.Context, regStr string) error {
 	return nil
 }
 
-func usageError() (uint32, error) {
-	context.PrintStderr("%s", usage)
-	return 1, nil
-}
-
-func trustCommand(ctx *context.Context, rest []string) (uint32, error) {
-	lock, err := ctx.Store.Lock(false)
-	if err != nil {
-		return 1, err
-	}
-	defer lock.Release()
-
-	if len(rest) == 0 {
-		return 0, trust.List(ctx.Store)
-	}
-	if rest[0] == "add" && len(rest) == 3 {
-		key, added, err := trust.Add(ctx.Store, rest[1], rest[2])
-		if err != nil {
-			return 1, err
-		}
-		if added {
-			ctx.Note("added key %s for %s", key.Fingerprint, strings.TrimRight(rest[1], "/"))
-		} else {
-			ctx.Note("%s already has key %s", strings.TrimRight(rest[1], "/"), key.Fingerprint)
-		}
-		return 0, nil
-	}
-	if rest[0] == "rm" && (len(rest) == 2 || len(rest) == 3) {
-		var fp *string
-		if len(rest) == 3 {
-			fp = &rest[2]
-		}
-		_, err := trust.Remove(ctx.Store, rest[1], fp)
-		if err != nil {
-			return 1, err
-		}
-		return 0, nil
-	}
-	return usageError()
-}
-
-func signatureCommand(ctx *context.Context, rest []string) (uint32, error) {
-	if len(rest) < 2 {
-		return usageError()
-	}
-	lock, err := ctx.Store.Lock(false)
-	if err != nil {
-		return 1, err
-	}
-	defer lock.Release()
-
-	what := rest[0]
-	image := rest[1]
-	if strings.HasPrefix(image, "-") {
-		return usageError()
-	}
-
-	switch what {
-	case "payload":
-		if len(rest) != 2 {
-			return usageError()
-		}
-		payload, err := remote.SignaturePayload(ctx, image)
-		if err != nil {
-			return 1, err
-		}
-		if _, err := os.Stdout.Write(payload); err != nil {
-			return 1, err
-		}
-		return 0, nil
-	case "push":
-		if len(rest) != 4 {
-			return usageError()
-		}
-		payload, err := os.ReadFile(rest[2])
-		if err != nil {
-			return 1, fmt.Errorf("reading %s: %w", rest[2], err)
-		}
-		sigText, err := os.ReadFile(rest[3])
-		if err != nil {
-			return 1, fmt.Errorf("reading %s: %w", rest[3], err)
-		}
-		if err := remote.PushSignature(ctx, image, payload, sigText); err != nil {
-			return 1, err
-		}
-		return 0, nil
-	case "check":
-		if len(rest) != 2 {
-			return usageError()
-		}
-		envReg := ""
-		if ctx.Env != nil {
-			envReg = ctx.Env["QUASIDOCK_REGISTRY"]
-		}
-		target, err := remote.Resolve(envReg, image)
-		if err != nil {
-			return 1, err
-		}
-		reg, err := registry.New(target.Ref, "pull", ctx.Verbose)
-		if err != nil {
-			return 1, err
-		}
-		dig, err := remote.ManifestDigest(ctx, image)
-		if err != nil {
-			return 1, err
-		}
-		check, err := remote.CheckSignature(ctx.Store, reg, target.Ref, nil, dig)
-		if err != nil {
-			return 1, err
-		}
-		switch check.Kind {
-		case remote.SigNoKey:
-			return 1, fmt.Errorf("%s: no key here for its registry", image)
-		case remote.SigMissing:
-			return 1, fmt.Errorf("%s: not signed", image)
-		case remote.SigWrong:
-			return 1, fmt.Errorf("%s: %s", image, check.Why)
-		case remote.SigSigned:
-			context.Note("%s: signed, by key %s", image, check.Fingerprint)
-			return 0, nil
-		}
-	}
-	return usageError()
-}
-
-func grantsCommand(ctx *context.Context, rest []string) (uint32, error) {
-	var id *string
-	var takeBack *string
-
-	i := 0
-	for i < len(rest) {
-		if !strings.HasPrefix(rest[i], "--") {
-			if id != nil {
-				return usageError()
+func newLoginCmd(ctx *context.Context) *cobra.Command {
+	var username string
+	var passwordStdin bool
+	cmd := &cobra.Command{
+		Use:   "login [--username=USER] [--password-stdin] REGISTRY",
+		Short: "Save registry credentials in Windows Credential Manager",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			opts := loginOptions{
+				Registry:      args[0],
+				PasswordStdin: passwordStdin,
 			}
-			val := rest[i]
-			id = &val
-			i++
-			continue
+			if cmd.Flags().Changed("username") {
+				opts.Username = &username
+			}
+			return doLogin(ctx, opts)
+		},
+	}
+	cmd.Flags().StringVar(&username, "username", "", "Registry username")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read password from stdin")
+	return cmd
+}
+
+func newLogoutCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout REGISTRY",
+		Short: "Remove saved registry credentials",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return doLogout(ctx, args[0])
+		},
+	}
+}
+
+func newBuildCmd(ctx *context.Context) *cobra.Command {
+	var opts builder.Options
+	cmd := &cobra.Command{
+		Use:   "build [OPTIONS] [RECIPE.JSON | DIR]",
+		Short: "Build a recipe and cache its image",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+
+			var rArg string
+			if len(args) == 1 {
+				rArg = args[0]
+			}
+			rp, err := builder.RecipePath(ctx, rArg)
+			if err != nil {
+				return err
+			}
+			img, err := builder.Build(ctx, rp, opts)
+			if err != nil {
+				return err
+			}
+			return lifecycle.Install(ctx, img)
+		},
+	}
+	cmd.Flags().BoolVar(&opts.KeepBuildDir, "keep-build-dir", false, "Retain temporary build directories")
+	cmd.Flags().BoolVar(&opts.Rebuild, "rebuild", false, "Ignore cached build outputs")
+	cmd.Flags().BoolVar(&opts.Clean, "clean", false, "Clean incremental work directories before building")
+	return cmd
+}
+
+func newSearchCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "search [WORDS...]",
+		Short: "Search the default registry's catalog",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			envReg := ""
+			if ctx.Env != nil {
+				envReg = ctx.Env["QUASIDOCK_REGISTRY"]
+			}
+			matches, err := catalog.Search(ctx.Store, envReg, args, ctx.Verbose)
+			if err != nil {
+				return err
+			}
+			if len(matches) == 0 {
+				context.Note("no app in catalog matches %s", strings.Join(args, " "))
+				return withCode(1, nil)
+			}
+			fmt.Printf("%-32s %-20s %s\n", "ID", "VERSION", "SUMMARY")
+			for _, m := range matches {
+				fmt.Printf("%-32s %-20s %s\n", m.Entry.ID, m.Entry.Version, m.Entry.Describe())
+			}
+			return nil
+		},
+	}
+}
+
+func newTrustCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "trust",
+		Short: "Manage trusted signing keys for registries",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			return trust.List(ctx.Store)
+		},
+	}
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "add REGISTRY/PATH KEY",
+			Short: "Trust a signing key for a registry path",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				key, added, err := trust.Add(ctx.Store, args[0], args[1])
+				if err != nil {
+					return err
+				}
+				if added {
+					ctx.Note("added key %s for %s", key.Fingerprint, strings.TrimRight(args[0], "/"))
+				} else {
+					ctx.Note("%s already has key %s", strings.TrimRight(args[0], "/"), key.Fingerprint)
+				}
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "rm REGISTRY/PATH [FINGERPRINT]",
+			Short: "Remove trusted signing keys for a registry path",
+			Args:  cobra.RangeArgs(1, 2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				var fp *string
+				if len(args) == 2 {
+					fp = &args[1]
+				}
+				_, err = trust.Remove(ctx.Store, args[0], fp)
+				return err
+			},
+		},
+	)
+	return cmd
+}
+
+func newSignatureCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "signature",
+		Short: "Inspect and upload image signatures",
+		Args:  cobra.NoArgs,
+		RunE:  missingSubcommandRunE,
+	}
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "payload IMAGE",
+			Short: "Print the signing payload for an image",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				payload, err := remote.SignaturePayload(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				_, err = ctx.Stdout.Write(payload)
+				return err
+			},
+		},
+		&cobra.Command{
+			Use:   "push IMAGE PAYLOAD SIGNATURE",
+			Short: "Upload a signature for an image",
+			Args:  cobra.ExactArgs(3),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				payload, err := os.ReadFile(args[1])
+				if err != nil {
+					return fmt.Errorf("reading %s: %w", args[1], err)
+				}
+				sigText, err := os.ReadFile(args[2])
+				if err != nil {
+					return fmt.Errorf("reading %s: %w", args[2], err)
+				}
+				return remote.PushSignature(ctx, args[0], payload, sigText)
+			},
+		},
+		&cobra.Command{
+			Use:   "check IMAGE",
+			Short: "Verify an image's remote signature",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := openCommandStore(ctx); err != nil {
+					return err
+				}
+				lock, err := ctx.Store.Lock(false)
+				if err != nil {
+					return err
+				}
+				defer lock.Release()
+				image := args[0]
+				envReg := ""
+				if ctx.Env != nil {
+					envReg = ctx.Env["QUASIDOCK_REGISTRY"]
+				}
+				target, err := remote.Resolve(envReg, image)
+				if err != nil {
+					return err
+				}
+				reg, err := registry.New(target.Ref, "pull", ctx.Verbose)
+				if err != nil {
+					return err
+				}
+				dig, err := remote.ManifestDigest(ctx, image)
+				if err != nil {
+					return err
+				}
+				check, err := remote.CheckSignature(ctx.Store, reg, target.Ref, nil, dig)
+				if err != nil {
+					return err
+				}
+				switch check.Kind {
+				case remote.SigNoKey:
+					return fmt.Errorf("%s: no key here for its registry", image)
+				case remote.SigMissing:
+					return fmt.Errorf("%s: not signed", image)
+				case remote.SigWrong:
+					return fmt.Errorf("%s: %s", image, check.Why)
+				case remote.SigSigned:
+					context.Note("%s: signed, by key %s", image, check.Fingerprint)
+					return nil
+				}
+				return errors.New("unexpected signature check result")
+			},
+		},
+	)
+	return cmd
+}
+
+func newGrantsCmd(ctx *context.Context) *cobra.Command {
+	var takeBack string
+	cmd := &cobra.Command{
+		Use:   "grants [APP-ID]",
+		Short: "Inspect or revoke host filesystem grants",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			takeBackSet := cmd.Flags().Changed("take-back")
+			if len(args) == 1 && takeBackSet {
+				return errors.New("grants takes either APP-ID or --take-back PATH, not both")
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			if takeBackSet {
+				return grants.TakeBackLabel(ctx, takeBack)
+			}
+			var id *string
+			if len(args) == 1 {
+				id = &args[0]
+			}
+			return grants.Show(ctx, id)
+		},
+	}
+	cmd.Flags().StringVar(&takeBack, "take-back", "", "Revoke grant labels for PATH")
+	return cmd
+}
+
+func newPruneCmd(ctx *context.Context) *cobra.Command {
+	var opts lifecycle.PruneOptions
+	cmd := &cobra.Command{
+		Use:   "prune [OPTIONS]",
+		Short: "Collect stopped containers, unreferenced images, and unused files",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(true)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			return lifecycle.Prune(ctx, opts)
+		},
+	}
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Preview removals without changing the store")
+	cmd.Flags().BoolVar(&opts.Downloads, "downloads", false, "Remove cached build downloads")
+	cmd.Flags().BoolVar(&opts.Data, "data", false, "Remove orphan application data")
+	return cmd
+}
+
+func newRepairCmd(ctx *context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use:   "repair",
+		Short: "Settle obsolete host grants",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			lock, err := ctx.Store.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			_ = hkcu.SettleLeftovers(ctx.Store, "")
+			if err := grants.RepairMounts(ctx.Store); err != nil {
+				return err
+			}
+			unsettled1, _ := grants.SettleAll(ctx)
+			unsettled2, _ := grants.SettleOrphans(ctx)
+			if (unsettled1 + unsettled2) > 0 {
+				return withCode(1, nil)
+			}
+			return nil
+		},
+	}
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print quasidock's version",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "quasidock %s\n", version.Version)
+			return err
+		},
+	}
+}
+
+func addRetiredRootCmd(root *cobra.Command, name, replacement string) {
+	root.AddCommand(&cobra.Command{
+		Use:                name,
+		Hidden:             true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return fmt.Errorf("%s was removed; use quasidock %s", name, replacement)
+		},
+	})
+}
+
+func newRootCmd(ctx *context.Context) *cobra.Command {
+	var showVersion bool
+	var verbose bool
+
+	root := &cobra.Command{
+		Use:           "quasidock",
+		Short:         "Run sandboxed Windows programs from OCI images using a Docker-style CLI",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		Args:          cobra.NoArgs,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			if verbose {
+				ctx.Verbose = true
+			}
+			if ctx.Store != nil && ctx.Verbose {
+				ctx.Store.Verbose = true
+			}
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if showVersion {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "quasidock %s\n", version.Version)
+				return err
+			}
+			origOut := cmd.OutOrStdout()
+			cmd.SetOut(cmd.ErrOrStderr())
+			_ = cmd.Help()
+			cmd.SetOut(origOut)
+			return withCode(1, nil)
+		},
+	}
+
+	if ctx.Stdout != nil {
+		root.SetOut(ctx.Stdout)
+	} else {
+		root.SetOut(os.Stdout)
+	}
+	if ctx.Stderr != nil {
+		root.SetErr(ctx.Stderr)
+	} else {
+		root.SetErr(os.Stderr)
+	}
+
+	root.PersistentFlags().BoolVar(&verbose, "verbose", false, "Print runtime diagnostics")
+	root.Flags().BoolVarP(&showVersion, "version", "V", false, "Print quasidock's version")
+
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		if cmd == root && strings.Contains(err.Error(), "unknown shorthand flag: 'v'") {
+			return errors.New("-v was removed; use quasidock --verbose")
 		}
-		opt, err := readOption(rest, &i, nil)
-		if err != nil || opt.Name != "take-back" || opt.Value == nil {
-			return usageError()
+		return err
+	})
+
+	root.AddGroup(
+		&cobra.Group{ID: "containers", Title: "Container Commands:"},
+		&cobra.Group{ID: "images", Title: "Image Commands:"},
+		&cobra.Group{ID: "management", Title: "Management Commands:"},
+		&cobra.Group{ID: "extensions", Title: "Quasidock Commands:"},
+	)
+
+	addGrouped := func(groupID string, cmds ...*cobra.Command) {
+		for _, c := range cmds {
+			c.GroupID = groupID
+			root.AddCommand(c)
 		}
-		takeBack = opt.Value
-		i++
 	}
 
-	if id != nil && takeBack != nil {
-		return usageError()
-	}
+	addGrouped("management",
+		newContainerCmd(ctx),
+		newImageCmd(ctx),
+		newNetworkCmd(ctx, windowsNetworkBackend),
+		newVolumeCmd(ctx),
+		newSystemCmd(ctx),
+	)
 
-	lock, err := ctx.Store.Lock(false)
-	if err != nil {
-		return 1, err
-	}
-	defer lock.Release()
+	addGrouped("containers",
+		newRunCmd(ctx),
+		newCreateCmd(ctx, "create"),
+		newContainerListCmd(ctx, "ps", nil),
+		newStatsCmd(ctx),
+		newTopCmd(ctx),
+		newPortCmd(ctx),
+		newDiffCmd(ctx),
+		newCpCmd(ctx),
+		newCommitCmd(ctx),
+		newExportCmd(ctx),
+		newLogsCmd(ctx),
+		newExecCmd(ctx),
+		newAttachCmd(ctx),
+		newWaitCmd(ctx),
+		newStartCmd(ctx),
+		newLifecycleCmd(ctx, "restart"),
+		newRenameCmd(ctx),
+		newUpdateCmd(ctx),
+		newLifecycleCmd(ctx, "pause"),
+		newLifecycleCmd(ctx, "unpause"),
+		newLifecycleCmd(ctx, "kill"),
+		newLifecycleCmd(ctx, "stop"),
+		newContainerRemoveCmd(ctx, "rm", nil),
+	)
 
-	if takeBack != nil {
-		return 0, grants.TakeBackLabel(ctx, *takeBack)
+	addGrouped("images",
+		newImageListCmd(ctx, "images", nil),
+		newHistoryCmd(ctx),
+		newPullCmd(ctx),
+		newTagCmd(ctx),
+		newPushCmd(ctx),
+		newSaveCmd(ctx),
+		newLoadCmd(ctx),
+		newImportCmd(ctx),
+		newImageRemoveCmd(ctx, "rmi", nil),
+	)
+
+	addGrouped("extensions",
+		newInspectCmd(ctx),
+		newEventsCmd(ctx),
+		newConvertCmd(ctx),
+		newBuildCmd(ctx),
+		newSearchCmd(ctx),
+		newLoginCmd(ctx),
+		newLogoutCmd(ctx),
+		newTrustCmd(ctx),
+		newSignatureCmd(ctx),
+		newGrantsCmd(ctx),
+		newPruneCmd(ctx),
+		newRepairCmd(ctx),
+		newVersionCmd(),
+	)
+
+	// Hidden internal subprocess entrypoints.
+	root.AddCommand(
+		&cobra.Command{
+			Use:    "network-helper PID KEY",
+			Hidden: true,
+			Args:   cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				pid, err := strconv.ParseUint(args[0], 10, 32)
+				if err != nil {
+					return err
+				}
+				return run.ServeNetworkHelper(uint32(pid), args[1])
+			},
+		},
+		&cobra.Command{
+			Use:    "container-supervisor HOME CONTAINER RUN_ID [attach]",
+			Hidden: true,
+			Args:   cobra.RangeArgs(3, 4),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if len(args) == 4 && args[3] != "attach" {
+					return errors.New("usage: quasidock container-supervisor HOME CONTAINER RUN_ID [attach]")
+				}
+				_ = os.Setenv("QUASIDOCK_HOME", args[0])
+				st, err := store.Open(args[0], ctx.Verbose, "")
+				if err != nil {
+					return err
+				}
+				ctx.Store = st
+				ctx.Store.Verbose = ctx.Verbose
+				ctx.Store.EventWarnings = ctx.Stderr
+				code, err := run.Supervise(ctx, args[1], args[2], len(args) == 4)
+				return withCode(code, err)
+			},
+		},
+		&cobra.Command{
+			Use:    "lazy-helper HOME DIGEST",
+			Hidden: true,
+			Args:   cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				_ = os.Setenv("QUASIDOCK_HOME", args[0])
+				st, err := store.Open(args[0], ctx.Verbose, "")
+				if err != nil {
+					return err
+				}
+				ctx.Store = st
+				return lazy.RunHelper(st, args[1], ctx.Verbose)
+			},
+		},
+	)
+
+	addRetiredRootCmd(root, "list", "images")
+	addRetiredRootCmd(root, "info", "image info")
+	addRetiredRootCmd(root, "ls", "image files")
+	addRetiredRootCmd(root, "cat", "image cat")
+
+	return root
+}
+
+func executeCobra(root *cobra.Command, args []string) (uint32, error) {
+	if args == nil {
+		args = []string{}
 	}
-	return 0, grants.Show(ctx, id)
+	args = normalizeDispatchArgs(root, args)
+	root.SetArgs(args)
+	err := root.Execute()
+	if err == nil {
+		return 0, nil
+	}
+	var ee *exitError
+	if errors.As(err, &ee) {
+		return ee.code, ee.err
+	}
+	return 1, err
 }
 
 func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
-	args := allArgs
-	for len(args) > 0 && isFlag(args[0], "verbose") {
-		ctx.Verbose = true
-		args = args[1:]
-	}
-	if len(args) == 0 {
-		return usageError()
-	}
-
-	cmd := args[0]
-	rest := args[1:]
-
-	if cmd == "help" || isFlag(cmd, "help") || cmd == "-h" {
-		context.PrintStderr("%s", usage)
-		return 0, nil
-	}
-	if cmd == "version" || isFlag(cmd, "version") || cmd == "-V" {
-		fmt.Printf("quasidock %s\n", version.Version)
-		return 0, nil
-	}
-	if replacement := map[string]string{"list": "images", "info": "image info", "ls": "image files", "cat": "image cat", "-v": "--verbose"}[cmd]; replacement != "" {
-		return 1, fmt.Errorf("%s was removed; use quasidock %s", cmd, replacement)
-	}
-	if cmd == "network" {
-		return networkCommand(ctx, rest, windowsNetworkBackend)
-	}
-	if cmd == "system" {
-		return systemCommand(ctx, rest)
-	}
-	if cmd == "network-helper" {
-		if len(rest) != 2 {
-			return usageError()
-		}
-		pid, err := strconv.ParseUint(rest[0], 10, 32)
-		if err != nil {
-			return usageError()
-		}
-		if err := run.ServeNetworkHelper(uint32(pid), rest[1]); err != nil {
-			return 1, err
-		}
-		return 0, nil
-	}
-	if cmd == "container-supervisor" {
-		if len(rest) != 3 && (len(rest) != 4 || rest[3] != "attach") {
-			return usageError()
-		}
-		_ = os.Setenv("QUASIDOCK_HOME", rest[0])
-		st, err := store.Open(rest[0], ctx.Verbose, "")
-		if err != nil {
-			return 1, err
-		}
-		ctx.Store = st
-		ctx.Store.Verbose = ctx.Verbose
-		ctx.Store.EventWarnings = ctx.Stderr
-		return run.Supervise(ctx, rest[1], rest[2], len(rest) == 4)
-	}
-	if cmd == "login" {
-		opts, err := parseLoginOptions(rest)
-		if err != nil {
-			return usageError()
-		}
-		return 0, doLogin(ctx, opts)
-	}
-	if cmd == "logout" {
-		if len(rest) != 1 || strings.HasPrefix(rest[0], "-") {
-			return usageError()
-		}
-		return 0, doLogout(ctx, rest[0])
-	}
-	if cmd == "lazy-helper" {
-		if len(rest) != 2 {
-			return usageError()
-		}
-		_ = os.Setenv("QUASIDOCK_HOME", rest[0])
-		st, err := store.Open(rest[0], ctx.Verbose, "")
-		if err != nil {
-			return 1, err
-		}
-		ctx.Store = st
-		if err := lazy.RunHelper(st, rest[1], ctx.Verbose); err != nil {
-			return 1, err
-		}
-		return 0, nil
-	}
-	switch cmd {
-	case "port", "wait", "rename", "update", "top", "stats", "events", "convert", "build", "volume", "container", "create", "commit", "export", "ps", "diff", "cp", "exec", "attach", "start", "restart", "pause", "unpause", "kill", "stop", "rm", "logs", "image", "images", "inspect", "history", "tag", "pull", "push", "save", "load", "import", "rmi", "run", "search", "trust", "signature", "prune", "repair", "grants":
-	default:
-		return usageError()
-	}
-
-	if err := openCommandStore(ctx); err != nil {
-		return 1, err
-	}
-
-	switch cmd {
-	case "events":
-		return eventsCommand(ctx, rest)
-	case "volume":
-		return volumeCommand(ctx, rest)
-	case "convert":
-		return convertCommand(ctx, rest)
-	case "container":
-		return containerCommand(ctx, rest)
-	case "exec":
-		return execCommand(ctx, rest)
-	case "ps":
-		return containerCommand(ctx, append([]string{"ls"}, rest...))
-	case "port", "wait", "rename", "update", "top", "stats", "create", "commit", "export", "diff", "cp", "attach", "start", "restart", "pause", "unpause", "kill", "stop", "rm", "logs":
-		return containerCommand(ctx, append([]string{cmd}, rest...))
-	case "inspect":
-		return inspectAny(ctx, rest)
-	case "image":
-		return imageCommand(ctx, rest)
-	case "images":
-		return imageCommand(ctx, append([]string{"ls"}, rest...))
-	case "history", "tag", "pull", "push", "save", "load", "import":
-		return imageCommand(ctx, append([]string{cmd}, rest...))
-	case "rmi":
-		return imageCommand(ctx, append([]string{"rm"}, rest...))
-	case "build":
-		var opts builder.Options
-		var recipePath *string
-		for _, arg := range rest {
-			if isFlag(arg, "keep-build-dir") {
-				opts.KeepBuildDir = true
-			} else if isFlag(arg, "rebuild") {
-				opts.Rebuild = true
-			} else if isFlag(arg, "clean") {
-				opts.Clean = true
-			} else if recipePath == nil && !strings.HasPrefix(arg, "-") {
-				val := arg
-				recipePath = &val
-			} else {
-				return usageError()
-			}
-		}
-		lock, err := ctx.Store.Lock(false)
-		if err != nil {
-			return 1, err
-		}
-		defer lock.Release()
-
-		var rArg string
-		if recipePath != nil {
-			rArg = *recipePath
-		}
-		rp, err := builder.RecipePath(ctx, rArg)
-		if err != nil {
-			return 1, err
-		}
-		img, err := builder.Build(ctx, rp, opts)
-		if err != nil {
-			return 1, err
-		}
-		return 0, lifecycle.Install(ctx, img)
-
-	case "search":
-		for _, arg := range rest {
-			if strings.HasPrefix(arg, "-") {
-				return usageError()
-			}
-		}
-		lock, err := ctx.Store.Lock(false)
-		if err != nil {
-			return 1, err
-		}
-		defer lock.Release()
-		envReg := ""
-		if ctx.Env != nil {
-			envReg = ctx.Env["QUASIDOCK_REGISTRY"]
-		}
-		matches, err := catalog.Search(ctx.Store, envReg, rest, ctx.Verbose)
-		if err != nil {
-			return 1, err
-		}
-		if len(matches) == 0 {
-			context.Note("no app in catalog matches %s", strings.Join(rest, " "))
-			return 1, nil
-		}
-		fmt.Printf("%-32s %-20s %s\n", "ID", "VERSION", "SUMMARY")
-		for _, m := range matches {
-			fmt.Printf("%-32s %-20s %s\n", m.Entry.ID, m.Entry.Version, m.Entry.Describe())
-		}
-		return 0, nil
-
-	case "run":
-		opts, err := parseRunOptions(ctx, rest)
-		if err != nil {
-			return 1, err
-		}
-		return runImage(ctx, opts)
-
-	case "trust":
-		return trustCommand(ctx, rest)
-
-	case "signature":
-		return signatureCommand(ctx, rest)
-
-	case "prune":
-		var opts lifecycle.PruneOptions
-		for _, arg := range rest {
-			if isFlag(arg, "dry-run") {
-				opts.DryRun = true
-			} else if isFlag(arg, "downloads") {
-				opts.Downloads = true
-			} else if isFlag(arg, "data") {
-				opts.Data = true
-			} else {
-				return usageError()
-			}
-		}
-		lock, err := ctx.Store.Lock(true) // Exclusive lock for prune
-		if err != nil {
-			return 1, err
-		}
-		defer lock.Release()
-		return 0, lifecycle.Prune(ctx, opts)
-
-	case "repair":
-		if len(rest) != 0 {
-			return usageError()
-		}
-		lock, err := ctx.Store.Lock(false)
-		if err != nil {
-			return 1, err
-		}
-		defer lock.Release()
-		_ = hkcu.SettleLeftovers(ctx.Store, "")
-		if err := grants.RepairMounts(ctx.Store); err != nil {
-			return 1, err
-		}
-		unsettled1, _ := grants.SettleAll(ctx)
-		unsettled2, _ := grants.SettleOrphans(ctx)
-		if (unsettled1 + unsettled2) > 0 {
-			return 1, nil
-		}
-		return 0, nil
-
-	case "grants":
-		return grantsCommand(ctx, rest)
-
-	default:
-		return usageError()
-	}
+	return executeCobra(newRootCmd(ctx), allArgs)
 }
 
 func openCommandStore(ctx *context.Context) error {
+	if ctx.Store != nil {
+		ctx.Store.Verbose = ctx.Verbose
+		return nil
+	}
 	st, err := store.Open("", ctx.Verbose, "")
 	if err != nil {
 		return err

@@ -3,12 +3,14 @@ package cli
 import (
 	"bufio"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/grants"
@@ -38,18 +40,13 @@ type systemPruneOptions struct {
 	until                              []time.Time
 }
 
-func parseSystemPruneOptions(args []string, now time.Time) (systemPruneOptions, error) {
-	var opts systemPruneOptions
-	flags := flag.NewFlagSet("system prune", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.BoolVar(&opts.all, "all", false, "")
-	flags.BoolVar(&opts.all, "a", false, "")
-	flags.BoolVar(&opts.force, "force", false, "")
-	flags.BoolVar(&opts.force, "f", false, "")
-	flags.BoolVar(&opts.dry, "dry-run", false, "")
-	flags.BoolVar(&opts.volumes, "volumes", false, "")
-	flags.BoolVar(&opts.networks, "networks", false, "")
-	flags.Func("filter", "", func(raw string) error {
+func bindSystemPruneFlags(fs *pflag.FlagSet, opts *systemPruneOptions, now func() time.Time) {
+	fs.BoolVarP(&opts.all, "all", "a", false, "Remove all unused images not just dangling ones")
+	fs.BoolVarP(&opts.force, "force", "f", false, "Do not prompt for confirmation")
+	fs.BoolVar(&opts.dry, "dry-run", false, "Preview removals and estimated reclaimable bytes")
+	fs.BoolVar(&opts.volumes, "volumes", false, "Prune unused named and anonymous volumes")
+	fs.BoolVar(&opts.networks, "networks", false, "Prune unused tracked private networks (requires elevation)")
+	fs.Var(newFuncValue("FILTER", func(raw string) error {
 		key, value, ok := strings.Cut(raw, "=")
 		if !ok || value == "" {
 			return fmt.Errorf("invalid filter %q: expected until=TIME", raw)
@@ -57,30 +54,44 @@ func parseSystemPruneOptions(args []string, now time.Time) (systemPruneOptions, 
 		if key != "until" {
 			return fmt.Errorf("unsupported filter %q: use until=TIME", key)
 		}
-		cutoff, err := parseCommandTime(value, now)
+		cutoff, err := parseCommandTime(value, now())
 		if err != nil {
 			return err
 		}
 		opts.until = append(opts.until, cutoff)
 		return nil
-	})
-	if err := flags.Parse(args); err != nil {
+	}), "filter", "Provide filter values (e.g. \"until=168h\")")
+}
+
+func parseSystemPruneOptions(args []string, now time.Time) (systemPruneOptions, error) {
+	var opts systemPruneOptions
+	fs := newFlagSet("system prune", true)
+	bindSystemPruneFlags(fs, &opts, func() time.Time { return now })
+	if err := parseFlagSet(fs, true, args); err != nil {
 		return opts, err
 	}
-	if flags.NArg() != 0 {
-		return opts, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	if fs.NArg() != 0 {
+		return opts, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	return opts, nil
 }
 
 func systemPrune(ctx *context.Context, args []string, input io.Reader, backend networkBackend) (uint32, error) {
 	opts, err := parseSystemPruneOptions(args, ctx.Now())
-	if errors.Is(err, flag.ErrHelp) {
-		return writeSystemHelp(ctx.Stdout, systemPruneHelp)
+	if errors.Is(err, pflag.ErrHelp) {
+		_, err := fmt.Fprintln(ctx.Stdout, systemPruneHelp)
+		if err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
 	if err != nil {
 		return 1, fmt.Errorf("system prune: %w\n%s", err, systemPruneUsage)
 	}
+	return runSystemPrune(ctx, opts, input, backend)
+}
+
+func runSystemPrune(ctx *context.Context, opts systemPruneOptions, input io.Reader, backend networkBackend) (uint32, error) {
 	if !opts.dry && !opts.force {
 		out := ctx.Stderr
 		if out == nil {
@@ -126,6 +137,22 @@ func systemPrune(ctx *context.Context, args []string, input io.Reader, backend n
 		return 1, err
 	}
 	return 0, nil
+}
+
+func newSystemPruneCmd(ctx *context.Context) *cobra.Command {
+	var opts systemPruneOptions
+	cmd := &cobra.Command{
+		Use:   "prune [OPTIONS]",
+		Short: "Remove unused data",
+		Long:  systemPruneHelp,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			code, err := runSystemPrune(ctx, opts, os.Stdin, windowsNetworkBackend)
+			return withCode(code, err)
+		},
+	}
+	bindSystemPruneFlags(cmd.Flags(), &opts, ctx.Now)
+	return cmd
 }
 
 func confirmSystemPrune(out io.Writer, input io.Reader, opts systemPruneOptions) (bool, error) {

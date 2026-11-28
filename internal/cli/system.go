@@ -4,16 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"math/bits"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"text/template"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/grants"
@@ -35,31 +36,23 @@ type systemOutput struct {
 	template             *template.Template
 }
 
-func parseSystemOutput(command string, args []string) (systemOutput, error) {
-	var opts systemOutput
-	var format string
-	flags := flag.NewFlagSet("system "+command, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	setFormat := func(value string) error {
+func bindSystemOutputFlags(fs *pflag.FlagSet, command string, opts *systemOutput, format *string) {
+	formatVal := newFuncValue("FORMAT", func(value string) error {
 		if strings.TrimSpace(value) == "" {
 			return errors.New("format is empty")
 		}
-		format = value
+		*format = value
 		return nil
-	}
-	flags.Func("format", "", setFormat)
+	})
 	if command == "info" {
-		flags.Func("f", "", setFormat)
+		fs.VarP(formatVal, "format", "f", "Format output using json or a Go template")
 	} else {
-		flags.BoolVar(&opts.verbose, "verbose", false, "")
-		flags.BoolVar(&opts.verbose, "v", false, "")
+		fs.Var(formatVal, "format", "Format output using json or a Go template")
+		fs.BoolVarP(&opts.verbose, "verbose", "v", false, "Show detailed space usage")
 	}
-	if err := flags.Parse(args); err != nil {
-		return opts, err
-	}
-	if flags.NArg() != 0 {
-		return opts, fmt.Errorf("unexpected argument %q", flags.Arg(0))
-	}
+}
+
+func finalizeSystemOutput(command string, opts systemOutput, format string) (systemOutput, error) {
 	if opts.verbose && format != "" && format != "table" {
 		return opts, errors.New("--verbose accepts only table output")
 	}
@@ -93,69 +86,80 @@ func parseSystemOutput(command string, args []string) (systemOutput, error) {
 	return opts, nil
 }
 
-func systemCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 0 {
-		return 1, errors.New(systemUsage)
+func newSystemCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "system",
+		Short: "Manage Quasidock",
+		Long:  systemUsage,
+		Args:  cobra.NoArgs,
+		RunE:  missingSubcommandRunE,
 	}
-	command, rest := args[0], args[1:]
-	var usage string
-	switch command {
-	case "help", "-h", "--help":
-		return writeSystemHelp(ctx.Stdout, systemUsage+"\n"+systemInfoUsage+"\n"+systemDFUsage+"\n"+systemPruneUsage)
-	case "prune":
-		return systemPrune(ctx, rest, os.Stdin, windowsNetworkBackend)
-	case "events":
-		if err := openCommandStore(ctx); err != nil {
-			return 1, err
-		}
-		return eventsCommand(ctx, rest)
-	case "info":
-		usage = systemInfoUsage
-	case "df":
-		usage = systemDFUsage
-	default:
-		return 1, fmt.Errorf("unknown system command %q\n%s", command, systemUsage)
-	}
-	opts, err := parseSystemOutput(command, rest)
-	if errors.Is(err, flag.ErrHelp) {
-		return writeSystemHelp(ctx.Stdout, usage)
-	}
-	if err != nil {
-		return 1, fmt.Errorf("system %s: %w\n%s", command, err, usage)
-	}
-	if err := openCommandStore(ctx); err != nil {
-		return 1, err
-	}
-	var frame bytes.Buffer
-	if command == "info" {
-		report, err := loadSystemInfo(ctx)
-		if err != nil {
-			return 1, err
-		}
-		if err := renderSystemInfo(&frame, opts, report); err != nil {
-			return 1, err
-		}
-	} else {
-		usage, err := loadSystemDF(ctx.Store)
-		if err != nil {
-			return 1, err
-		}
-		if err := renderSystemDF(&frame, opts, usage); err != nil {
-			return 1, err
-		}
-	}
-	_, err = frame.WriteTo(ctx.Stdout)
-	if err != nil {
-		return 1, err
-	}
-	return 0, nil
-}
 
-func writeSystemHelp(out io.Writer, usage string) (uint32, error) {
-	if _, err := fmt.Fprintln(out, usage); err != nil {
-		return 1, err
+	var infoOpts systemOutput
+	var infoFormat string
+	infoCmd := &cobra.Command{
+		Use:   "info [-f|--format json|TEMPLATE]",
+		Short: "Display system-wide information",
+		Long:  systemInfoUsage,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts, err := finalizeSystemOutput("info", infoOpts, infoFormat)
+			if err != nil {
+				return fmt.Errorf("system info: %w\n%s", err, systemInfoUsage)
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			var frame bytes.Buffer
+			report, err := loadSystemInfo(ctx)
+			if err != nil {
+				return err
+			}
+			if err := renderSystemInfo(&frame, opts, report); err != nil {
+				return err
+			}
+			_, err = frame.WriteTo(ctx.Stdout)
+			return err
+		},
 	}
-	return 0, nil
+	bindSystemOutputFlags(infoCmd.Flags(), "info", &infoOpts, &infoFormat)
+
+	var dfOpts systemOutput
+	var dfFormat string
+	dfCmd := &cobra.Command{
+		Use:   "df [-v|--verbose] [--format table|json|TEMPLATE]",
+		Short: "Show Quasidock disk usage",
+		Long:  systemDFUsage,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts, err := finalizeSystemOutput("df", dfOpts, dfFormat)
+			if err != nil {
+				return fmt.Errorf("system df: %w\n%s", err, systemDFUsage)
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			var frame bytes.Buffer
+			usage, err := loadSystemDF(ctx.Store)
+			if err != nil {
+				return err
+			}
+			if err := renderSystemDF(&frame, opts, usage); err != nil {
+				return err
+			}
+			_, err = frame.WriteTo(ctx.Stdout)
+			return err
+		},
+	}
+	bindSystemOutputFlags(dfCmd.Flags(), "df", &dfOpts, &dfFormat)
+
+	cmd.AddCommand(
+		infoCmd,
+		dfCmd,
+		newEventsCmd(ctx),
+		newSystemPruneCmd(ctx),
+	)
+	return cmd
 }
 
 type systemInfoReport struct {

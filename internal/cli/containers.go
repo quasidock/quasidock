@@ -15,6 +15,9 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/grants"
 	"github.com/quasidock/quasidock/internal/hkcu"
@@ -23,64 +26,48 @@ import (
 	"github.com/quasidock/quasidock/internal/store"
 )
 
-func containerCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 0 {
-		return 1, errors.New("usage: quasidock container <create|commit|export|ls|stats|top|port|inspect|diff|cp|exec|attach|wait|start|restart|rename|update|pause|unpause|kill|stop|rm|logs|prune>")
+func newContainerCmd(ctx *context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "container",
+		Short: "Manage containers",
+		Args:  cobra.NoArgs,
+		RunE:  missingSubcommandRunE,
 	}
-	cmd, rest := args[0], args[1:]
-	if cmd == "--help" || cmd == "help" {
-		fmt.Fprint(ctx.Stdout, usage)
-		return 0, nil
-	}
-	switch cmd {
-	case "port":
-		return portCommand(ctx, rest)
-	case "rename":
-		return renameCommand(ctx, rest)
-	case "update":
-		return updateCommand(ctx, rest)
-	case "create":
-		return createCommand(ctx, rest)
-	case "commit":
-		return commitCommand(ctx, rest)
-	case "export":
-		return exportCommand(ctx, rest)
-	case "exec":
-		return execCommand(ctx, rest)
-	case "attach":
-		return attachCommand(ctx, rest)
-	case "wait":
-		return waitCommand(ctx, rest)
-	case "start":
-		return startCommand(ctx, rest)
-	case "ls", "list":
-		return 0, containerList(ctx, rest)
-	case "stats":
-		return statsCommand(ctx, rest)
-	case "top":
-		return topCommand(ctx, rest)
-	case "inspect":
-		return 0, containerInspect(ctx, rest)
-	case "diff":
-		return diffCommand(ctx, rest)
-	case "cp":
-		return cpCommand(ctx, rest)
-	case "restart", "pause", "unpause", "kill", "stop":
-		return containerLifecycle(ctx, cmd, rest)
-	case "rm", "remove":
-		return 0, containerRemove(ctx, rest)
-	case "logs":
-		return logsCommand(ctx, rest)
-	case "prune":
-		return 0, containerPrune(ctx, rest)
-	default:
-		return 1, fmt.Errorf("unknown container command %q", cmd)
-	}
+	cmd.AddCommand(
+		newCreateCmd(ctx, "create"),
+		newCommitCmd(ctx),
+		newExportCmd(ctx),
+		newContainerListCmd(ctx, "ls", []string{"list"}),
+		newStatsCmd(ctx),
+		newTopCmd(ctx),
+		newPortCmd(ctx),
+		newContainerInspectCmd(ctx),
+		newDiffCmd(ctx),
+		newCpCmd(ctx),
+		newExecCmd(ctx),
+		newAttachCmd(ctx),
+		newWaitCmd(ctx),
+		newStartCmd(ctx),
+		newLifecycleCmd(ctx, "restart"),
+		newRenameCmd(ctx),
+		newUpdateCmd(ctx),
+		newLifecycleCmd(ctx, "pause"),
+		newLifecycleCmd(ctx, "unpause"),
+		newLifecycleCmd(ctx, "kill"),
+		newLifecycleCmd(ctx, "stop"),
+		newContainerRemoveCmd(ctx, "rm", []string{"remove"}),
+		newLogsCmd(ctx),
+		newContainerPruneCmd(ctx),
+	)
+	return cmd
 }
 
 func createCommand(ctx *context.Context, args []string) (uint32, error) {
 	opts, err := parseCreateOptions(ctx, args)
 	if err != nil {
+		return 1, err
+	}
+	if err := openCommandStore(ctx); err != nil {
 		return 1, err
 	}
 	opts.Image, err = selectContainerImage(ctx, opts)
@@ -95,29 +82,8 @@ func createCommand(ctx *context.Context, args []string) (uint32, error) {
 	return 0, err
 }
 
-func parseInspectFlags(args []string, usageText string) (string, []string, error) {
-	format := ""
-	var targets []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "-f" || arg == "--format" {
-			i++
-			if i == len(args) {
-				return "", nil, errors.New("inspect --format needs a template")
-			}
-			format = args[i]
-		} else if strings.HasPrefix(arg, "--format=") {
-			format = strings.TrimPrefix(arg, "--format=")
-		} else if strings.HasPrefix(arg, "-") {
-			return "", nil, fmt.Errorf("unknown inspect option %q", arg)
-		} else {
-			targets = append(targets, arg)
-		}
-	}
-	if len(targets) == 0 {
-		return "", nil, errors.New(usageText)
-	}
-	return format, targets, nil
+func bindInspectFlags(fs *pflag.FlagSet, format *string) {
+	fs.StringVarP(format, "format", "f", "", "Format the output using the given Go template")
 }
 
 func renderInspect(out io.Writer, format string, items any) error {
@@ -157,10 +123,20 @@ func renderInspect(out io.Writer, format string, items any) error {
 }
 
 func containerInspect(ctx *context.Context, args []string) error {
-	format, names, err := parseInspectFlags(args, "usage: quasidock container inspect [-f TEMPLATE] CONTAINER [CONTAINER...]")
-	if err != nil {
+	fs := newFlagSet("container inspect", true)
+	var format string
+	bindInspectFlags(fs, &format)
+	if err := parseFlagSet(fs, true, args); err != nil {
 		return err
 	}
+	names := fs.Args()
+	if len(names) == 0 {
+		return errors.New("usage: quasidock container inspect [-f TEMPLATE] CONTAINER [CONTAINER...]")
+	}
+	return runContainerInspect(ctx, format, names)
+}
+
+func runContainerInspect(ctx *context.Context, format string, names []string) error {
 	recs := make([]*store.ContainerRecord, 0, len(names))
 	for _, name := range names {
 		rec, err := ctx.Store.ResolveContainer(name)
@@ -172,6 +148,23 @@ func containerInspect(ctx *context.Context, args []string) error {
 	return renderInspect(ctx.Stdout, format, recs)
 }
 
+func newContainerInspectCmd(ctx *context.Context) *cobra.Command {
+	var format string
+	cmd := &cobra.Command{
+		Use:   "inspect [-f TEMPLATE] CONTAINER [CONTAINER...]",
+		Short: "Display detailed information on one or more containers",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			return runContainerInspect(ctx, format, args)
+		},
+	}
+	bindInspectFlags(cmd.Flags(), &format)
+	return cmd
+}
+
 func parseStopTimeout(option, raw string) (*int, error) {
 	seconds, err := strconv.Atoi(raw)
 	if err != nil || run.ValidateStopTimeout(seconds) != nil {
@@ -180,66 +173,45 @@ func parseStopTimeout(option, raw string) (*int, error) {
 	return &seconds, nil
 }
 
+func bindLifecycleFlags(fs *pflag.FlagSet, command string, timeout **int, killSignal *run.KillSignal) {
+	switch command {
+	case "stop", "restart":
+		fs.VarP(newFuncValue("SECONDS", func(raw string) error {
+			parsed, err := parseStopTimeout("--time", raw)
+			if err != nil {
+				return err
+			}
+			*timeout = parsed
+			return nil
+		}), "time", "t", "Seconds to wait for stop before killing the container")
+	case "kill":
+		fs.VarP(newFuncValue("SIGNAL", func(raw string) error {
+			parsed, err := run.ParseKillSignal(raw)
+			if err != nil {
+				return err
+			}
+			*killSignal = parsed
+			return nil
+		}), "signal", "s", "Signal to send to the container (KILL or TERM)")
+	}
+}
+
 func parseLifecycleArgs(command string, args []string) (*int, run.KillSignal, []string, error) {
 	var timeout *int
 	killSignal := run.SignalKILL
-	var targets []string
-	parseTime := func(raw string) error {
-		var err error
-		timeout, err = parseStopTimeout("--time", raw)
-		return err
+	fs := newFlagSet(command, true)
+	bindLifecycleFlags(fs, command, &timeout, &killSignal)
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return nil, "", nil, err
 	}
-	parseSignal := func(raw string) error {
-		var err error
-		killSignal, err = run.ParseKillSignal(raw)
-		return err
-	}
-	var parse func(string) error
-	var option string
-	switch command {
-	case "stop", "restart":
-		parse, option = parseTime, "--time"
-	case "kill":
-		parse, option = parseSignal, "--signal"
-	}
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		switch {
-		case arg == "--":
-			targets = append(targets, args...)
-			args = nil
-		case (command == "stop" || command == "restart") && (arg == "-t" || arg == "--time"),
-			command == "kill" && (arg == "-s" || arg == "--signal"):
-			if len(args) == 0 {
-				return nil, "", nil, fmt.Errorf("%s %s needs a value", command, option)
-			}
-			if err := parse(args[0]); err != nil {
-				return nil, "", nil, err
-			}
-			args = args[1:]
-		case (command == "stop" || command == "restart") && (strings.HasPrefix(arg, "--time=") || strings.HasPrefix(arg, "-t=")),
-			command == "kill" && (strings.HasPrefix(arg, "--signal=") || strings.HasPrefix(arg, "-s=")):
-			if err := parse(arg[strings.IndexByte(arg, '=')+1:]); err != nil {
-				return nil, "", nil, err
-			}
-		case strings.HasPrefix(arg, "-"):
-			return nil, "", nil, fmt.Errorf("unknown %s option %q", command, arg)
-		default:
-			targets = append(targets, arg)
-		}
-	}
+	targets := fs.Args()
 	if len(targets) == 0 {
 		return nil, "", nil, fmt.Errorf("usage: quasidock %s [OPTIONS] CONTAINER [CONTAINER...]", command)
 	}
 	return timeout, killSignal, targets, nil
 }
 
-func containerLifecycle(ctx *context.Context, command string, args []string) (uint32, error) {
-	timeout, killSignal, targets, err := parseLifecycleArgs(command, args)
-	if err != nil {
-		return 1, err
-	}
+func executeContainerLifecycle(ctx *context.Context, command string, timeout *int, killSignal run.KillSignal, targets []string) (uint32, error) {
 	cancel := stdcontext.Background()
 	if command == "stop" || command == "restart" {
 		var stop stdcontext.CancelFunc
@@ -281,86 +253,100 @@ func containerLifecycle(ctx *context.Context, command string, args []string) (ui
 	return 0, nil
 }
 
-func containerRemove(ctx *context.Context, args []string) error {
-	const usage = "usage: quasidock rm [-f|--force] [-v|--volumes] CONTAINER [CONTAINER...]\n" +
-		"       quasidock rm -l|--link SOURCE/ALIAS [SOURCE/ALIAS...]"
-	var force, volumes, link bool
-	var targets []string
-	for i, arg := range args {
-		switch arg {
-		case "-f", "--force":
-			force = true
-		case "-v", "--volumes":
-			volumes = true
-		case "-fv", "-vf":
-			force, volumes = true, true
-		case "-l", "--link":
-			link = true
-		case "--help":
-			_, err := fmt.Fprintln(ctx.Stdout, usage)
-			return err
-		case "--":
-			targets = append(targets, args[i+1:]...)
-		default:
-			if strings.HasPrefix(arg, "-") {
-				return fmt.Errorf("unknown rm option %q", arg)
+func newLifecycleCmd(ctx *context.Context, command string) *cobra.Command {
+	var timeout *int
+	killSignal := run.SignalKILL
+	short := map[string]string{
+		"restart": "Restart one or more containers",
+		"pause":   "Pause all processes within one or more containers",
+		"unpause": "Unpause all processes within one or more containers",
+		"kill":    "Kill one or more running containers",
+		"stop":    "Stop one or more running containers",
+	}[command]
+	cmd := &cobra.Command{
+		Use:   command + " [OPTIONS] CONTAINER [CONTAINER...]",
+		Short: short,
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
 			}
-			targets = append(targets, arg)
-		}
-		if arg == "--" {
-			break
-		}
+			code, err := executeContainerLifecycle(ctx, command, timeout, killSignal, args)
+			return withCode(code, err)
+		},
 	}
-	if link && (force || volumes) {
-		return errors.New("rm --link cannot be combined with --force or --volumes")
-	}
-	if len(targets) == 0 {
-		return errors.New(usage)
-	}
-	var errs []error
-	for _, target := range targets {
-		var err error
-		if link {
-			err = run.RemoveContainerLink(ctx, target)
-		} else {
-			_, err = run.RemoveContainer(ctx, target, force, volumes)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("rm %s: %w", target, err))
-			continue
-		}
-		fmt.Fprintln(ctx.Stdout, target)
-	}
-	return errors.Join(errs...)
+	bindLifecycleFlags(cmd.Flags(), command, &timeout, &killSignal)
+	return cmd
 }
 
-func containerPrune(ctx *context.Context, args []string) error {
-	for _, arg := range args {
-		if arg == "-f" || arg == "--force" {
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
-			return fmt.Errorf("unknown prune option %q", arg)
-		}
-		return errors.New("usage: quasidock container prune [-f]")
+func newContainerRemoveCmd(ctx *context.Context, use string, aliases []string) *cobra.Command {
+	var force, volumes, link bool
+	cmd := &cobra.Command{
+		Use:     use + " [OPTIONS] CONTAINER [CONTAINER...]",
+		Aliases: aliases,
+		Short:   "Remove one or more containers or saved links",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if link && (force || volumes) {
+				return errors.New("rm --link cannot be combined with --force or --volumes")
+			}
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			var errs []error
+			for _, target := range args {
+				var err error
+				if link {
+					err = run.RemoveContainerLink(ctx, target)
+				} else {
+					_, err = run.RemoveContainer(ctx, target, force, volumes)
+				}
+				if err != nil {
+					errs = append(errs, fmt.Errorf("rm %s: %w", target, err))
+					continue
+				}
+				fmt.Fprintln(ctx.Stdout, target)
+			}
+			return errors.Join(errs...)
+		},
 	}
-	removed, freed, _, err := ctx.Store.PruneContainers(false)
-	if err == nil {
-		err = grants.RepairMounts(ctx.Store)
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "Force the removal of a running container")
+	cmd.Flags().BoolVarP(&volumes, "volumes", "v", false, "Remove anonymous volumes associated with the container")
+	cmd.Flags().BoolVarP(&link, "link", "l", false, "Remove the specified link (SOURCE/ALIAS)")
+	return cmd
+}
+
+func newContainerPruneCmd(ctx *context.Context) *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "prune [-f|--force]",
+		Short: "Remove all stopped containers",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := openCommandStore(ctx); err != nil {
+				return err
+			}
+			removed, freed, _, err := ctx.Store.PruneContainers(false)
+			if err == nil {
+				err = grants.RepairMounts(ctx.Store)
+			}
+			if err != nil {
+				return err
+			}
+			if len(removed) > 0 {
+				_ = hkcu.SettleLeftovers(ctx.Store, "")
+				fmt.Fprintln(ctx.Stdout, "Deleted Containers:")
+				for _, c := range removed {
+					fmt.Fprintln(ctx.Stdout, c.ID)
+				}
+				fmt.Fprintln(ctx.Stdout)
+			}
+			fmt.Fprintf(ctx.Stdout, "Total reclaimed space: %s\n", lifecycle.FormatBytes(freed))
+			return nil
+		},
 	}
-	if err != nil {
-		return err
-	}
-	if len(removed) > 0 {
-		_ = hkcu.SettleLeftovers(ctx.Store, "")
-		fmt.Fprintln(ctx.Stdout, "Deleted Containers:")
-		for _, c := range removed {
-			fmt.Fprintln(ctx.Stdout, c.ID)
-		}
-		fmt.Fprintln(ctx.Stdout)
-	}
-	fmt.Fprintf(ctx.Stdout, "Total reclaimed space: %s\n", lifecycle.FormatBytes(freed))
-	return nil
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "Compatibility flag (prune never prompts)")
+	return cmd
 }
 
 func formatContainerCommand(c store.ContainerRecord, noTrunc bool) string {
