@@ -328,7 +328,12 @@ func (r *execRuntime) control(ctx *context.Context, rec *store.ContainerRecord, 
 				return err
 			}
 		}
-		if err := win32.SendConsoleBreak(win32.GetProcessId(r.primary)); err != nil {
+		target := win32.GetProcessId(r.primary)
+		if r.terminal != nil {
+			if err := r.terminal.sendBreak(target); err != nil {
+				return err
+			}
+		} else if err := win32.SendConsoleBreak(target); err != nil {
 			return err
 		}
 		ctx.Store.RecordLiveContainerEvent(rec, "kill", map[string]string{"signal": "15"})

@@ -953,67 +953,13 @@ func launchContainer(
 	}
 	defer func() { _ = logW.Close() }()
 
-	const pipeSize = 64 * 1024
-	outRead, outWrite, err := win32.CreatePipe(nil, pipeSize)
-	if err != nil {
-		return 1, false, err
-	}
-	errRead, errWrite, err := win32.CreatePipe(nil, pipeSize)
-	if err != nil {
-		win32.CloseHandle(outRead)
-		win32.CloseHandle(outWrite)
-		return 1, false, err
-	}
-
-	var stdinHandle win32.HANDLE
-	var nulIn win32.HANDLE
-	var pipeIn *os.File
-	if opts.attachment != nil && opts.Interactive {
-		var writer *os.File
-		pipeIn, writer, err = os.Pipe()
-		if err != nil {
-			win32.CloseHandle(outRead)
-			win32.CloseHandle(outWrite)
-			win32.CloseHandle(errRead)
-			win32.CloseHandle(errWrite)
-			return 1, false, err
-		}
-		defer func() { _ = pipeIn.Close() }()
-		opts.attachment.setInput(writer)
-		stdinHandle = win32.HANDLE(pipeIn.Fd())
-	} else if !detached && opts.Interactive {
-		stdinHandle = win32.GetStdHandle(win32.STD_INPUT_HANDLE)
-	} else {
-		nulIn = openNulRead()
-		stdinHandle = nulIn
-	}
-	stdio := [3]win32.HANDLE{stdinHandle, outWrite, errWrite}
-	var creationFlags win32.DWORD
-	if detached {
-		creationFlags = win32.CREATE_NEW_PROCESS_GROUP
-	}
-
 	job, err := process.NewJob()
 	if err != nil {
-		win32.CloseHandle(outRead)
-		win32.CloseHandle(outWrite)
-		win32.CloseHandle(errRead)
-		win32.CloseHandle(errWrite)
-		if nulIn != 0 {
-			win32.CloseHandle(nulIn)
-		}
 		return 1, false, err
 	}
 	child := process.Child{Job: job}
 	defer child.Close()
 	if _, _, err := setJobResources(job, created.HostConfig.ContainerResources); err != nil {
-		win32.CloseHandle(outRead)
-		win32.CloseHandle(outWrite)
-		win32.CloseHandle(errRead)
-		win32.CloseHandle(errWrite)
-		if nulIn != 0 {
-			win32.CloseHandle(nulIn)
-		}
 		return 1, false, fmt.Errorf("setting container resource limits: %w", err)
 	}
 	var networkEndpoints map[string]store.NetworkAttachment
@@ -1030,24 +976,7 @@ func launchContainer(
 		}()
 		networkEndpoints, err = runNetwork.prepare(job, created.HostConfig.Networks)
 		if err != nil {
-			win32.CloseHandle(outRead)
-			win32.CloseHandle(outWrite)
-			win32.CloseHandle(errRead)
-			win32.CloseHandle(errWrite)
-			if nulIn != 0 {
-				win32.CloseHandle(nulIn)
-			}
 			return 1, false, err
-		}
-	}
-
-	closeLaunchPipes := func() {
-		win32.CloseHandle(outRead)
-		win32.CloseHandle(outWrite)
-		win32.CloseHandle(errRead)
-		win32.CloseHandle(errWrite)
-		if nulIn != 0 {
-			win32.CloseHandle(nulIn)
 		}
 	}
 	baseEnv := envVars
@@ -1061,7 +990,6 @@ func launchContainer(
 		links, err = prepareContainerLinks(ctx.Store, created, job, note)
 		if err != nil {
 			if linksRequired {
-				closeLaunchPipes()
 				return 1, false, fmt.Errorf("preparing link broker: %w", err)
 			}
 			publicationNote("note: link broker unavailable this run: %v", err)
@@ -1083,11 +1011,9 @@ func launchContainer(
 			}
 			published.Ports = published.Direct
 			if len(created.HostConfig.PortBindings) > 0 {
-				closeLaunchPipes()
 				return 1, false, fmt.Errorf("starting port relay: %w", err)
 			}
 			if linksRequired {
-				closeLaunchPipes()
 				return 1, false, fmt.Errorf("starting link relay: %w", err)
 			}
 			if relayExe != "" {
@@ -1107,7 +1033,6 @@ func launchContainer(
 				_ = win32.TerminateProcess(relay, 1)
 			}
 			if linksRequired {
-				closeLaunchPipes()
 				return 1, false, fmt.Errorf("starting link broker: %w", err)
 			}
 			publicationNote("note: link broker unavailable this run: %v", err)
@@ -1116,9 +1041,80 @@ func launchContainer(
 			envVars = linkEnvironment(baseEnv, settings.Env, created.Name, links.routes)
 			envBlock, err = environment.EncodeBlock(envVars)
 			if err != nil {
-				closeLaunchPipes()
 				return 1, false, err
 			}
+		}
+	}
+
+	spec := process.SpawnSpec{
+		Exe: exe, CommandLine: commandLine, EnvBlock: envBlock, Cwd: cwd,
+		Security: security, Token: token,
+	}
+	var terminal *terminalSession
+	var outRead, outWrite, errRead, errWrite, nulIn win32.HANDLE
+	var pipeIn *os.File
+	closeChildIO := func() {
+		for _, h := range []*win32.HANDLE{&outWrite, &errWrite, &nulIn} {
+			if *h != 0 {
+				win32.CloseHandle(*h)
+				*h = 0
+			}
+		}
+		if pipeIn != nil {
+			_ = pipeIn.Close()
+			pipeIn = nil
+		}
+	}
+	defer closeChildIO()
+	defer func() {
+		for _, h := range []win32.HANDLE{outRead, errRead} {
+			if h != 0 {
+				win32.CloseHandle(h)
+			}
+		}
+	}()
+	if opts.TTY {
+		var size win32.COORD
+		if opts.attachment != nil {
+			size = opts.attachment.terminalSize()
+		}
+		terminal, err = newTerminal(size)
+		if err != nil {
+			return 1, false, err
+		}
+		defer terminal.close(false)
+		spec.PseudoConsole = terminal.handle
+		if opts.attachment != nil {
+			opts.attachment.setTerminal(terminal, size)
+		}
+	} else {
+		const pipeSize = 64 * 1024
+		outRead, outWrite, err = win32.CreatePipe(nil, pipeSize)
+		if err != nil {
+			return 1, false, err
+		}
+		errRead, errWrite, err = win32.CreatePipe(nil, pipeSize)
+		if err != nil {
+			return 1, false, err
+		}
+		var stdinHandle win32.HANDLE
+		if opts.attachment != nil && opts.Interactive {
+			var writer *os.File
+			pipeIn, writer, err = os.Pipe()
+			if err != nil {
+				return 1, false, err
+			}
+			opts.attachment.setInput(writer)
+			stdinHandle = win32.HANDLE(pipeIn.Fd())
+		} else if !detached && opts.Interactive {
+			stdinHandle = win32.GetStdHandle(win32.STD_INPUT_HANDLE)
+		} else {
+			nulIn = openNulRead()
+			stdinHandle = nulIn
+		}
+		spec.Stdio = &[3]win32.HANDLE{stdinHandle, outWrite, errWrite}
+		if detached {
+			spec.CreationFlags = win32.CREATE_NEW_PROCESS_GROUP
 		}
 	}
 
@@ -1130,29 +1126,14 @@ func launchContainer(
 	}
 	watcher := written.Start(watcherDirs)
 
-	hProcess, err := process.StartIn(job, process.SpawnSpec{
-		Exe:           exe,
-		CommandLine:   commandLine,
-		EnvBlock:      envBlock,
-		Cwd:           cwd,
-		Security:      security,
-		Token:         token,
-		Stdio:         &stdio,
-		CreationFlags: creationFlags,
-	})
-	win32.CloseHandle(outWrite)
-	win32.CloseHandle(errWrite)
-	if pipeIn != nil {
-		_ = pipeIn.Close()
-	}
-	if nulIn != 0 {
-		win32.CloseHandle(nulIn)
-	}
+	hProcess, err := process.StartIn(job, spec)
+	closeChildIO()
 	if err != nil {
-		win32.CloseHandle(outRead)
-		win32.CloseHandle(errRead)
 		if watcher != nil {
 			_, _ = watcher.Stop()
+		}
+		if terminal != nil {
+			err = fmt.Errorf("starting container in ConPTY (%s sandbox): %w", sandbox, err)
 		}
 		return 1, false, err
 	}
@@ -1162,6 +1143,12 @@ func launchContainer(
 	if opts.attachment != nil {
 		outDst = io.MultiWriter(logW, attachWriter{opts.attachment, attachStdout})
 		errDst = io.MultiWriter(logW, attachWriter{opts.attachment, attachStderr})
+	}
+	if terminal != nil {
+		errDst = ctx.Stderr
+		if errDst == nil {
+			errDst = io.Discard
+		}
 	}
 	if !detached {
 		stdout := ctx.Stdout
@@ -1183,16 +1170,31 @@ func launchContainer(
 			for _, note := range portNotes {
 				_, _ = fmt.Fprintln(errDst, note)
 			}
+			if terminal != nil {
+				pipeWG.Go(func() {
+					terminal.pumpOutput(func(p []byte) { _, _ = outDst.Write(p) })
+				})
+				return
+			}
+			stdout, stderr := outRead, errRead
+			outRead, errRead = 0, 0
 			pipeWG.Add(2)
 			go func() {
 				defer pipeWG.Done()
-				pumpPipe(outRead, outDst)
+				pumpPipe(stdout, outDst)
 			}()
 			go func() {
 				defer pipeWG.Done()
-				pumpPipe(errRead, errDst)
+				pumpPipe(stderr, errDst)
 			}()
 		})
+	}
+	finishPumps := func() {
+		startPumps()
+		if terminal != nil {
+			terminal.close(true)
+		}
+		pipeWG.Wait()
 	}
 	if opts.attachment == nil {
 		startPumps()
@@ -1203,13 +1205,13 @@ func launchContainer(
 		primary: hProcess, job: job, token: token, security: security,
 		env: envVars, cwd: cwd, systemRoot: systemRoot, placeholders: placeholders,
 		links: links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
+		terminal: terminal,
 	}
 	live.network = runNetwork
 	live.commitContext, live.commitRecord = ctx, created
 	if err := live.start(created.ID, created.State.RunID); err != nil {
 		process.EndJob(job)
-		startPumps()
-		pipeWG.Wait()
+		finishPumps()
 		if watcher != nil {
 			written.Finish(ctx.Store, cfg.ID, watcher)
 		}
@@ -1228,20 +1230,21 @@ func launchContainer(
 		c.Config.WorkingDir = cwd
 		c.NetworkSettings = &store.ContainerNetworkSettings{Ports: published.Ports, Networks: networkEndpoints}
 		c.State = store.ContainerState{
-			SupervisorID:    created.State.SupervisorID,
-			TopProtocol:     topProtocol,
-			StatsProtocol:   statsProtocol,
-			CommitProtocol:  commitProtocol,
-			ControlProtocol: controlProtocol,
-			ExecProtocol:    execProtocol,
-			NetworkManaged:  managed,
-			RunID:           created.State.RunID,
-			Status:          "running",
-			Running:         true,
-			Pid:             pid,
-			ExitCode:        0,
-			StartedAt:       startedAt,
-			Launched:        true,
+			SupervisorID:     created.State.SupervisorID,
+			TopProtocol:      topProtocol,
+			StatsProtocol:    statsProtocol,
+			CommitProtocol:   commitProtocol,
+			ControlProtocol:  controlProtocol,
+			ExecProtocol:     execProtocol,
+			TerminalProtocol: terminalProtocol,
+			NetworkManaged:   managed,
+			RunID:            created.State.RunID,
+			Status:           "running",
+			Running:          true,
+			Pid:              pid,
+			ExitCode:         0,
+			StartedAt:        startedAt,
+			Launched:         true,
 		}
 		if opts.attachment != nil {
 			c.State.AttachProtocol = attachProtocol
@@ -1255,8 +1258,7 @@ func launchContainer(
 	if stateErr != nil {
 		live.Close()
 		process.EndJob(job)
-		startPumps()
-		pipeWG.Wait()
+		finishPumps()
 		if watcher != nil {
 			written.Finish(ctx.Store, cfg.ID, watcher)
 		}
@@ -1290,7 +1292,7 @@ func launchContainer(
 	}
 
 	code, err = waitControlled(ctx, created, &child, detached, controlEvent, live, opts.attachment)
-	pipeWG.Wait()
+	finishPumps()
 
 	if code != 0 {
 		for i, l := range lazyLayers {

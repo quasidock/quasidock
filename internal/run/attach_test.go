@@ -39,6 +39,23 @@ func TestDetachKeysAndStreamingFilter(t *testing.T) {
 	if out, detached := f.feed([]byte("a")); len(out) != 0 || !detached {
 		t.Fatalf("split: %q %t", out, detached)
 	}
+	const down = "\x1b[80;0;16;1;8;1_"
+	const up = "\x1b[80;0;16;0;8;1_"
+	const other = "\x1b[81;0;17;1;8;1_"
+	f = detachFilter{keys: []byte{16, 17}}
+	if out, detached := f.feed([]byte(down[:8])); len(out) != 0 || detached {
+		t.Fatalf("partial Win32 event: %q %t", out, detached)
+	}
+	if out, detached := f.feed([]byte(down[8:] + up)); len(out) != 0 || detached {
+		t.Fatalf("Win32 prefix: %q %t", out, detached)
+	}
+	if out, detached := f.feed([]byte(other)); len(out) != 0 || !detached {
+		t.Fatalf("Win32 detach: %q %t", out, detached)
+	}
+	f = detachFilter{keys: []byte{16, 17}}
+	if out, detached := f.feed([]byte(down + up + "x")); string(out) != down+up+"x" || detached {
+		t.Fatalf("Win32 passthrough: %q %t", out, detached)
+	}
 }
 
 func attachTestRuntime(t *testing.T, stdin bool) (*attachRuntime, string, string) {
@@ -46,7 +63,7 @@ func attachTestRuntime(t *testing.T, stdin bool) (*attachRuntime, string, string
 	id, _ := newRunID()
 	runID, _ := newRunID()
 	id += id
-	r, err := newAttachRuntime(id, runID, stdin, true)
+	r, err := newAttachRuntime(id, runID, stdin, false)
 	if err != nil {
 		t.Fatal(err)
 	}

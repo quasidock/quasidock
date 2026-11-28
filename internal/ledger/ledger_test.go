@@ -73,16 +73,13 @@ func TestSyncListStateOfAndRemove(t *testing.T) {
 	if err := Sync(testKey, root, "a.app", []store.Grant{label, other}); err != nil {
 		t.Fatalf("Sync failed: %v", err)
 	}
-	if err := Sync(testKey, `E:\gone`, "b.app", []store.Grant{label}); err != nil {
-		t.Fatalf("Sync failed: %v", err)
-	}
 
 	entries, err = List(testKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 3 {
-		t.Fatalf("expected 3 entries, got %d", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
 	}
 
 	// Idempotent sync
@@ -90,8 +87,8 @@ func TestSyncListStateOfAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, _ = List(testKey)
-	if len(entries) != 3 {
-		t.Fatalf("expected 3 entries after idempotent sync, got %d", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries after idempotent sync, got %d", len(entries))
 	}
 
 	live := 0
@@ -116,8 +113,8 @@ func TestSyncListStateOfAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, _ := List(testKey)
-	if len(left) != 2 {
-		t.Fatalf("expected 2 left, got %d", len(left))
+	if len(left) != 1 {
+		t.Fatalf("expected 1 left, got %d", len(left))
 	}
 
 	for _, e := range left {

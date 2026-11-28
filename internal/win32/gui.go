@@ -21,6 +21,7 @@ var (
 	procLoadIconW                 = modUser32.NewProc("LoadIconW")
 	procCreatePseudoConsole       = modKernel32.NewProc("CreatePseudoConsole")
 	procClosePseudoConsole        = modKernel32.NewProc("ClosePseudoConsole")
+	procResizePseudoConsole       = modKernel32.NewProc("ResizePseudoConsole")
 	procAttachConsole             = modKernel32.NewProc("AttachConsole")
 	procFreeConsole               = modKernel32.NewProc("FreeConsole")
 	procGetConsoleProcessList     = modKernel32.NewProc("GetConsoleProcessList")
@@ -41,6 +42,8 @@ var (
 	procCreateDesktopW            = modUser32.NewProc("CreateDesktopW")
 	procCloseDesktop              = modUser32.NewProc("CloseDesktop")
 )
+
+var procGetConsoleScreenBufferInfo = modKernel32.NewProc("GetConsoleScreenBufferInfo")
 
 const (
 	WM_CLOSE        DWORD = 0x0010
@@ -169,6 +172,33 @@ func ClosePseudoConsole(pc uintptr) {
 	_, _, _ = procClosePseudoConsole.Call(pc)
 }
 
+func HasPseudoConsole() bool {
+	return procCreatePseudoConsole.Find() == nil && procClosePseudoConsole.Find() == nil && procResizePseudoConsole.Find() == nil
+}
+
+func ResizePseudoConsole(pc uintptr, size COORD) error {
+	coord := uintptr(uint32(uint16(size.X)) | (uint32(uint16(size.Y)) << 16))
+	r, _, _ := procResizePseudoConsole.Call(pc, coord)
+	if hr := int32(r); hr < 0 {
+		return fmt.Errorf("ResizePseudoConsole: HRESULT 0x%08x", uint32(hr))
+	}
+	return nil
+}
+
+func ConsoleViewport(handle HANDLE) COORD {
+	var info struct {
+		Size, Cursor             COORD
+		Attributes               uint16
+		Left, Top, Right, Bottom int16
+		Maximum                  COORD
+	}
+	ok, _, _ := procGetConsoleScreenBufferInfo.Call(handle, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return COORD{}
+	}
+	return COORD{X: info.Right - info.Left + 1, Y: info.Bottom - info.Top + 1}
+}
+
 func AttachConsole(pid DWORD) bool {
 	r, _, _ := procAttachConsole.Call(uintptr(pid))
 	return r != 0
@@ -186,6 +216,15 @@ func GenerateConsoleCtrlEvent(event, group DWORD) bool {
 
 // SendConsoleBreak reports whether Windows accepted the targeted signal.
 func SendConsoleBreak(group DWORD) error {
+	return sendConsoleBreak(group, group)
+}
+
+// SendPrivateConsoleBreak is called by a helper born in the target ConPTY.
+func SendPrivateConsoleBreak(target DWORD) error {
+	return sendConsoleBreak(target, 0)
+}
+
+func sendConsoleBreak(target, group DWORD) error {
 	// GenerateConsoleCtrlEvent can succeed even when its target has detached.
 	// Verify the group leader shares our console before requesting delivery.
 	attached := make([]DWORD, 16)
@@ -198,8 +237,8 @@ func SendConsoleBreak(group DWORD) error {
 			attached = make([]DWORD, count)
 			continue
 		}
-		if !slices.Contains(attached[:count], group) {
-			return fmt.Errorf("process %d is not attached to the supervisor's console", group)
+		if !slices.Contains(attached[:count], target) {
+			return fmt.Errorf("process %d is not attached to the signal sender's console", target)
 		}
 		break
 	}

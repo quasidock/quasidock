@@ -579,8 +579,8 @@ Single-letter boolean flags before IMAGE can be combined (for example `-it`, or
 | `--stop-timeout SECONDS` | Grace period for `stop` and `restart` in whole seconds (default `10`). Use `0` to force termination immediately or `-1` to wait indefinitely after `TERM` |
 | `--rm` | Delete the container, its private data, and eligible anonymous volumes on exit |
 | `-d`, `--detach` | `run` only: supervise the container in the background and print its 64-hex container ID |
-| `-i`, `--interactive` | Enable stdin: forward it in foreground runs, or keep a supervisor-owned pipe open for later attachment in background runs (otherwise stdin is `\\.\NUL`) |
-| `-t`, `--tty` | Record TTY preference on container metadata (pipe-backed streams; no ConPTY yet) |
+| `-i`, `--interactive` | Enable stdin forwarding in foreground runs and keep stdin available for later attachment in background runs |
+| `-t`, `--tty` | Allocate a Windows pseudoconsole (ConPTY) at each launch, including after `create` and with `-d` |
 | `--pull=missing` | Default: use the cached selection, or pull if missing |
 | `--pull=always` | Pull before creating or running; a failed pull fails the command |
 | `--pull=never` | Use only local images; a missing image is an error |
@@ -784,11 +784,11 @@ container through the stop/start cycle, then automatic removal resumes on its
 next exit. It also retains the record if the replacement launch fails.
 
 `kill` defaults to `KILL` and waits for process-tree and runtime cleanup. `TERM`
-sends Ctrl+Break to the container's console process group and returns after
-Windows accepts the request; applications may ignore it. TERM has no timeout or
-automatic escalation. Signals also accept `SIGKILL`/`9` and `SIGTERM`/`15`,
-case-insensitively. Foreground `run` uses a detached supervisor and pipe attachment;
-Ctrl+C forwards TERM. Killing a stopped container is an error.
+sends Ctrl+Break to the container's private pseudoconsole or console process group
+and returns after Windows accepts the request. Applications may ignore it.
+TERM has no grace period or automatic escalation. Signals also accept
+`SIGKILL`/`9` and `SIGTERM`/`15`, case-insensitively. Killing a stopped container
+is an error.
 
 `stop` and `restart` use the `--stop-signal` and `--stop-timeout` saved by
 `run` or `create`. Inspect shows explicitly saved values in `Config.StopSignal`
@@ -801,7 +801,7 @@ it targets several containers. The stop signal accepts the same values as
 timeout, `stop` and `restart` send `TERM` and force termination if the container
 outlasts its grace period. With `-1`, they wait for the container to exit after
 delivering `TERM`. If Windows cannot deliver `TERM`, `-1` returns an error.
-The supervisor checks its console for the primary process before sending `TERM`.
+The signal sender checks for the primary process in the target console before sending `TERM`.
 Containers running during an upgrade pick up this check on their next start.
 Ctrl+C cancels the wait with status `130` and releases the container operation
 lock. You can then use `stop -t 0` to terminate a container that ignored `TERM`.
@@ -829,30 +829,37 @@ supervisors without `State.WaitProtocol` must be stopped and started with the
 current binary before wait is available. Existing stopped records work directly.
 
 `attach [OPTIONS] CONTAINER` (also `container attach`) joins the primary process's
-live streams for a container launched by `run` or `start`. It streams stdout
-and stderr separately without replaying historical logs. It forwards stdin when
+live streams for a container launched by `run` or `start` without replaying
+historical logs. It forwards stdin when
 the container has saved `-i` and stdin remains open; `--no-stdin` selects an output
 viewer. Multiple viewers may connect, but only one session may own stdin. A second
 writer is rejected with guidance to use `--no-stdin`.
 
-Ctrl+C requests TERM through targeted Ctrl+Break and keeps waiting; applications
-may ignore it. `--sig-proxy=false` makes Ctrl+C disconnect with exit code 130 and
-leaves the container running. Both `attach` and attached `start` support that flag
-and `--detach-keys`. Interactive `-t` sessions with console stdin detach with Ctrl+P
-then Ctrl+Q and return 0; use, for example, `--detach-keys=ctrl-x,x` to override the
-sequence or `--detach-keys=` to disable it. Redirected stdin preserves all bytes.
-The client restores console input modes after disconnecting; no ConPTY is allocated.
+With `-t`, ConPTY merges application stdout and stderr into a UTF-8 terminal
+stream on the caller's stdout. Output redirection and `logs` can include
+terminal escape sequences. The terminal uses the local console viewport when
+available and otherwise starts at 80×25. The console stdin owner controls
+resizing during attachment, with the earliest connected console viewer taking
+over when the owner has no console or disconnects.
 
-Keyboard detachment or a lost client releases stdin without closing it. Actual
-stdin EOF closes the process's input for that run, allowing pipelines to finish;
-later attachments can still view output. Attach returns the primary process's exit
+Ctrl+C goes to the application as terminal input with `-t`. In pipe mode,
+foreground `run`, `attach`, and attached `start` forward it as Ctrl+Break.
+`--sig-proxy=false` makes Ctrl+C disconnect with exit code 130 and leaves the
+container running. Interactive terminal attachments with console stdin detach
+with Ctrl+P then Ctrl+Q and return 0. Set `--detach-keys=ctrl-x,x` on `attach`
+or attached `start` to change the sequence, or `--detach-keys=` to disable it.
+The client restores its console modes on disconnect.
+
+Terminal stdin EOF, keyboard detachment, and client loss release the terminal's
+stdin for a later attachment. Use `-i` by itself for byte-preserving pipes,
+separate stdout and stderr, and child stdin EOF when the caller's input ends.
+Attach returns the primary process's exit
 code after draining output, including for `--rm` containers. Stop, kill, and restart
 end attachments to the old run; attach never follows a replacement run. A viewer
 that exceeds its bounded output queue or stalls pipe writes for five seconds is
 disconnected so other viewers and logging can continue. Foreground `run` returns
 the first payload's exit code even if automatic restarts continue in the background.
-Older live supervisors must
-be stopped and started with this binary before attachment is available.
+Stop and start containers whose running supervisors predate attachment support.
 
 `exec [OPTIONS] CONTAINER COMMAND [ARG...]` (also `container exec`) runs an
 explicit command in a running container's existing sandbox, data, mounts, and
@@ -868,21 +875,21 @@ variable if absent. `-w` / `--workdir DIR` selects an existing directory, suppor
 placeholders such as `${data}`, and resolves relative directories against the
 container's initial working directory. It does not add filesystem permissions.
 
-Foreground exec returns the command's exit code and sends stdout/stderr to its
-caller; `-i` forwards stdin and EOF (otherwise stdin is NUL). `-t` accepts a
-pipe-backed TTY preference without allocating ConPTY. `-d` returns silently after
-successful launch, discards output, and uses NUL stdin even with `-i`. Exec output
-does not appear in `logs`. Ctrl+C returns 130 and cancels that exec process tree;
-disconnecting the foreground caller also cancels it. Finishing an exec command
-ends its remaining descendants. All exec processes end when the main command
-exits or the container stops, restarts, or is removed. Older running supervisors
-must be stopped and started with the new binary before they support exec.
+Foreground exec returns the command's exit code and streams its output.
+`-t` allocates a separate ConPTY with merged output, live resize, and native
+Ctrl+C. `-i` enables input forwarding. EOF ends forwarding in terminal mode
+and closes child stdin in pipe mode. Pipe mode uses NUL stdin without `-i`.
+`-d` returns silently after successful launch, discards output, and forwards
+no input. Exec output does not appear in `logs`. Ctrl+C cancels pipe-mode exec
+and returns 130. Foreground disconnect cancels the exec tree in either mode.
+Finishing an exec command ends its remaining descendants. All exec processes
+end when the main command exits or the container stops, restarts, or is removed.
+Stop and start containers running older supervisors to enable ConPTY. ConPTY
+requires Windows 10 version 1809 or Windows Server 2019 at minimum.
 
 Values inherited with `run -e NAME` or `create -e NAME`, including absent variables, are saved when
 the container is created and reused across starts. Existing stopped records from
-older binaries capture missing snapshots on their first start. Finish active
-containers before replacing the binary: live supervisors from older binaries use
-a different control protocol.
+older binaries capture missing snapshots on their first start.
 
 ## System diagnostics and cleanup
 

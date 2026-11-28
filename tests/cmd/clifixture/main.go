@@ -3,6 +3,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,6 +134,54 @@ func main() {
 				os.Exit(5)
 			}
 			return
+		case "console-info", "console-read", "console-size", "console-volume":
+			for _, which := range []win32.DWORD{win32.STD_INPUT_HANDLE, win32.STD_OUTPUT_HANDLE, win32.STD_ERROR_HANDLE} {
+				var mode win32.DWORD
+				if !win32.GetConsoleMode(win32.GetStdHandle(which), &mode) {
+					os.Exit(96)
+				}
+			}
+			viewport := func() win32.COORD {
+				return win32.ConsoleViewport(win32.GetStdHandle(win32.STD_OUTPUT_HANDLE))
+			}
+			size := viewport()
+			fmt.Printf("terminal-stdout-%dx%d\n", size.X, size.Y)
+			fmt.Fprintln(os.Stderr, "terminal-stderr")
+			switch args[0] {
+			case "console-read":
+				scan := bufio.NewScanner(os.Stdin)
+				for scan.Scan() {
+					value := scan.Text()
+					fmt.Printf("input=[%s]\n", value)
+					if value == "exit" {
+						os.Exit(29)
+					}
+				}
+				os.Exit(97)
+			case "console-size":
+				exact := args[1]
+				for range 500 {
+					size = viewport()
+					if fmt.Sprintf("%dx%d", size.X, size.Y) == exact {
+						fmt.Println("resized-" + exact)
+						os.Exit(29)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				os.Exit(98)
+			case "console-volume":
+				for i := range 8000 {
+					fmt.Printf("console-output-%06d\n", i)
+				}
+				if len(args) > 1 {
+					if err := os.WriteFile(os.ExpandEnv(args[1]), []byte("finished"), 0o600); err != nil {
+						panic(err)
+					}
+				}
+				fmt.Println("finished-volume")
+				os.Exit(29)
+			}
+			os.Exit(29)
 		case "close-stdin":
 			_ = os.Stdin.Close()
 			time.Sleep(100 * time.Millisecond)
@@ -165,7 +214,7 @@ func main() {
 					panic(err)
 				}
 				defer func() { _ = input.Close() }()
-				output, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0)
+				output, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
 				if err != nil {
 					panic(err)
 				}

@@ -207,29 +207,11 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   are a machine-wide Windows setting that can be blocked by domain policy and
   are enabled for `--share=network` containers unless
   `QUASIDOCK_LOOPBACK_EXEMPTION=0`.
-- **`-t` / `--tty` and ConPTY Ctrl+C testing.** `quasidock run` accepts `-t`
-  / `--tty` (`Config.Tty`), but does not allocate a ConPTY pseudo-console; runs
-  use pipes and attach `\\.\NUL` to stdin unless `-i` is given. Background `-i`
-  keeps a supervisor-owned pipe open for later attachment. Attach has no terminal
-  allocation or resize handling; it supports detach keys for interactive `-t`
-  sessions with console stdin and preserves redirected bytes. Its Ctrl+C forwards
-  the existing Ctrl+Break-based TERM request, which applications may ignore.
-  `tests/ctrlc.sh` builds `node` and runs `tests/cmd/ctrlc/main.go`, whose
-  `CreatePseudoConsole` helpers are implemented while `main()` currently exits
-  `0` without running a live interactive Ctrl+C test
-  ([iteration 2](iteration-2.md)). The offline CLI lifecycle test separately checks
-  that foreground Ctrl+C forwards TERM through a pseudoconsole.
-  Attachment tests also check TERM forwarding, keyboard detachment, and console
-  input mode restoration through a pseudoconsole.
-- **Exec terminal and inspection support.** `exec` and `container exec` support
-  running containers only, with `-d`, `-i`, `-t`, `-e`, and `-w`. Exec `-t` is
-  pipe-backed like `run -t`: no ConPTY, resize handling, or detach keys. Exec
-  inherits startup environment/cwd, not changes the primary process makes later.
-  Foreground disconnect or Ctrl+C ends that exec tree; normal exec completion
-  also ends remaining descendants. Detached output is discarded, exec output
-  never enters container logs, and there are no persistent exec records or exec
-  inspection API. Older live owners must be stopped and started with a binary
-  that supports exec.
+- **Terminal attachment and exec inspection.** Primary ConPTY attachments
+  stream output from the time the client joins. An exec terminal lasts for that
+  invocation. Foreground disconnect ends the exec tree, and detached output is
+  discarded. Exec inherits the startup environment and working directory.
+  Exec sessions are ephemeral.
 - **Windows Server 2025 AppContainer restrictions.** Server 2025 blocks opening
   `NUL` inside AppContainers and blocks path lookups on `zig env`,
   `kpathsea` (`GetLongPathNameW`), CPython `getpath`. BusyBox `sh -c`

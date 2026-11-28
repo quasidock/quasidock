@@ -245,7 +245,7 @@ func TestContainerEvents(t *testing.T) {
 
 	// Deliberately delay start-event publication after the application has
 	// launched. Ctrl+C during this window must wait for the start acknowledgement
-	// instead of sending a TERM request to an attachment that is not ready yet.
+	// before the attachment forwards it to the terminal.
 	earlyReady := filepath.Join(buildDir, "events-early-interrupt")
 	call(0, "create", "-it", "--name", "events-early-interrupt", app, "fixture.exe", "signal-hold", earlyReady, "exit")
 	journalLock, err := store.OpenLock(ctx.Store.Path("events.lock"), true, true)
@@ -268,5 +268,5 @@ func TestContainerEvents(t *testing.T) {
 	if code, err := win32.GetExitCodeProcess(earlyConsole); err != nil || code != 0 {
 		t.Fatalf("early Ctrl+C exit code: %d %v", code, err)
 	}
-	assertActions("events-early-interrupt", []string{"create", "start", "kill", "die"}, false)
+	assertActions("events-early-interrupt", []string{"create", "start", "die"}, false)
 }

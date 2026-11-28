@@ -531,6 +531,12 @@ func TestContainerStartRestartKill(t *testing.T) {
 
 func startLifecycleConsole(t *testing.T, exe string, args []string, capture ...io.Writer) (win32.HANDLE, win32.HANDLE) {
 	t.Helper()
+	proc, input, _ := startLifecycleTerminal(t, exe, args, capture...)
+	return proc, input
+}
+
+func startLifecycleTerminal(t *testing.T, exe string, args []string, capture ...io.Writer) (win32.HANDLE, win32.HANDLE, uintptr) {
+	t.Helper()
 	inRead, inWrite, err := win32.CreatePipe(nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -573,5 +579,5 @@ func startLifecycleConsole(t *testing.T, exe string, args []string, capture ...i
 		win32.WaitForSingleObject(info.HProcess, 5000)
 		win32.CloseHandle(info.HProcess)
 	})
-	return info.HProcess, inWrite
+	return info.HProcess, inWrite, pc
 }

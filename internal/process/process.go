@@ -159,6 +159,7 @@ type SpawnSpec struct {
 	BreakawayOk            bool
 	Stdio                  *[3]win32.HANDLE
 	Inherit                []win32.HANDLE
+	PseudoConsole          uintptr
 }
 
 // LowIntegrityToken creates a copy of the current process token with low integrity level.
@@ -437,6 +438,9 @@ func StartDetached(exe, commandLine, cwd string) (Detached, error) {
 }
 
 func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
+	if spec.PseudoConsole != 0 && spec.Stdio != nil {
+		return 0, errors.New("pseudoconsole and explicit standard handles are mutually exclusive")
+	}
 	var stdHandles [3]win32.HANDLE
 	var inherit []win32.HANDLE
 
@@ -445,7 +449,7 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 		var h win32.HANDLE
 		if spec.Stdio != nil {
 			h = (*spec.Stdio)[i]
-		} else {
+		} else if spec.PseudoConsole == 0 {
 			h = win32.GetStdHandle(which)
 		}
 		if h == 0 || h == win32.INVALID_HANDLE_VALUE {
@@ -482,6 +486,9 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 	if spec.Security != nil {
 		attrCount++
 	}
+	if spec.PseudoConsole != 0 {
+		attrCount++
+	}
 
 	attrs, err := win32.NewProcThreadAttributeList(attrCount)
 	if err != nil {
@@ -506,6 +513,10 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 		}
 	}
 
+	if spec.PseudoConsole != 0 && !attrs.SetPseudoConsole(spec.PseudoConsole) {
+		return 0, errors.New("UpdateProcThreadAttribute(PSEUDOCONSOLE) failed")
+	}
+
 	var startup win32.STARTUPINFOEXW
 
 	if stdHandles[0] != 0 || stdHandles[1] != 0 || stdHandles[2] != 0 {
@@ -515,7 +526,7 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 		startup.StartupInfo.HStdError = stdHandles[2]
 	}
 
-	if !spec.PreserveConsoleHandler {
+	if !spec.PreserveConsoleHandler && spec.PseudoConsole == 0 {
 		win32.SetConsoleCtrlHandler(ignoreCtrlCHandler, true)
 	}
 
