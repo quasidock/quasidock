@@ -15,6 +15,9 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/store"
 )
@@ -75,60 +78,65 @@ func parseCommandTime(raw string, now time.Time) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid time %q: use a Unix timestamp, RFC3339/local date-time, or Go duration", raw)
 }
 
-func parseEventOptions(args []string, now time.Time) (eventOptions, error) {
-	opts := eventOptions{filters: make(map[string][]string)}
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if arg == "--" && len(args) == 0 {
-			break
+func bindEventFlags(fs *pflag.FlagSet, opts *eventOptions, now func() time.Time) {
+	opts.filters = make(map[string][]string)
+	fs.Var(newFuncValue("TIME", func(raw string) error {
+		ts, err := parseEventTime(raw, now())
+		if err != nil {
+			return err
 		}
-		name, value, hasValue := strings.Cut(arg, "=")
-		switch name {
-		case "--since", "--until", "--format", "--filter", "-f":
+		opts.since = &ts
+		return nil
+	}), "since", "Show all events created since timestamp")
+	fs.Var(newFuncValue("TIME", func(raw string) error {
+		ts, err := parseEventTime(raw, now())
+		if err != nil {
+			return err
+		}
+		opts.until = &ts
+		return nil
+	}), "until", "Stream events until this timestamp")
+	fs.StringVar(&opts.format, "format", "", "Format the output using json or a Go template")
+	fs.VarP(newFuncValue("KEY=VALUE", func(value string) error {
+		key, val, ok := strings.Cut(value, "=")
+		if !ok || val == "" {
+			return fmt.Errorf("invalid events filter %q: expected KEY=VALUE with a nonempty value", value)
+		}
+		switch key {
+		case "event", "container", "image":
+		case "type":
+			if val != "container" {
+				return errors.New("events supports only type=container")
+			}
 		default:
-			return opts, fmt.Errorf("unknown events option %q; %s", arg, eventsUsage)
+			return fmt.Errorf("unsupported events filter %q: use event, container, image, or type", key)
 		}
-		if !hasValue {
-			if len(args) == 0 {
-				return opts, fmt.Errorf("events %s needs a value", name)
-			}
-			value, args = args[0], args[1:]
-		}
-		switch name {
-		case "--since", "--until":
-			ts, err := parseEventTime(value, now)
-			if err != nil {
-				return opts, err
-			}
-			if name == "--since" {
-				opts.since = &ts
-			} else {
-				opts.until = &ts
-			}
-		case "--format":
-			opts.format = value
-		case "--filter", "-f":
-			key, val, ok := strings.Cut(value, "=")
-			if !ok || val == "" {
-				return opts, fmt.Errorf("invalid events filter %q: expected KEY=VALUE with a nonempty value", value)
-			}
-			switch key {
-			case "event", "container", "image":
-			case "type":
-				if val != "container" {
-					return opts, errors.New("events supports only type=container")
-				}
-			default:
-				return opts, fmt.Errorf("unsupported events filter %q: use event, container, image, or type", key)
-			}
-			opts.filters[key] = append(opts.filters[key], val)
-		}
+		opts.filters[key] = append(opts.filters[key], val)
+		return nil
+	}), "filter", "f", "Filter output based on conditions provided")
+}
+
+func finalizeEventOptions(fs *pflag.FlagSet, opts eventOptions, posArgs []string) (eventOptions, error) {
+	if len(posArgs) != 0 {
+		return opts, fmt.Errorf("unexpected events argument %q; %s", posArgs[0], eventsUsage)
+	}
+	if fs.Changed("format") && opts.format == "" {
+		return opts, errors.New("events --format needs a nonempty value")
 	}
 	if opts.since != nil && opts.until != nil && opts.since.After(*opts.until) {
 		return opts, errors.New("events --since must not be later than --until")
 	}
 	return opts, nil
+}
+
+func parseEventOptions(args []string, now time.Time) (eventOptions, error) {
+	var opts eventOptions
+	fs := newFlagSet("events", true)
+	bindEventFlags(fs, &opts, func() time.Time { return now })
+	if err := parseFlagSet(fs, true, args); err != nil {
+		return opts, err
+	}
+	return finalizeEventOptions(fs, opts, fs.Args())
 }
 
 func (opts eventOptions) matches(event store.Event) bool {
@@ -287,13 +295,21 @@ func streamEvents(ctx stdcontext.Context, st *store.Store, opts eventOptions, ou
 }
 
 func eventsCommand(ctx *context.Context, args []string) (uint32, error) {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(ctx.Stdout, eventsUsage+"\nFilters: event, container, image, type=container. Retains the latest 256 events.\nWithout --since, follows new events. Positive durations refer to the past.")
-		return 0, err
-	}
 	opts, err := parseEventOptions(args, time.Now())
 	if err != nil {
 		return 1, err
+	}
+	return runEvents(ctx, opts, false)
+}
+
+func runEvents(ctx *context.Context, opts eventOptions, openStore bool) (uint32, error) {
+	if _, err := eventRenderer(ctx.Stdout, opts.format); err != nil {
+		return 1, err
+	}
+	if openStore {
+		if err := openCommandStore(ctx); err != nil {
+			return 1, err
+		}
 	}
 	cancel, stop := signal.NotifyContext(stdcontext.Background(), os.Interrupt)
 	defer stop()
@@ -304,4 +320,24 @@ func eventsCommand(ctx *context.Context, args []string) (uint32, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func newEventsCmd(ctx *context.Context) *cobra.Command {
+	var opts eventOptions
+	cmd := &cobra.Command{
+		Use:   "events [OPTIONS]",
+		Short: "Get real time events from the store",
+		Long:  eventsUsage + "\nFilters: event, container, image, type=container. Retains the latest 256 events.\nWithout --since, follows new events. Positive durations refer to the past.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			finalized, err := finalizeEventOptions(cmd.Flags(), opts, args)
+			if err != nil {
+				return err
+			}
+			code, err := runEvents(ctx, finalized, true)
+			return withCode(code, err)
+		},
+	}
+	bindEventFlags(cmd.Flags(), &opts, ctx.Now)
+	return cmd
 }

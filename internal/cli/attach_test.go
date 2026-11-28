@@ -27,13 +27,13 @@ func TestParseAttachAndStartOptions(t *testing.T) {
 		}
 	}
 	for _, start := range []bool{false, true} {
-		for _, args := range [][]string{nil, {""}, {"-", "target"}, {"--unknown=x", "target"}, {"--detach-keys", "invalid", "target"}, {"--sig-proxy=x", "target"}, {"--verbose=true", "target"}} {
+		for _, args := range [][]string{nil, {""}, {"-", "target"}, {"--unknown=x", "target"}, {"--detach-keys", "invalid", "target"}, {"--sig-proxy=x", "target"}, {"--verbose=invalid", "target"}} {
 			if _, err := parseStreamOptions(context.New(), args, start); err == nil {
 				t.Fatalf("accepted %t %v", start, args)
 			}
 		}
 	}
-	for _, args := range [][]string{{"a", "b"}, {"--interactive", "a"}, {"-i", "a"}, {"--no-stdin=true", "a"}} {
+	for _, args := range [][]string{{"a", "b"}, {"--interactive", "a"}, {"-i", "a"}, {"--no-stdin=invalid", "a"}} {
 		if _, err := parseStreamOptions(context.New(), args, false); err == nil {
 			t.Fatalf("attach accepted %v", args)
 		}

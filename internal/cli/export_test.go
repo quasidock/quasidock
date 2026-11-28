@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
@@ -40,7 +41,7 @@ func TestExportOptions(t *testing.T) {
 		}
 	}
 	for _, arg := range []string{"-h", "--help"} {
-		if _, err := parseExportOptions([]string{arg}); !errors.Is(err, flag.ErrHelp) {
+		if _, err := parseExportOptions([]string{arg}); !errors.Is(err, pflag.ErrHelp) {
 			t.Fatal("missing help", err)
 		}
 	}
