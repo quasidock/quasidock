@@ -11,6 +11,8 @@ import (
 )
 
 const (
+	pipeAccessInbound         DWORD         = 1
+	pipeAccessOutbound        DWORD         = 2
 	pipeAccessDuplex          DWORD         = 3
 	pipeRejectRemoteClients   DWORD         = 8
 	fileFlagFirstPipeInstance DWORD         = 0x00080000
@@ -37,23 +39,8 @@ type PipeListener struct {
 }
 
 func ListenPipe(name string) (*PipeListener, error) {
-	token, err := OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY)
+	sd, err := localPipeSecurity()
 	if err != nil {
-		return nil, err
-	}
-	defer CloseHandle(token)
-	sidBytes, userSid, err := GetTokenUserSid(token)
-	if err != nil {
-		return nil, err
-	}
-	sid, err := ConvertSidToStringSid(userSid)
-	runtime.KeepAlive(sidBytes)
-	if err != nil {
-		return nil, err
-	}
-	var sd uintptr
-	sddl := UTF16Ptr("D:P(A;;GA;;;" + sid + ")")
-	if ok, _, err := procConvertStringSecurityDescriptor.Call(uintptr(unsafe.Pointer(sddl)), 1, uintptr(unsafe.Pointer(&sd)), 0); ok == 0 {
 		return nil, err
 	}
 	l := &PipeListener{name: name, sd: sd}
@@ -63,6 +50,57 @@ func ListenPipe(name string) (*PipeListener, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+func localPipeSecurity() (uintptr, error) {
+	token, err := OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY)
+	if err != nil {
+		return 0, err
+	}
+	defer CloseHandle(token)
+	sidBytes, userSid, err := GetTokenUserSid(token)
+	if err != nil {
+		return 0, err
+	}
+	sid, err := ConvertSidToStringSid(userSid)
+	runtime.KeepAlive(sidBytes)
+	if err != nil {
+		return 0, err
+	}
+	var sd uintptr
+	sddl := UTF16Ptr("D:P(A;;GA;;;" + sid + ")")
+	if ok, _, err := procConvertStringSecurityDescriptor.Call(uintptr(unsafe.Pointer(sddl)), 1, uintptr(unsafe.Pointer(&sd)), 0); ok == 0 {
+		return 0, err
+	}
+	return sd, nil
+}
+
+// ConsolePipe gives ConPTY a synchronous handle and its host a cancellable
+// handle at the opposite end. Neither handle is inheritable by the payload.
+func ConsolePipe(name string, hostReads bool) (*os.File, HANDLE, error) {
+	sd, err := localPipeSecurity()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer LocalFree(sd)
+	access, peerAccess := pipeAccessOutbound, GENERIC_READ
+	if hostReads {
+		access, peerAccess = pipeAccessInbound, GENERIC_WRITE
+	}
+	sec := SECURITY_ATTRIBUTES{NLength: DWORD(unsafe.Sizeof(SECURITY_ATTRIBUTES{})), LpSecurityDescriptor: sd}
+	flags := access | FILE_FLAG_OVERLAPPED | fileFlagFirstPipeInstance
+	path := UTF16Ptr(name)
+	host, _, createErr := procCreateNamedPipeW.Call(uintptr(unsafe.Pointer(path)), uintptr(flags), uintptr(pipeRejectRemoteClients), 1, 64*1024, 64*1024, 0, uintptr(unsafe.Pointer(&sec)))
+	if host == INVALID_HANDLE_VALUE {
+		return nil, 0, createErr
+	}
+	peer, err := CreateFile(name, peerAccess, 0, nil, OPEN_EXISTING, 0, 0)
+	if err != nil {
+		CloseHandle(host)
+		return nil, 0, err
+	}
+	// CreateFile connected the peer before either end can be used.
+	return os.NewFile(host, name), peer, nil
 }
 
 func (l *PipeListener) create(first bool) (HANDLE, error) {

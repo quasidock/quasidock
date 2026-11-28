@@ -13,7 +13,7 @@ import (
 func bindExecFlags(fs *pflag.FlagSet, ctx *context.Context, opts *run.ExecOptions, includeVerbose bool) {
 	fs.BoolVarP(&opts.Detach, "detach", "d", false, "Detached mode: run command in the background")
 	fs.BoolVarP(&opts.Interactive, "interactive", "i", false, "Keep STDIN open")
-	fs.BoolVarP(&opts.TTY, "tty", "t", false, "Allocate a pseudo-TTY preference")
+	fs.BoolVarP(&opts.TTY, "tty", "t", false, "Allocate a Windows pseudoconsole for this command")
 	fs.VarP(newFuncValue("NAME[=VALUE]", func(val string) error {
 		opts.Env = append(opts.Env, val)
 		return nil

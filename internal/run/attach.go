@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +64,9 @@ func attachSupported(ctx *context.Context, rec *store.ContainerRecord) error {
 	}
 	if rec.State.AttachProtocol != attachProtocol {
 		return errors.New("container's supervisor does not support attach; use run -d, or stop and start it with this binary")
+	}
+	if rec.Config.Tty && rec.State.TerminalProtocol != terminalProtocol {
+		return errors.New("container's supervisor does not support ConPTY; stop and start it with this binary")
 	}
 	return nil
 }
@@ -197,7 +199,14 @@ func dialAttachment(ctx *context.Context, rec *store.ContainerRecord, opts Attac
 	if err := c.SetDeadline(deadline); err != nil {
 		return fail(err)
 	}
-	request, _ := json.Marshal(attachRequest{Protocol: attachProtocol, RunID: rec.State.RunID, Stdin: !opts.NoStdin})
+	req := attachRequest{Protocol: attachProtocol, RunID: rec.State.RunID, Stdin: !opts.NoStdin}
+	if rec.Config.Tty {
+		req.Terminal = terminalProtocol
+		if size := win32.ConsoleViewport(terminalOutputHandle(ctx.Stdout)); validTerminalSize(size) {
+			req.Size = &size
+		}
+	}
+	request, _ := json.Marshal(req)
 	if err := c.send(attachHello, request); err != nil {
 		return fail(err)
 	}
@@ -209,7 +218,7 @@ func dialAttachment(ctx *context.Context, rec *store.ContainerRecord, opts Attac
 		return fail(errors.New(string(data)))
 	}
 	var response attachResponse
-	if kind != attachReady || json.Unmarshal(data, &response) != nil {
+	if kind != attachReady || json.Unmarshal(data, &response) != nil || response.Terminal != req.Terminal {
 		return fail(errors.New("invalid attach acknowledgement"))
 	}
 	if supervisor != 0 {
@@ -222,29 +231,131 @@ func dialAttachment(ctx *context.Context, rec *store.ContainerRecord, opts Attac
 	return c, response, nil
 }
 
-type detachFilter struct{ keys, pending []byte }
+type detachFilter struct {
+	keys, pending []byte
+	encoded       [][]byte
+	incomplete    []byte
+}
 
 func (f *detachFilter) feed(p []byte) ([]byte, bool) {
 	if len(f.keys) == 0 {
 		return p, false
 	}
+	if len(f.incomplete) != 0 {
+		p = append(f.incomplete, p...)
+		f.incomplete = nil
+	}
 	var out []byte
-	for _, b := range p {
-		f.pending = append(f.pending, b)
+	for len(p) != 0 {
+		size, key := 1, uint16(p[0])
+		if len(p) >= 2 && p[0] == 0x1b && p[1] == '[' {
+			event := parseConsoleKey(p)
+			if event.incomplete {
+				f.incomplete = append([]byte(nil), p...)
+				break
+			}
+			if event.size != 0 {
+				size, key = event.size, event.key
+				if event.releaseOrModifier {
+					if n := len(f.encoded); n > 0 && len(f.encoded[n-1])+size <= 4096 {
+						f.encoded[n-1] = append(f.encoded[n-1], p[:size]...)
+					} else {
+						out = f.flush(out)
+						out = append(out, p[:size]...)
+					}
+					p = p[size:]
+					continue
+				}
+			}
+		}
+		raw := p[:size]
+		p = p[size:]
+		if key > 127 {
+			out = f.flush(out)
+			out = append(out, raw...)
+			continue
+		}
+		if len(f.pending) == 0 && byte(key) != f.keys[0] {
+			out = append(out, raw...)
+			continue
+		}
+		f.pending = append(f.pending, byte(key))
+		f.encoded = append(f.encoded, append([]byte(nil), raw...))
 		for !bytes.HasPrefix(f.keys, f.pending) {
-			out = append(out, f.pending[0])
+			out = append(out, f.encoded[0]...)
 			f.pending = f.pending[1:]
+			f.encoded[0] = nil
+			f.encoded = f.encoded[1:]
 		}
 		if bytes.Equal(f.pending, f.keys) {
 			f.pending = nil
+			f.encoded = nil
 			return out, true
 		}
 	}
 	return out, false
 }
 
+func (f *detachFilter) flush(out []byte) []byte {
+	for _, raw := range f.encoded {
+		out = append(out, raw...)
+	}
+	out = append(out, f.incomplete...)
+	f.pending, f.encoded, f.incomplete = nil, nil, nil
+	return out
+}
+
+type consoleKey struct {
+	size              int
+	key               uint16
+	releaseOrModifier bool
+	incomplete        bool
+}
+
+// In Win32 input mode ConPTY sends CSI Vk;Sc;Uc;Kd;Cs;Rc_ for each event.
+// Decode the character for detach matching and preserve the exact record
+// for any key that is forwarded.
+func parseConsoleKey(p []byte) consoleKey {
+	var params [6]uint16
+	field, digits := 0, 0
+	for i := 2; i < len(p) && i < 40; i++ {
+		c := p[i]
+		switch {
+		case c >= '0' && c <= '9':
+			value := uint32(params[field])*10 + uint32(c-'0')
+			if value > 65535 {
+				return consoleKey{}
+			}
+			params[field] = uint16(value)
+			digits++
+		case c == ';' && field < len(params)-1 && digits > 0:
+			field++
+			digits = 0
+		case c == '_' && field == len(params)-1 && digits > 0 && params[0] <= 255 && params[3] <= 1 && params[5] > 0:
+			vk, key := params[0], params[2]
+			modifier := vk >= 0x10 && vk <= 0x12 || vk >= 0xa0 && vk <= 0xa5
+			if key == 0 && !(vk == '2' && params[4]&0x0c != 0) {
+				key = 0xffff
+			}
+			return consoleKey{size: i + 1, key: key, releaseOrModifier: params[3] == 0 || modifier}
+		default:
+			return consoleKey{}
+		}
+	}
+	return consoleKey{incomplete: len(p) < 40}
+}
+
 func consumeAttachment(ctx *context.Context, c *framedStream, response attachResponse, opts AttachOptions, onStarted func()) (uint32, error) {
 	keys, _ := opts.keys()
+	tty := response.Terminal == terminalProtocol
+	outputHandle := terminalOutputHandle(ctx.Stdout)
+	if tty {
+		restore, err := enableTerminalOutput(outputHandle)
+		if err != nil {
+			return 1, err
+		}
+		defer restore()
+	}
 	done := make(chan struct{})
 	var workers sync.WaitGroup
 	var localExit atomic.Int32 // 1: keyboard detach, 2: Ctrl+C without proxy
@@ -255,8 +366,11 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 	var interruptMu sync.Mutex
 	var signalReady, pendingSignal bool
 	sendSignal := func() {
-		_ = c.SetWriteDeadline(time.Now().Add(attachWriteTimeout))
-		if c.send(attachTERM, nil) != nil {
+		kind := attachTERM
+		if tty {
+			kind = attachInterrupt
+		}
+		if c.sendWithTimeout(kind, nil, attachWriteTimeout) != nil {
 			_ = c.Close()
 		}
 	}
@@ -269,8 +383,8 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 		interruptMu.Lock()
 		if !signalReady {
 			// The child can already be running while its state and start event
-			// are being persisted. Deliver TERM after attachStarted, when the
-			// supervisor has installed its signal handler.
+			// are being persisted. Forward the interrupt after attachStarted,
+			// when the supervisor can accept it.
 			pendingSignal = true
 			interruptMu.Unlock()
 			return
@@ -290,33 +404,17 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 			}
 		}
 	}()
-	var inputThread win32.HANDLE
-	var inputFinished chan struct{}
-	var consoleMode win32.DWORD
-	var console bool
+	var stopReader, restoreInput func()
 	inputDone := make(chan struct{})
 	var stopInputOnce sync.Once
 	stopInput := func() {
 		stopInputOnce.Do(func() {
 			close(inputDone)
-			if inputThread != 0 {
-				// Cancellation can race with entry into ReadFile. Repeat until the
-				// dedicated reader has observed done and left its Windows thread.
-				for {
-					win32.CancelSynchronousIo(inputThread)
-					select {
-					case <-inputFinished:
-						goto joined
-					case <-time.After(time.Millisecond):
-					}
-				}
+			if stopReader != nil {
+				stopReader()
 			}
-		joined:
-			if inputThread != 0 {
-				win32.CloseHandle(inputThread)
-			}
-			if console {
-				win32.SetConsoleMode(win32.GetStdHandle(win32.STD_INPUT_HANDLE), consoleMode)
+			if restoreInput != nil {
+				restoreInput()
 			}
 		})
 	}
@@ -332,10 +430,12 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 			return nil
 		}
 		h := win32.GetStdHandle(win32.STD_INPUT_HANDLE)
-		console = response.TTY && win32.GetConsoleMode(h, &consoleMode)
-		if console && !win32.SetConsoleMode(h, consoleMode&^(win32.ENABLE_LINE_INPUT|win32.ENABLE_ECHO_INPUT|win32.ENABLE_PROCESSED_INPUT)) {
-			return errors.New("setting attach console mode failed")
+		reader, restore, err := enableTerminalInput(h, tty, !opts.SigProxy)
+		if err != nil {
+			return err
 		}
+		restoreInput = restore
+		console := restore != nil
 		frames := make(chan attachFrame, 8)
 		workers.Add(1)
 		go func() {
@@ -343,8 +443,7 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 			for {
 				select {
 				case frame := <-frames:
-					_ = c.SetWriteDeadline(time.Now().Add(attachWriteTimeout))
-					if c.send(frame.kind, frame.data) != nil {
+					if c.sendWithTimeout(frame.kind, frame.data, attachWriteTimeout) != nil {
 						_ = c.Close()
 						return
 					}
@@ -362,21 +461,7 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 				}
 			}
 		}()
-		threadReady := make(chan error, 1)
-		inputFinished = make(chan struct{})
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			defer close(inputFinished)
-			runtime.LockOSThread()
-			// Let Go retire this thread on goroutine exit. Cancellation must
-			// never target a thread already reused for an unrelated syscall.
-			thread, err := win32.OpenCurrentThreadForCancellation()
-			inputThread = thread
-			threadReady <- err
-			if err != nil {
-				return
-			}
+		stopReader, err = startInputReader(h, func(_ <-chan struct{}) {
 			fail := func(err error) {
 				select {
 				case inputErrors <- err:
@@ -418,26 +503,19 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 					return
 				default:
 				}
-				n, readErr := os.Stdin.Read(buf)
+				n, readErr := reader.Read(buf)
 				p := buf[:n]
 				detached := false
 				if console {
 					p, detached = filter.feed(p)
 				}
-				if console {
-					for {
-						i := bytes.IndexByte(p, 3)
-						if i < 0 {
-							break
-						}
+				if console && !opts.SigProxy {
+					if i := bytes.IndexByte(p, 3); i >= 0 {
 						if i > 0 && !emit(attachStdin, p[:i]) {
 							return
 						}
 						interrupt()
-						if !opts.SigProxy {
-							return
-						}
-						p = p[i+1:]
+						return
 					}
 				}
 				if len(p) > 0 && !emit(attachStdin, p) {
@@ -460,15 +538,17 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 						fail(readErr)
 						return
 					}
-					if len(filter.pending) != 0 && console && !emit(attachStdin, filter.pending) {
-						return
+					if console {
+						if pending := filter.flush(nil); len(pending) != 0 && !emit(attachStdin, pending) {
+							return
+						}
 					}
 					emit(attachEOF, nil)
 					return
 				}
 			}
-		}()
-		return <-threadReady
+		})
+		return err
 	}
 	stdout, stderr := ctx.Stdout, ctx.Stderr
 	if stdout == nil {
@@ -508,6 +588,17 @@ func consumeAttachment(ctx *context.Context, c *framedStream, response attachRes
 			}
 			if err := startInput(); err != nil {
 				return 1, err
+			}
+			if tty && validTerminalSize(win32.ConsoleViewport(outputHandle)) {
+				workers.Go(func() {
+					watchTerminalSize(outputHandle, win32.COORD{}, done, func(data []byte) bool {
+						if c.sendWithTimeout(attachResize, data, attachWriteTimeout) != nil {
+							_ = c.Close()
+							return false
+						}
+						return true
+					})
+				})
 			}
 			interruptMu.Lock()
 			signalReady = true

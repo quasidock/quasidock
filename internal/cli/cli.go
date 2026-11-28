@@ -122,7 +122,7 @@ func bindContainerOptionsFlags(fs *pflag.FlagSet, ctx *context.Context, command 
 	}
 
 	fs.BoolVarP(&state.opts.Interactive, "interactive", "i", false, "Keep STDIN open")
-	fs.BoolVarP(&state.opts.TTY, "tty", "t", false, "Allocate a pseudo-TTY flag on container config")
+	fs.BoolVarP(&state.opts.TTY, "tty", "t", false, "Allocate a Windows pseudoconsole at launch")
 
 	pullVal := newFuncValue("POLICY", func(val string) error {
 		if val != "missing" && val != "always" && val != "never" {
@@ -1026,6 +1026,18 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 
 	// Hidden internal subprocess entrypoints.
 	root.AddCommand(
+		&cobra.Command{
+			Use:    "terminal-break-helper PID",
+			Hidden: true,
+			Args:   cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				pid, err := strconv.ParseUint(args[0], 10, 32)
+				if err != nil || pid == 0 || run.SendTerminalBreak(uint32(pid)) != nil {
+					return withCode(1, nil)
+				}
+				return nil
+			},
+		},
 		&cobra.Command{
 			Use:    "network-helper PID KEY",
 			Hidden: true,

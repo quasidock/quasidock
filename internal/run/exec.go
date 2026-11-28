@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -45,6 +46,8 @@ const (
 	topQuery
 	topProcess
 	topComplete
+	execResize
+	execInterrupt
 )
 
 type ExecOptions struct {
@@ -62,6 +65,8 @@ type execRequest struct {
 	Env                      map[string]*string
 	Workdir                  string
 	Detach, Interactive, TTY bool
+	Terminal                 int          `json:",omitempty"`
+	Size                     *win32.COORD `json:",omitempty"`
 }
 
 func execPipeName(id, runID string) string { return `\\.\pipe\quasidock-exec-` + id + "-" + runID }
@@ -114,9 +119,37 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 	if rec.State.ExecProtocol != execProtocol {
 		return 1, errors.New("container's running supervisor does not support exec; stop and start it with this binary")
 	}
+	if opts.TTY && rec.State.TerminalProtocol != terminalProtocol {
+		return 1, errors.New("container's running supervisor does not support ConPTY; stop and start it with this binary")
+	}
 	request := execRequest{
 		Protocol: execProtocol, RunID: rec.State.RunID, Args: opts.Args, Env: env,
 		Workdir: opts.Workdir, Detach: opts.Detach, Interactive: opts.Interactive, TTY: opts.TTY,
+	}
+	outputHandle := terminalOutputHandle(ctx.Stdout)
+	input := io.Reader(os.Stdin)
+	if opts.TTY {
+		request.Terminal = terminalProtocol
+		if !opts.Detach {
+			if size := win32.ConsoleViewport(outputHandle); validTerminalSize(size) {
+				request.Size = &size
+			}
+			restore, err := enableTerminalOutput(outputHandle)
+			if err != nil {
+				return 1, err
+			}
+			defer restore()
+			if opts.Interactive {
+				reader, restoreInput, err := enableTerminalInput(win32.GetStdHandle(win32.STD_INPUT_HANDLE), true, false)
+				if err != nil {
+					return 1, err
+				}
+				input = reader
+				if restoreInput != nil {
+					defer restoreInput()
+				}
+			}
+		}
 	}
 	data, err := json.Marshal(request)
 	if err != nil {
@@ -142,7 +175,7 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 	if kind == execError {
 		return 1, errors.New(string(data))
 	}
-	if kind != execStarted {
+	if kind != execStarted || opts.TTY && (len(data) != 1 || data[0] != terminalProtocol) || !opts.TTY && len(data) != 0 {
 		return 1, errors.New("invalid exec launch acknowledgement")
 	}
 	if ctx.Verbose {
@@ -156,25 +189,63 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 		return 1, err
 	}
 	done := make(chan struct{})
-	defer close(done)
+	var workers sync.WaitGroup
+	var stopInput func()
+	defer func() {
+		close(done)
+		_ = c.Close()
+		if stopInput != nil {
+			stopInput()
+		}
+		workers.Wait()
+	}()
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
 	var interrupted atomic.Bool
-	go func() {
-		select {
-		case <-interrupts:
-			interrupted.Store(true)
+	sendTerminalFrame := func(kind byte, data []byte) bool {
+		if c.sendWithTimeout(kind, data, attachWriteTimeout) != nil {
 			_ = c.Close()
-		case <-done:
+			return false
 		}
-	}()
+		return true
+	}
+	workers.Go(func() {
+		for {
+			select {
+			case <-interrupts:
+				if opts.TTY {
+					if !sendTerminalFrame(execInterrupt, nil) {
+						return
+					}
+				} else {
+					interrupted.Store(true)
+					_ = c.Close()
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	})
+	if request.Size != nil {
+		workers.Go(func() {
+			watchTerminalSize(outputHandle, *request.Size, done, func(data []byte) bool {
+				return sendTerminalFrame(execResize, data)
+			})
+		})
+	}
 	inputAck := make(chan struct{}, 1)
 	if opts.Interactive {
-		go func() {
+		stopInput, err = startInputReader(win32.GetStdHandle(win32.STD_INPUT_HANDLE), func(stop <-chan struct{}) {
 			buf := make([]byte, 64*1024)
 			for {
-				n, err := os.Stdin.Read(buf)
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				n, err := input.Read(buf)
 				if n > 0 {
 					if c.send(execStdin, buf[:n]) != nil {
 						return
@@ -190,7 +261,10 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 					return
 				}
 			}
-		}()
+		})
+		if err != nil {
+			return 1, err
+		}
 	}
 	stdout, stderr := ctx.Stdout, ctx.Stderr
 	if stdout == nil {
@@ -247,6 +321,7 @@ type execRuntime struct {
 	closing             bool
 	paused              bool
 	network             *networkHelper
+	terminal            *terminalSession
 	links               *linkRuntime
 	baseEnv             []environment.Var
 	explicitEnv         []string
@@ -484,37 +559,65 @@ func (r *execRuntime) serve(c *execStream) {
 	var stdio [3]win32.HANDLE
 	var input *os.File
 	var outputs [2]*os.File
-	for i := range stdio {
-		if req.Detach || (i == 0 && !req.Interactive) {
-			access := os.O_WRONLY
-			if i == 0 {
-				access = os.O_RDONLY
-			}
-			f, e := os.OpenFile(`\\.\NUL`, access, 0)
-			if e != nil {
-				_ = c.send(execError, []byte(e.Error()))
-				return
-			}
-			files = append(files, f)
-			stdio[i] = win32.HANDLE(f.Fd())
-		} else {
-			read, write, e := os.Pipe()
-			if e != nil {
-				_ = c.send(execError, []byte(e.Error()))
-				return
-			}
-			files = append(files, read, write)
-			switch i {
-			case 0:
-				stdio[0], input = win32.HANDLE(read.Fd()), write
-			case 1:
-				stdio[1], outputs[0] = win32.HANDLE(write.Fd()), read
-			case 2:
-				stdio[2], outputs[1] = win32.HANDLE(write.Fd()), read
+	var terminal *terminalSession
+	if req.TTY {
+		if req.Terminal != terminalProtocol || req.Size != nil && !validTerminalSize(*req.Size) {
+			_ = c.send(execError, []byte("ConPTY exec requires a terminal-capable client and valid dimensions"))
+			return
+		}
+		var size win32.COORD
+		if req.Size != nil {
+			size = *req.Size
+		}
+		terminal, err = newTerminal(size)
+		if err != nil {
+			_ = c.send(execError, []byte(err.Error()))
+			return
+		}
+		defer terminal.close(false)
+		spec.PseudoConsole = terminal.handle
+		// Windows starts new process groups with Ctrl+C disabled.
+		spec.CreationFlags &^= win32.CREATE_NEW_PROCESS_GROUP
+		if req.Interactive && !req.Detach {
+			input = terminal.input
+		}
+	} else {
+		if req.Terminal != 0 || req.Size != nil {
+			_ = c.send(execError, []byte("terminal options require exec --tty"))
+			return
+		}
+		for i := range stdio {
+			if req.Detach || (i == 0 && !req.Interactive) {
+				access := os.O_WRONLY
+				if i == 0 {
+					access = os.O_RDONLY
+				}
+				f, e := os.OpenFile(`\\.\NUL`, access, 0)
+				if e != nil {
+					_ = c.send(execError, []byte(e.Error()))
+					return
+				}
+				files = append(files, f)
+				stdio[i] = win32.HANDLE(f.Fd())
+			} else {
+				read, write, e := os.Pipe()
+				if e != nil {
+					_ = c.send(execError, []byte(e.Error()))
+					return
+				}
+				files = append(files, read, write)
+				switch i {
+				case 0:
+					stdio[0], input = win32.HANDLE(read.Fd()), write
+				case 1:
+					stdio[1], outputs[0] = win32.HANDLE(write.Fd()), read
+				case 2:
+					stdio[2], outputs[1] = win32.HANDLE(write.Fd()), read
+				}
 			}
 		}
+		spec.Stdio = &stdio
 	}
-	spec.Stdio = &stdio
 	execID, err := newRunID()
 	if err != nil {
 		_ = c.send(execError, []byte(err.Error()))
@@ -539,6 +642,9 @@ func (r *execRuntime) serve(c *execStream) {
 	}
 	r.mu.Unlock()
 	if err != nil {
+		if terminal != nil {
+			err = fmt.Errorf("starting exec in ConPTY: %w", err)
+		}
 		_ = c.send(execError, []byte(err.Error()))
 		return
 	}
@@ -564,7 +670,11 @@ func (r *execRuntime) serve(c *execStream) {
 			}
 		}
 	}
-	if err := c.send(execStarted, nil); err != nil {
+	var acknowledgement []byte
+	if terminal != nil {
+		acknowledgement = []byte{terminalProtocol}
+	}
+	if err := c.send(execStarted, acknowledgement); err != nil {
 		return
 	}
 	if err := c.SetDeadline(time.Time{}); err != nil {
@@ -572,27 +682,49 @@ func (r *execRuntime) serve(c *execStream) {
 	}
 	if req.Detach {
 		_ = c.Close()
+		var drain sync.WaitGroup
+		if terminal != nil {
+			drain.Go(func() { terminal.pumpOutput(func([]byte) {}) })
+		}
 		win32.WaitForSingleObject(child.Process, win32.INFINITE)
+		if terminal != nil {
+			process.EndJob(child.Job)
+			terminal.close(true)
+			drain.Wait()
+		}
 		return
 	}
 	cancel := func() { win32.TerminateJobObject(child.Job, 1) }
 	var outputWG, inputWG sync.WaitGroup
-	for i, output := range outputs {
-		outputWG.Add(1)
-		go func() {
-			defer outputWG.Done()
-			buf := make([]byte, 64*1024)
-			for {
-				n, err := output.Read(buf)
-				if n > 0 && c.send(byte(int(execStdout)+i), buf[:n]) != nil {
+	if terminal != nil {
+		outputWG.Go(func() {
+			disconnected := false
+			terminal.pumpOutput(func(data []byte) {
+				if !disconnected && c.sendWithTimeout(execStdout, data, attachWriteTimeout) != nil {
+					disconnected = true
+					_ = c.Close()
 					cancel()
-					return
 				}
-				if err != nil {
-					return
+			})
+		})
+	} else {
+		for i, output := range outputs {
+			outputWG.Add(1)
+			go func() {
+				defer outputWG.Done()
+				buf := make([]byte, 64*1024)
+				for {
+					n, err := output.Read(buf)
+					if n > 0 && c.send(byte(int(execStdout)+i), buf[:n]) != nil {
+						cancel()
+						return
+					}
+					if err != nil {
+						return
+					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 	// One acknowledged stdin frame at a time keeps backpressure bounded while
 	// leaving the reader free to observe cancellation or a disconnected caller.
@@ -602,13 +734,20 @@ func (r *execRuntime) serve(c *execStream) {
 		inputWG.Add(1)
 		go func() {
 			defer inputWG.Done()
-			defer func() { _ = input.Close() }()
+			if terminal == nil {
+				defer input.Close()
+			}
 			for chunk := range queue {
 				if _, err := input.Write(chunk); err != nil {
 					return
 				}
 				inputPending.Store(false)
-				if c.send(execInputAck, nil) != nil {
+				timeout := time.Duration(0)
+				if terminal != nil {
+					timeout = attachWriteTimeout
+				}
+				if c.sendWithTimeout(execInputAck, nil, timeout) != nil {
+					_ = c.Close()
 					cancel()
 					return
 				}
@@ -627,19 +766,34 @@ func (r *execRuntime) serve(c *execStream) {
 				return
 			}
 			switch kind {
+			case execResize:
+				size, ok := terminalSize(data)
+				if terminal == nil || !ok {
+					cancel()
+					return
+				}
+				terminal.resize(size)
+			case execInterrupt:
+				if terminal == nil || len(data) != 0 {
+					cancel()
+					return
+				}
+				terminal.interrupt()
 			case execStdin:
-				if eof || !inputPending.CompareAndSwap(false, true) {
+				if eof || len(data) > 64*1024 || !inputPending.CompareAndSwap(false, true) {
 					cancel()
 					return
 				}
 				queue <- data
 			case execEOF:
-				if eof || inputPending.Load() {
+				if eof || len(data) != 0 || inputPending.Load() {
 					cancel()
 					return
 				}
 				eof = true
-				_ = input.Close()
+				if terminal == nil {
+					_ = input.Close()
+				}
 			case execCancel:
 				cancel()
 				return
@@ -652,13 +806,20 @@ func (r *execRuntime) serve(c *execStream) {
 	win32.WaitForSingleObject(child.Process, win32.INFINITE)
 	code, waitErr := win32.GetExitCodeProcess(child.Process)
 	process.EndJob(child.Job)
+	if terminal != nil {
+		terminal.close(true)
+	}
 	outputWG.Wait()
+	timeout := time.Duration(0)
+	if terminal != nil {
+		timeout = attachWriteTimeout
+	}
 	if waitErr == nil {
 		var status [4]byte
 		binary.LittleEndian.PutUint32(status[:], uint32(code))
-		_ = c.send(execExit, status[:])
+		_ = c.sendWithTimeout(execExit, status[:], timeout)
 	} else {
-		_ = c.send(execError, []byte(waitErr.Error()))
+		_ = c.sendWithTimeout(execError, []byte(waitErr.Error()), timeout)
 	}
 	_ = c.Close()
 	inputWG.Wait()

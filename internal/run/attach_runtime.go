@@ -30,17 +30,22 @@ const (
 	attachError
 	attachSignalError
 	attachInputClosed
+	attachResize
+	attachInterrupt
 )
 
 type attachRequest struct {
 	Protocol int
 	RunID    string
 	Stdin    bool
-	WaitOnly bool `json:",omitempty"`
+	WaitOnly bool         `json:",omitempty"`
+	Terminal int          `json:",omitempty"`
+	Size     *win32.COORD `json:",omitempty"`
 }
 
 type attachResponse struct {
 	Stdin, TTY bool
+	Terminal   int `json:",omitempty"`
 }
 
 type attachFrame struct {
@@ -72,6 +77,9 @@ type attachRuntime struct {
 	sessions                        map[*attachSession]struct{}
 	connections                     map[*framedStream]struct{}
 	writer                          *attachSession
+	terminal                        *terminalSession
+	lastSize                        win32.COORD
+	nextSession                     uint64
 	signal                          func() error
 	admit                           func() error
 }
@@ -87,6 +95,8 @@ type attachSession struct {
 	once     sync.Once
 	bytes    atomic.Int64
 	pending  atomic.Bool
+	size     win32.COORD
+	order    uint64
 }
 
 func attachPipeName(id, runID string) string { return `\\.\pipe\quasidock-attach-` + id + "-" + runID }
@@ -138,6 +148,7 @@ func (s *attachSession) close() {
 		if s.r.writer == s {
 			s.r.writer = nil
 		}
+		s.r.resizeTerminalLocked()
 		s.r.mu.Unlock()
 	})
 }
@@ -172,6 +183,14 @@ func (r *attachRuntime) serve(c *framedStream) {
 		_ = c.send(attachError, []byte("attach protocol or container run changed"))
 		return
 	}
+	if r.tty && !req.WaitOnly && req.Terminal != terminalProtocol {
+		_ = c.send(attachError, []byte("ConPTY attachment requires a client with terminal support"))
+		return
+	}
+	if req.Size != nil && (!r.tty || req.WaitOnly || !validTerminalSize(*req.Size)) {
+		_ = c.send(attachError, []byte("invalid attachment terminal dimensions"))
+		return
+	}
 	s := &attachSession{r: r, c: c, waitOnly: req.WaitOnly, queue: make(chan attachFrame, 64), input: make(chan attachInputRequest, 1), done: make(chan struct{})}
 	r.mu.Lock()
 	var reject string
@@ -194,12 +213,22 @@ func (r *attachRuntime) serve(c *framedStream) {
 	if s.stdin {
 		r.writer = s
 	}
+	if req.Size != nil {
+		s.size = *req.Size
+	}
+	s.order = r.nextSession
+	r.nextSession++
 	r.sessions[s] = struct{}{}
+	r.resizeTerminalLocked()
 	if r.started && !s.waitOnly {
 		s.queue <- attachFrame{kind: attachStarted}
 	}
 	// The session is visible to publishers before the startup gate opens.
-	response, _ := json.Marshal(attachResponse{Stdin: s.stdin, TTY: r.tty})
+	ready := attachResponse{Stdin: s.stdin, TTY: r.tty}
+	if r.tty && !s.waitOnly {
+		ready.Terminal = terminalProtocol
+	}
+	response, _ := json.Marshal(ready)
 	r.mu.Unlock()
 	defer s.close()
 	if c.send(attachReady, response) != nil {
@@ -253,6 +282,24 @@ func (r *attachRuntime) serve(c *framedStream) {
 			return
 		}
 		switch kind {
+		case attachResize:
+			size, ok := terminalSize(data)
+			if !r.tty || !ok {
+				return
+			}
+			r.mu.Lock()
+			s.size = size
+			r.resizeTerminalLocked()
+			r.mu.Unlock()
+		case attachInterrupt:
+			if !r.tty || len(data) != 0 {
+				return
+			}
+			r.mu.Lock()
+			if r.started && !r.ending && r.terminal != nil {
+				r.terminal.interrupt()
+			}
+			r.mu.Unlock()
 		case attachStdin, attachEOF:
 			r.mu.Lock()
 			running := r.started && !r.ending
@@ -278,7 +325,7 @@ func (r *attachRuntime) serve(c *framedStream) {
 				return
 			}
 		case attachTERM:
-			if len(data) != 0 {
+			if r.tty || len(data) != 0 {
 				return
 			}
 			r.mu.Lock()
@@ -305,6 +352,48 @@ func (r *attachRuntime) setInput(f *os.File) {
 	close(r.inputReady)
 }
 
+func (r *attachRuntime) setTerminal(t *terminalSession, initial win32.COORD) {
+	r.mu.Lock()
+	r.terminal = t
+	r.lastSize = initial
+	r.resizeTerminalLocked()
+	r.mu.Unlock()
+	r.setInput(t.input)
+}
+
+func (r *attachRuntime) terminalSize() win32.COORD {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.terminalSizeLocked()
+}
+
+func (r *attachRuntime) terminalSizeLocked() win32.COORD {
+	if r.writer != nil && validTerminalSize(r.writer.size) {
+		return r.writer.size
+	}
+	var viewer *attachSession
+	for s := range r.sessions {
+		if validTerminalSize(s.size) && (viewer == nil || s.order < viewer.order) {
+			viewer = s
+		}
+	}
+	if viewer != nil {
+		return viewer.size
+	}
+	return win32.COORD{}
+}
+
+func (r *attachRuntime) resizeTerminalLocked() {
+	if r.terminal == nil || r.ending {
+		return
+	}
+	size := r.terminalSizeLocked()
+	if validTerminalSize(size) && size != r.lastSize {
+		r.lastSize = size
+		r.terminal.resize(size)
+	}
+}
+
 func (r *attachRuntime) pumpInput() {
 	defer r.wg.Done()
 	select {
@@ -317,15 +406,25 @@ func (r *attachRuntime) pumpInput() {
 		case req := <-r.inputQueue:
 			r.mu.Lock()
 			input := r.input
+			terminal := r.terminal != nil
 			r.mu.Unlock()
 			var err error
 			if input == nil {
 				err = errors.New("container stdin is closed")
 			} else if req.eof {
 				r.mu.Lock()
-				r.inputOpen = false
+				if terminal {
+					if r.writer == req.session {
+						r.writer = nil
+						r.resizeTerminalLocked()
+					}
+				} else {
+					r.inputOpen = false
+				}
 				r.mu.Unlock()
-				err = input.Close()
+				if !terminal {
+					err = input.Close()
+				}
 			} else {
 				_, err = input.Write(req.data)
 			}
@@ -338,6 +437,7 @@ func (r *attachRuntime) pumpInput() {
 				r.input = nil
 				if r.writer == req.session {
 					r.writer = nil
+					r.resizeTerminalLocked()
 				}
 				r.mu.Unlock()
 				if input != nil {

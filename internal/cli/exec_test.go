@@ -119,7 +119,7 @@ func TestContainerExec(t *testing.T) {
 	})
 	t.Run("stdin and EOF", func(t *testing.T) {
 		input := strings.Repeat("bidirectional payload\n", 100000)
-		out, stderr, code := call(input, "exec", "-it", "exec-main", "fixture.exe", "stdin")
+		out, stderr, code := call(input, "exec", "-i", "exec-main", "fixture.exe", "stdin")
 		if code != 0 || out != input {
 			t.Fatalf("stdin: code=%d bytes=%d/%d stderr=%s", code, len(out), len(input), stderr)
 		}
@@ -129,6 +129,54 @@ func TestContainerExec(t *testing.T) {
 		}
 		if _, _, code := call("ignored", "exec", "exec-main", "fixture.exe", "stdin"); code != 4 {
 			t.Fatalf("default stdin wasn't EOF: %d", code)
+		}
+	})
+	t.Run("foreground terminal drains output and propagates status", func(t *testing.T) {
+		out, stderr, code := call("", "exec", "-t", "exec-main", "fixture.exe", "console-volume")
+		if code != 29 || stderr != "" || len(out) <= 64*1024 || !strings.Contains(out, "terminal-stdout-80x25") ||
+			!strings.Contains(out, "terminal-stderr") || !strings.Contains(out, "finished-volume") {
+			t.Fatalf("terminal output: code=%d bytes=%d stderr=%q", code, len(out), stderr)
+		}
+	})
+	t.Run("exec terminal follows the local viewport", func(t *testing.T) {
+		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
+		capture, err := os.CreateTemp(buildDir, "exec-resize-output-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = capture.Close() })
+		console, _, outer := startLifecycleTerminal(t, filepath.Join(buildDir, "fixture.exe"), []string{"console-run-check-mode", binary, "exec", "-t", "exec-main", "fixture.exe", "console-size", "71x18"}, capture)
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			data, _ := os.ReadFile(capture.Name())
+			if strings.Contains(string(data), "terminal-stdout-100x30") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("missing initial exec size in %q", data)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err := win32.ResizePseudoConsole(outer, win32.COORD{X: 71, Y: 18}); err != nil {
+			t.Fatal(err)
+		}
+		if win32.WaitForSingleObject(console, 5000) != win32.WAIT_OBJECT_0 {
+			t.Fatal("resized exec did not exit")
+		}
+		if code, err := win32.GetExitCodeProcess(console); err != nil || code != 29 {
+			t.Fatalf("exec resize or console mode restoration: %d %v", code, err)
+		}
+	})
+	t.Run("detached terminal drains output without logging", func(t *testing.T) {
+		done := filepath.Join(buildDir, "detached-terminal-exec")
+		out, stderr, code := call("", "exec", "-dt", "exec-main", "fixture.exe", "console-volume", done)
+		if code != 0 || out != "" || stderr != "" {
+			t.Fatalf("detached terminal: %d %q %q", code, out, stderr)
+		}
+		if got := waitFile(done); got != "finished" {
+			t.Fatal(got)
+		}
+		if logs := must("logs", "exec-main"); strings.Contains(logs, "console-output-") {
+			t.Fatal("terminal exec output entered the primary log")
 		}
 	})
 	t.Run("environment and workdir", func(t *testing.T) {
@@ -185,7 +233,14 @@ func TestContainerExec(t *testing.T) {
 		}
 	})
 	t.Run("launch failure and old supervisor", func(t *testing.T) {
-		for _, args := range [][]string{{"exec", "exec-main", "missing.exe"}, {"exec", "-d", "exec-main", "missing.exe"}, {"exec", "absent", "fixture.exe"}, {"exec", "exec-main", "test.cli.fixture"}} {
+		badExecutable := filepath.Join(buildDir, "invalid-terminal.exe")
+		if err := os.WriteFile(badExecutable, []byte("invalid executable"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, code := call("", "exec", "-t", "exec-main", badExecutable); code != 1 || !strings.Contains(stderr, "starting exec in ConPTY") {
+			t.Fatalf("ConPTY launch failure: %d %q", code, stderr)
+		}
+		for _, args := range [][]string{{"exec", "exec-main", "missing.exe"}, {"exec", "-dt", "exec-main", "missing.exe"}, {"exec", "absent", "fixture.exe"}, {"exec", "exec-main", "test.cli.fixture"}} {
 			if _, _, code := call("", args...); code != 1 {
 				t.Fatalf("accepted %v: %d", args, code)
 			}
@@ -198,8 +253,22 @@ func TestContainerExec(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr, "stop and start") {
 			t.Fatalf("older owner: %d %s", code, stderr)
 		}
-		_, err = ctx.Store.UpdateContainer(before.ID, func(rec *store.ContainerRecord) error { rec.State.ExecProtocol = 1; return nil })
+		_, err = ctx.Store.UpdateContainer(before.ID, func(rec *store.ContainerRecord) error {
+			rec.State.ExecProtocol = 1
+			rec.State.TerminalProtocol = 0
+			return nil
+		})
 		if err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, code := call("", "exec", "-t", "exec-main", "fixture.exe", "console-info"); code != 1 || !strings.Contains(stderr, "stop and start") {
+			t.Fatalf("older terminal supervisor: %d %q", code, stderr)
+		}
+		must("exec", "exec-main", "fixture.exe", "exit", "0")
+		if _, err := ctx.Store.UpdateContainer(before.ID, func(rec *store.ContainerRecord) error {
+			rec.State.TerminalProtocol = before.State.TerminalProtocol
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -207,10 +276,10 @@ func TestContainerExec(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(before.State, after.State) || !reflect.DeepEqual(before.RunSpec, after.RunSpec) || !reflect.DeepEqual(before.Config, after.Config) {
 		t.Fatalf("exec changed main configuration: %v", err)
 	}
-	t.Run("native Ctrl+C cancels only exec", func(t *testing.T) {
+	t.Run("pipe Ctrl+C cancels only exec", func(t *testing.T) {
 		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
 		ready := filepath.Join(buildDir, "exec-ctrlc")
-		consoleProcess, consoleInput := startLifecycleConsole(t, filepath.Join(buildDir, "fixture.exe"), []string{"console-run", binary, "exec", "-it", "exec-main", "fixture.exe", "tree-hold", ready, "ignore"})
+		consoleProcess, consoleInput := startLifecycleConsole(t, filepath.Join(buildDir, "fixture.exe"), []string{"console-run", binary, "exec", "-i", "exec-main", "fixture.exe", "tree-hold", ready, "ignore"})
 		waitFile(ready + ".child")
 		if _, err := win32.WriteFile(consoleInput, []byte{3}); err != nil {
 			t.Fatal(err)
@@ -223,6 +292,24 @@ func TestContainerExec(t *testing.T) {
 		}
 		if !ctx.Store.IsContainerRunning(before.ID) {
 			t.Fatal("exec Ctrl+C killed main container")
+		}
+	})
+	t.Run("terminal Ctrl+C reaches exec and preserves the primary", func(t *testing.T) {
+		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
+		ready := filepath.Join(buildDir, "exec-terminal-ctrlc")
+		console, input := startLifecycleConsole(t, filepath.Join(buildDir, "fixture.exe"), []string{"console-run-check-mode", binary, "exec", "-it", "exec-main", "fixture.exe", "signal-hold", ready, "exit"})
+		waitFile(ready)
+		if _, err := win32.WriteFile(input, []byte{3}); err != nil {
+			t.Fatal(err)
+		}
+		if win32.WaitForSingleObject(console, 5000) != win32.WAIT_OBJECT_0 {
+			t.Fatal("terminal Ctrl+C did not reach exec")
+		}
+		if code, err := win32.GetExitCodeProcess(console); err != nil || code != 0 {
+			t.Fatalf("terminal Ctrl+C exit: %d %v", code, err)
+		}
+		if got := waitFile(ready + ".signal"); got != "0" || !ctx.Store.IsContainerRunning(before.ID) {
+			t.Fatalf("unexpected terminal signal or primary exit: %q", got)
 		}
 	})
 	t.Run("foreground owner and natural primary exit", func(t *testing.T) {
