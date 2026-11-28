@@ -1,0 +1,74 @@
+--- a/buildSrc/src/main/java/org/opensearch/gradle/info/GlobalBuildInfoPlugin.java
++++ b/buildSrc/src/main/java/org/opensearch/gradle/info/GlobalBuildInfoPlugin.java
+@@ -353,7 +353,7 @@
+             final Path dotGit = rootDir.toPath().resolve(".git");
+             final String revision;
+             if (Files.exists(dotGit) == false) {
+-                return new GitInfo("unknown", "unknown");
++                return new GitInfo("8f41a7a09efd4fc25dfb52f8fa392a1bb930c260", "https://github.com/opensearch-project/OpenSearch.git");
+             }
+             final Path head;
+             final Path gitDir;
+--- a/distribution/tools/launchers/src/main/java/org/opensearch/tools/launchers/JvmOptionsParser.java
++++ b/distribution/tools/launchers/src/main/java/org/opensearch/tools/launchers/JvmOptionsParser.java
+@@ -99,13 +99,15 @@
+         final Map<String, String> substitutions = new HashMap<>();
+         substitutions.put("OPENSEARCH_TMPDIR", System.getenv("OPENSEARCH_TMPDIR"));
++        substitutions.put("OPENSEARCH_HOME", System.getenv("OPENSEARCH_HOME"));
+         final String environmentPathConf = System.getenv("OPENSEARCH_PATH_CONF");
+         if (environmentPathConf != null) {
+             substitutions.put("OPENSEARCH_PATH_CONF", environmentPathConf);
+         }
+ 
+         try {
+             final List<String> jvmOptions = parser.jvmOptions(Paths.get(args[0]), System.getenv("OPENSEARCH_JAVA_OPTS"), substitutions);
+-            Launchers.outPrintln(String.join(" ", jvmOptions));
++            String separator = Boolean.getBoolean("quasidock.jvm.options.lines") ? "\n" : " ";
++            Launchers.outPrintln(String.join(separator, jvmOptions));
+         } catch (final JvmOptionsFileParserException e) {
+             final String errorMessage = String.format(
+                 Locale.ROOT,
+--- a/buildSrc/src/main/java/org/opensearch/gradle/OpenSearchJavaPlugin.java
++++ b/buildSrc/src/main/java/org/opensearch/gradle/OpenSearchJavaPlugin.java
+@@ -216,7 +216,11 @@
+                     jarTask.getManifest().attributes(new HashMap<String, Object>() {
+                         {
+                             put("Build-Date", BuildParams.getBuildDate());
++                            put("Build-Date-UTC", BuildParams.getBuildDate());
+                             put("Build-Java-Version", BuildParams.getGradleJavaVersion());
++                            put("Build-Timezone", "UTC");
++                            put("Built-By", "Quasidock");
++                            put("Built-OS", "Windows");
+                         }
+                     });
+                 }
+--- a/gradle/ide.gradle
++++ b/gradle/ide.gradle
+@@ -17,14 +17,19 @@
+ 
+ buildscript {
+   repositories {
+-    maven {
+-      url = "https://ci.opensearch.org/maven2/"
+-    }
+-    maven {
+-      url = "https://ci.opensearch.org/m2/"
+-    }
+-    maven {
+-      url = "https://plugins.gradle.org/m2/"
++    // Applied scripts have their own repository handlers.
++    if (System.getenv('QUASIDOCK_SEARCH_OFFLINE') == '1') {
++      maven { url = new File(System.getenv('QUASIDOCK_SEARCH_ROOT'), 'vendor').toURI() }
++    } else {
++      maven {
++        url = "https://ci.opensearch.org/maven2/"
++      }
++      maven {
++        url = "https://ci.opensearch.org/m2/"
++      }
++      maven {
++        url = "https://plugins.gradle.org/m2/"
++      }
+     }
+   }
+   dependencies {

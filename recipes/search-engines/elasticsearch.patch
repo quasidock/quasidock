@@ -1,0 +1,58 @@
+--- a/build-conventions/src/main/java/org/elasticsearch/gradle/internal/conventions/info/GitInfo.java
++++ b/build-conventions/src/main/java/org/elasticsearch/gradle/internal/conventions/info/GitInfo.java
+@@ -68,7 +68,7 @@
+             final Path dotGit = rootDir.toPath().resolve(".git");
+             final String revision;
+             if (Files.exists(dotGit) == false) {
+-                return new GitInfo("unknown", "unknown");
++                return new GitInfo("d16690c781d994379d7d7be885c266543c2f6991", "https://github.com/elastic/elasticsearch.git");
+             }
+             final Path head;
+             final Path gitDir;
+--- a/build-tools-internal/src/main/java/org/elasticsearch/gradle/internal/info/DefaultBuildParameterExtension.java
++++ b/build-tools-internal/src/main/java/org/elasticsearch/gradle/internal/info/DefaultBuildParameterExtension.java
+@@ -177,7 +177,10 @@
+     public ZonedDateTime getBuildDate() {
+         ZonedDateTime value = buildDate.get();
+         if (value == null) {
+-            value = ZonedDateTime.now(ZoneOffset.UTC);
++            String epoch = System.getenv("SOURCE_DATE_EPOCH");
++            value = epoch == null
++                ? ZonedDateTime.now(ZoneOffset.UTC)
++                : ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond(Long.parseLong(epoch)), ZoneOffset.UTC);
+             if (buildDate.compareAndSet(null, value) == false) {
+                 // If another thread initialized it first, return the initialized value
+                 value = buildDate.get();
+--- a/build-tools-internal/src/main/java/org/elasticsearch/gradle/internal/ElasticsearchJavaPlugin.java
++++ b/build-tools-internal/src/main/java/org/elasticsearch/gradle/internal/ElasticsearchJavaPlugin.java
+@@ -97,7 +97,14 @@
+                 public void execute(Task task) {
+                     // this doFirst is added before the info plugin, therefore it will run
+                     // after the doFirst added by the info plugin, and we can override attributes
+-                    jarTask.getManifest().attributes(Map.of("Build-Date", buildDate, "Build-Java-Version", gradleJavaVersion));
++                    jarTask.getManifest().attributes(Map.of(
++                        "Build-Date", buildDate,
++                        "Build-Date-UTC", buildDate,
++                        "Build-Java-Version", gradleJavaVersion,
++                        "Build-Timezone", "UTC",
++                        "Built-By", "Quasidock",
++                        "Built-OS", "Windows"
++                    ));
+                 }
+             });
+         });
+--- a/build-tools-internal/src/main/java/org/elasticsearch/gradle/internal/info/GlobalBuildInfoPlugin.java
++++ b/build-tools-internal/src/main/java/org/elasticsearch/gradle/internal/info/GlobalBuildInfoPlugin.java
+@@ -215,10 +215,10 @@
+     private List<DevelopmentBranch> getDevelopmentBranches() {
++        File localBranchesFile = new File(Util.locateElasticsearchWorkspace(project.getGradle()), "branches.json");
+         String configuredBranchesFileLocation = project.getProviders()
+             .gradleProperty(BRANCHES_FILE_LOCATION_PROPERTY)
+-            .getOrElse(DEFAULT_BRANCHES_FILE_URL);
++            .getOrElse(localBranchesFile.isFile() ? localBranchesFile.getAbsolutePath() : DEFAULT_BRANCHES_FILE_URL);
+         String branchesFileLocation = configuredBranchesFileLocation;
+         if (project.getGradle().getStartParameter().isOffline() && isHttpLocation(configuredBranchesFileLocation)) {
+-            File localBranchesFile = new File(Util.locateElasticsearchWorkspace(project.getGradle()), "branches.json");
+             if (localBranchesFile.exists()) {
+                 LOGGER.warn(
+                     "Gradle is running in offline mode; using local branches.json at [{}] instead of downloading from [{}].",

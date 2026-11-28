@@ -1,0 +1,63 @@
+{
+  "id": "elasticsearch",
+  "version": "9.5.7",
+  "name": "Elasticsearch",
+  "summary": "Elasticsearch built from source for local search and indexing on Windows",
+  "homepage": "https://www.elastic.co/elasticsearch/",
+  "license": "LicenseRef-Elastic-2.0",
+  "entrypoint": "bin/elasticsearch.exe",
+  "path": ["bin"],
+  "permissions": {
+    "services": [{ "name": "http", "port": 9200 }]
+  },
+  "env": {
+    "QUASIDOCK_SEARCH_DATA": "${data}",
+    "QUASIDOCK_SEARCH_PORT": "${listen:http}"
+  },
+  "sdk": {
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc"
+  },
+  "stages": [
+    {
+      "name": "elasticsearch",
+      "sources": [
+        { "url": "https://github.com/elastic/elasticsearch/archive/refs/tags/v9.5.7.tar.gz", "sha256": "11cd41c1be61c74f7d8e6147f1b1d2bd356001f569b44c70cc791127d2d044e0", "strip": 1 },
+        { "url": "https://raw.githubusercontent.com/elastic/elasticsearch/4c2ca9ea6e3ed7d649327d94297960dd3d60b594/branches.json", "sha256": "bb64077a3adbc66cd5d408d37289260dd6b58b94658a1db84d89ca52363f28b9", "dest": "branches.json" },
+        { "url": "https://services.gradle.org/distributions/gradle-9.9.1-bin.zip", "sha256": "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228", "strip": 1, "dest": ".quasidock/gradle" },
+        { "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip", "sha256": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2", "strip": 1, "dest": ".quasidock/jdk" },
+        { "url": "https://github.com/adoptium/temurin22-binaries/releases/download/jdk-22.0.2%2B9/OpenJDK22U-jdk_x64_windows_hotspot_22.0.2_9.zip", "sha256": "bf61e74c3dbd2da27d6415a804813c5ade87f9c838acca1edfa08ce9155bd82b", "strip": 1, "dest": ".quasidock/jdk22" },
+        { "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip", "sha256": "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b", "strip": 1, "dest": ".quasidock/jdk25" },
+        { "url": "https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_windows_hotspot_26.0.2.1_1.zip", "sha256": "cf914bf4cc6bf9cedcabec216165bafd10331c5b4d4f2e424b55f6a2e68a1cf5", "strip": 1, "dest": ".quasidock/jdk26" },
+        { "url": "https://download.oracle.com/java/GA/jdk27.0.1.1/c3a705caf5044be8aa0b09e62be69b20/4/GPL/openjdk-27.0.1.1_windows-x64_bin.zip", "sha256": "bbb09207b18730d2b4796904f24aa0527b7bc3fc2c59076f3f04af32baaaf8b6", "strip": 1, "dest": ".quasidock/jdk27" },
+        { "url": "https://download.oracle.com/java/GA/jdk27.0.1.1/c3a705caf5044be8aa0b09e62be69b20/4/GPL/openjdk-27.0.1.1_windows-x64_bin.zip", "sha256": "bbb09207b18730d2b4796904f24aa0527b7bc3fc2c59076f3f04af32baaaf8b6", "type": "file", "dest": ".quasidock/ivy/java/GA/jdk27.0.1.1/c3a705caf5044be8aa0b09e62be69b20/4/GPL/openjdk-27.0.1.1_windows-x64_bin.zip" },
+        { "url": "https://prelert-artifacts.s3.amazonaws.com/maven/org/elasticsearch/ml/ml-cpp/9.5.7/ml-cpp-9.5.7-deps.zip", "sha256": "38a39b6394780bb1910c4e1b43ef96a05f2ee1f845c6762676ae70f26514c00d", "type": "file", "dest": ".quasidock/ivy/maven/org/elasticsearch/ml/ml-cpp/9.5.7/ml-cpp-9.5.7-deps.zip" },
+        { "url": "https://prelert-artifacts.s3.amazonaws.com/maven/org/elasticsearch/ml/ml-cpp/9.5.7/ml-cpp-9.5.7-nodeps.zip", "sha256": "c60b231a443b3549a4c35b4511f8455f00dc0f581c0c4a3abe842a1bacfbb7db", "type": "file", "dest": ".quasidock/ivy/maven/org/elasticsearch/ml/ml-cpp/9.5.7/ml-cpp-9.5.7-nodeps.zip" },
+        { "url": "https://github.com/open-telemetry/opentelemetry-proto/archive/v1.7.0.zip", "sha256": "ddb80357ff146f5e3bda584907185b1f635412a4b31edf6f96b102a18b8e05dc", "type": "file", "dest": ".quasidock/ivy/v1.7.0.zip" },
+        { "url": "https://repo.maven.apache.org/maven2/org/elasticsearch/plugin/x-pack-core/9.5.7/x-pack-core-9.5.7.jar", "sha256": "44ab26a39cdd8a1f3c89ac974b00b9616bd1e9c5bcfcf03871141ba3d85f1b3d", "type": "file", "dest": ".quasidock/release-key.jar" },
+        { "path": "search-engines/build.sh", "dest": ".quasidock/build.sh" },
+        { "path": "search-engines/elasticsearch.patch", "dest": ".quasidock/build.patch" },
+        { "path": "search-engines/repositories.gradle", "dest": ".quasidock/repositories.gradle" },
+        { "path": "gradle/GradleVendor.java", "dest": ".quasidock/GradleVendor.java" }
+      ],
+      "vendor": {
+        "commands": ["sh .quasidock/build.sh vendor elasticsearch 9.5.7 9.9.1"],
+        "dir": "vendor",
+        "sha256": "0ba011f8040570802c51ff71a2e2969b2ac6db16982fe2cb3441fc27215a9890"
+      },
+      "build": ["sh .quasidock/build.sh build elasticsearch 9.5.7 9.9.1"]
+    },
+    {
+      "name": "launcher",
+      "sources": [
+        { "path": "search-engines/launcher.go" },
+        { "path": "search-engines/elasticsearch-modifications.txt", "dest": "QUASIDOCK-MODIFICATIONS.txt" }
+      ],
+      "env": { "CGO_ENABLED": "0" },
+      "build": [
+        "go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o \"$PREFIX/bin/elasticsearch.exe\" launcher.go",
+        "cp QUASIDOCK-MODIFICATIONS.txt \"$PREFIX/\""
+      ]
+    }
+  ]
+}

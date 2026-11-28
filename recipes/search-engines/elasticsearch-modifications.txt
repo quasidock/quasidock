@@ -1,0 +1,4 @@
+Quasidock builds this distribution from Elasticsearch 9.5.7 source.
+Quasidock fixed build dates and source revision metadata, made the build use
+local branch metadata, added a native Windows launcher, and configured a
+smaller default Java heap.

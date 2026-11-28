@@ -214,7 +214,7 @@ jobs:
           QUASIDOCK_HOME: ${{ runner.temp }}\store
         run: |
           mkdir -p "$(cygpath -u "$LOG_DIR")"
-          bash tests/seed-store.sh --build busybox node --pull zig rust ripgrep bat go fzf zot oras skopeo cosign cmake zstd mingit python python-sdk java-sdk java maven gradle pdfbox plantuml zls texlive gdal postgresql osm2pgsql perl php composer nginx apache mariadb-sdk mariadb erlang rabbitmq 2>&1 | tee "$(cygpath -u "$LOG_DIR")/seed.txt"
+          bash tests/seed-store.sh --build busybox node --pull zig rust ripgrep bat go fzf zot oras skopeo cosign cmake zstd mingit python python-sdk java-sdk java maven gradle pdfbox plantuml zls texlive gdal postgresql osm2pgsql perl php composer nginx apache mariadb-sdk mariadb erlang rabbitmq elasticsearch opensearch 2>&1 | tee "$(cygpath -u "$LOG_DIR")/seed.txt"
 
       - name: Dockerfile conversion with native toolchains
         shell: pwsh
@@ -379,6 +379,12 @@ jobs:
         env:
           RABBITMQ_HOME: ${{ runner.temp }}\store
         run: bash tests/rabbitmq.sh 2>&1 | tee "$(cygpath -u "$LOG_DIR")/rabbitmq.txt"
+      - name: tests/search-engines.sh
+        shell: bash
+        env:
+          QUASIDOCK_HOME: ${{ runner.temp }}\store
+          TMPDIR: ${{ runner.temp }}
+        run: bash tests/search-engines.sh 2>&1 | tee "$(cygpath -u "$LOG_DIR")/search-engines.txt"
 
       # Which apps trust a root CA added to Windows, as a network that
       # inspects TLS adds one, in the seeded store: the suite makes a test CA

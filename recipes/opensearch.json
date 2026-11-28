@@ -1,0 +1,48 @@
+{
+  "id": "opensearch",
+  "version": "3.10.1",
+  "name": "OpenSearch",
+  "summary": "OpenSearch core and in-tree modules built from source for local search on Windows",
+  "homepage": "https://opensearch.org/",
+  "license": "Apache-2.0",
+  "entrypoint": "bin/opensearch.exe",
+  "path": ["bin"],
+  "permissions": {
+    "services": [{ "name": "http", "port": 9200 }]
+  },
+  "env": {
+    "QUASIDOCK_SEARCH_DATA": "${data}",
+    "QUASIDOCK_SEARCH_PORT": "${listen:http}"
+  },
+  "sdk": {
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc"
+  },
+  "stages": [
+    {
+      "name": "opensearch",
+      "sources": [
+        { "url": "https://github.com/opensearch-project/OpenSearch/archive/refs/tags/3.10.1.tar.gz", "sha256": "1ebd1f7d401ff4bf631fa7b7562306a3beca42f1a6ff848ebe6d9c8aaca3f613", "strip": 1 },
+        { "url": "https://services.gradle.org/distributions/gradle-9.7.1-all.zip", "sha256": "92c1a136d76b5017732a66d2e0a648ebff00dd3687d8bff0d0047a1bd904fdf2", "strip": 1, "dest": ".quasidock/gradle" },
+        { "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip", "sha256": "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b", "strip": 1, "dest": ".quasidock/jdk" },
+        { "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip", "sha256": "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b", "type": "file", "dest": ".quasidock/ivy/jdk-25.0.5.1+2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip" },
+        { "path": "search-engines/build.sh", "dest": ".quasidock/build.sh" },
+        { "path": "search-engines/opensearch.patch", "dest": ".quasidock/build.patch" },
+        { "path": "search-engines/repositories.gradle", "dest": ".quasidock/repositories.gradle" },
+        { "path": "gradle/GradleVendor.java", "dest": ".quasidock/GradleVendor.java" }
+      ],
+      "vendor": {
+        "commands": ["sh .quasidock/build.sh vendor opensearch 3.10.1 9.7.1"],
+        "dir": "vendor",
+        "sha256": "4d5c6c59582a6a71e65d9453fcbf403081d63388281b89d92599b4ee01fc80ec"
+      },
+      "build": ["sh .quasidock/build.sh build opensearch 3.10.1 9.7.1"]
+    },
+    {
+      "name": "launcher",
+      "sources": [{ "path": "search-engines/launcher.go" }],
+      "env": { "CGO_ENABLED": "0" },
+      "build": ["go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o \"$PREFIX/bin/opensearch.exe\" launcher.go"]
+    }
+  ]
+}

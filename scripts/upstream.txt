@@ -55,6 +55,8 @@ qt-color-widgets skip a commit, as Flameshot needs
   https://gitlab.com/mattbas/Qt-Color-Widgets/*
 wrapdb-patches skip Meson's build files for one version of libffi and of SQLite, which have their own rows
   https://wrapdb.mesonbuild.com/v2/*
+elasticsearch-branches skip a commit of the branch metadata used by Elasticsearch's Gradle configuration
+  https://raw.githubusercontent.com/elastic/elasticsearch/*/branches.json
 
 # --- Toolchains ----------------------------------------------------------------
 
@@ -106,12 +108,21 @@ composer page https://getcomposer.org/download/ /download/{version}/composer.pha
   https://getcomposer.org/download/{version}/composer.phar
 temurin git https://github.com/adoptium/temurin25-binaries jdk-{version} ver=[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9]+
   https://github.com/adoptium/temurin25-binaries/releases/download/jdk-{version}/OpenJDK25U-*.zip
+temurin21 git https://github.com/adoptium/temurin21-binaries jdk-{version} ver=[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9]+
+  https://github.com/adoptium/temurin21-binaries/releases/download/jdk-{version}/OpenJDK21U-*.zip
+temurin22 git https://github.com/adoptium/temurin22-binaries jdk-{version} ver=[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9]+
+  https://github.com/adoptium/temurin22-binaries/releases/download/jdk-{version}/OpenJDK22U-*.zip
+temurin26 git https://github.com/adoptium/temurin26-binaries jdk-{version} ver=[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9]+
+  https://github.com/adoptium/temurin26-binaries/releases/download/jdk-{version}/OpenJDK26U-*.zip
+openjdk27 page https://jdk.java.net/27/ openjdk-{version}_windows-x64_bin.zip series=1 latest
+  https://download.oracle.com/java/GA/jdk27*/GPL/openjdk-{version}_windows-x64_bin.zip
 openjfx git https://github.com/openjdk/jfx26u {version}-ga
   https://download2.gluonhq.com/openjfx/{version}/openjfx-*_windows-x64_bin-sdk.zip
 maven page https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/maven-metadata.xml <version>{version}</version> osv=Maven:org.apache.maven:maven-core
   https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/{version}/apache-maven-*-bin.zip
 gradle page https://services.gradle.org/versions/all gradle-{version}-bin.zip ver=[0-9]+(\.[0-9]+)+ osv=https://github.com/gradle/gradle,v{version}
   https://services.gradle.org/distributions/gradle-{version}-bin.zip
+  https://services.gradle.org/distributions/gradle-{version}-all.zip
 
 # --- PHP's extensions, and the libraries PHP's Windows builds ship ------------
 # PHP's list of what its 8.5 builds use decides for those, not what's newest in the
@@ -363,3 +374,11 @@ rabbitmq git https://github.com/rabbitmq/rabbitmq-server v{version}
   https://github.com/rabbitmq/rabbitmq-server/releases/download/v{version}/rabbitmq-server-*.tar.xz
 elixir git https://github.com/elixir-lang/elixir v{version}
   https://github.com/elixir-lang/elixir/releases/download/v{version}/elixir-otp-29.zip
+elasticsearch git https://github.com/elastic/elasticsearch v{version}
+  https://github.com/elastic/elasticsearch/archive/refs/tags/v{version}.tar.gz
+  https://prelert-artifacts.s3.amazonaws.com/maven/org/elasticsearch/ml/ml-cpp/{version}/ml-cpp-*.zip
+  https://repo.maven.apache.org/maven2/org/elasticsearch/plugin/x-pack-core/{version}/x-pack-core-*.jar
+opentelemetry-proto git https://github.com/open-telemetry/opentelemetry-proto v{version}
+  https://github.com/open-telemetry/opentelemetry-proto/archive/v{version}.zip
+opensearch git https://github.com/opensearch-project/OpenSearch {version}
+  https://github.com/opensearch-project/OpenSearch/archive/refs/tags/{version}.tar.gz

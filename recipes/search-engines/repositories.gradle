@@ -1,0 +1,25 @@
+// The pinned Windows JDK and native Ivy dependencies retain the paths from
+// upstream's pattern layouts. Maven dependencies use Quasidock's vendor tree.
+def root = new File(System.getenv('QUASIDOCK_SEARCH_ROOT'))
+def ivyDir = new File(root, '.quasidock/ivy').toURI()
+def mavenDir = new File(root, 'vendor').toURI()
+def offline = System.getenv('QUASIDOCK_SEARCH_OFFLINE') == '1'
+
+def redirect = { RepositoryHandler repositories ->
+    repositories.configureEach { repo ->
+        if (repo instanceof IvyArtifactRepository) {
+            repo.url = ivyDir
+        } else if (offline && repo instanceof MavenArtifactRepository) {
+            repo.url = mavenDir
+        }
+    }
+}
+beforeSettings { settings ->
+    redirect(settings.buildscript.repositories)
+    redirect(settings.pluginManagement.repositories)
+    redirect(settings.dependencyResolutionManagement.repositories)
+}
+beforeProject { project ->
+    redirect(project.buildscript.repositories)
+    redirect(project.repositories)
+}
