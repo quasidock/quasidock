@@ -60,7 +60,7 @@ func TestContainerTopConcurrentAndCapability(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := &execStream{File: file}
+		c := &execStream{streamConn: file}
 		_ = c.SetDeadline(time.Now().Add(time.Second))
 		data, _ := json.Marshal(request)
 		if err := c.send(topQuery, data); err != nil {
@@ -89,7 +89,7 @@ func topTestServer(t *testing.T, rec *store.ContainerRecord, serve func(*execStr
 		if err != nil {
 			return
 		}
-		c := &execStream{File: file}
+		c := &execStream{streamConn: file}
 		defer func() { _ = c.Close() }()
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 		kind, data, err := c.receive()

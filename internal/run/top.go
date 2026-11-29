@@ -68,7 +68,7 @@ func ContainerTop(cancel stdcontext.Context, ctx *context.Context, rec *store.Co
 
 func requestTop(cancel stdcontext.Context, ctx *context.Context, rec *store.ContainerRecord) (TopSnapshot, error) {
 	deadline, _ := cancel.Deadline()
-	var file *os.File
+	var file *win32.Pipe
 	var err error
 	for cancel.Err() == nil {
 		attempt := time.Now().Add(100 * time.Millisecond)
@@ -93,7 +93,7 @@ func requestTop(cancel stdcontext.Context, ctx *context.Context, rec *store.Cont
 		}
 		return TopSnapshot{}, fmt.Errorf("connect to top supervisor: %w", err)
 	}
-	c := &execStream{File: file}
+	c := &execStream{streamConn: file}
 	defer func() { _ = c.Close() }()
 	closeOnCancel := stdcontext.AfterFunc(cancel, func() { _ = c.Close() })
 	defer closeOnCancel()

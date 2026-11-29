@@ -272,7 +272,7 @@ func TestWaitContainerHandshakeCancellation(t *testing.T) {
 		if err != nil {
 			return
 		}
-		c := &framedStream{File: file}
+		c := &framedStream{streamConn: file}
 		defer func() { _ = c.Close() }()
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 		if _, _, err := c.receive(); err != nil {
@@ -322,9 +322,9 @@ func TestReceiveWaitValidatesStatus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		peer := &framedStream{File: writer}
+		peer := &framedStream{streamConn: writer}
 		go func() { _ = peer.send(tc.kind, tc.data); _ = peer.Close() }()
-		code, err := receiveWait(&framedStream{File: reader})
+		code, err := receiveWait(&framedStream{streamConn: reader})
 		_ = reader.Close()
 		if tc.valid && (err != nil || code != ^uint32(0)) || !tc.valid && err == nil {
 			t.Fatalf("frame %d/%d: %d %v", tc.kind, len(tc.data), code, err)

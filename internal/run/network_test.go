@@ -57,7 +57,7 @@ func TestNetworkChangeRollsBackOnSaveFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer file.Close()
-			run := &execRuntime{network: &networkHelper{stream: &framedStream{File: file}}}
+			run := &execRuntime{network: &networkHelper{stream: &framedStream{streamConn: file}}}
 			if err := run.changeNetworkLocked(ctx, rec, networkChange{Target: "Example", Connect: test.connect}); err == nil || !strings.Contains(err.Error(), "run changed") {
 				t.Errorf("unexpected save failure: %v", err)
 			}
@@ -78,7 +78,7 @@ func recordNetworkRequests(listener *win32.PipeListener, networkID string, want 
 		return err
 	}
 	defer file.Close()
-	stream := &framedStream{File: file}
+	stream := &framedStream{streamConn: file}
 	if err := stream.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return err
 	}
