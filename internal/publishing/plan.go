@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/quasidock/quasidock/internal/oci"
 )
 
 const Registry = "ghcr.io/quasidock/quasidock"
@@ -51,6 +53,9 @@ func Parse(file string, data []byte) (Recipe, error) {
 	}
 	if r.ID == "" || r.Version == "" {
 		return r, fmt.Errorf("%s: missing id or version", file)
+	}
+	if !oci.IsValidID(r.ID) {
+		return r, fmt.Errorf("%s: invalid recipe id %q", file, r.ID)
 	}
 	seen := map[string]Pin{}
 	for _, match := range pinPattern.FindAllSubmatch(data, -1) {
@@ -141,21 +146,28 @@ func Order(recipes []Recipe) ([]Recipe, error) {
 }
 
 // Prepare updates only dependency references; source URLs and hashes stay exact.
-func Prepare(r Recipe, reports map[string]Report, commit, tag string) ([]byte, error) {
+func (p Plan) Prepare(r Recipe, recipes []Recipe, reports map[string]Report) ([]byte, error) {
+	if _, selected := p.Selected[r.ID]; !selected {
+		return nil, fmt.Errorf("%s is not selected for this run", r.File)
+	}
 	data := string(r.Bytes)
-	for _, p := range r.Pins {
-		dep, ok := reports[p.ID]
+	for _, pin := range r.Pins {
+		if _, selected := p.Selected[pin.ID]; !selected {
+			continue
+		}
+		dep, ok := reports[pin.ID]
 		if !ok {
-			return nil, fmt.Errorf("%s: missing result for dependency %s", r.File, p.ID)
+			return nil, fmt.Errorf("%s: missing result for dependency %s", r.File, pin.ID)
 		}
-		if dep.ID != p.ID || dep.Commit != commit || dep.Tag != tag || dep.Registry != Registry {
-			return nil, fmt.Errorf("%s: dependency result belongs to another publishing run", p.ID)
+		index := slices.IndexFunc(recipes, func(candidate Recipe) bool { return candidate.ID == pin.ID })
+		if index == -1 {
+			return nil, fmt.Errorf("%s: unknown dependency %s", r.File, pin.ID)
 		}
-		if !digestPattern.MatchString(dep.Digest) {
-			return nil, fmt.Errorf("%s: invalid dependency digest", p.ID)
+		if err := p.checkReport(recipes[index], dep); err != nil {
+			return nil, err
 		}
-		old := fmt.Sprintf("\"%s:%s@%s\"", p.ID, p.Version, p.Digest)
-		updated := fmt.Sprintf("\"%s:%s@%s\"", p.ID, dep.Version, dep.Digest)
+		old := fmt.Sprintf("\"%s:%s@%s\"", pin.ID, pin.Version, pin.Digest)
+		updated := fmt.Sprintf("\"%s:%s@%s\"", pin.ID, dep.Version, dep.Digest)
 		data = strings.ReplaceAll(data, old, updated)
 	}
 	return []byte(data), nil
@@ -192,19 +204,19 @@ func ReadReports(dir string) (map[string]Report, error) {
 	return reports, err
 }
 
-func Validate(recipes []Recipe, reports map[string]Report, commit, tag string) error {
-	if len(recipes) != len(reports) {
-		return fmt.Errorf("expected %d recipe reports, got %d", len(recipes), len(reports))
+func (p Plan) ValidateReports(recipes []Recipe, reports map[string]Report) error {
+	if len(p.Selected) != len(reports) {
+		return fmt.Errorf("expected %d recipe reports, got %d", len(p.Selected), len(reports))
 	}
 	for _, r := range recipes {
-		report, ok := reports[r.ID]
-		if !ok || report.ID != r.ID || report.Recipe != r.File || report.Version != r.Version || report.Commit != commit || report.Tag != tag || report.Registry != Registry {
-			return fmt.Errorf("invalid or missing report for %s", r.File)
+		if _, selected := p.Selected[r.ID]; !selected {
+			continue
 		}
-		if !digestPattern.MatchString(report.Digest) {
-			return fmt.Errorf("invalid image digest for %s", r.ID)
+		report := reports[r.ID]
+		if err := p.checkReport(r, report); err != nil {
+			return err
 		}
-		prepared, err := Prepare(r, reports, commit, tag)
+		prepared, err := p.Prepare(r, recipes, reports)
 		if err != nil {
 			return err
 		}
@@ -218,6 +230,13 @@ func Validate(recipes []Recipe, reports map[string]Report, commit, tag string) e
 		if !slices.Equal(report.Pins, preparedRecipe.Pins) {
 			return fmt.Errorf("%s report pins do not match prepared recipe", r.File)
 		}
+	}
+	return nil
+}
+
+func (p Plan) checkReport(r Recipe, report Report) error {
+	if report.ID != r.ID || report.Recipe != r.File || report.Version != r.Version || report.Commit != p.Commit || report.Tag != p.Tag || report.Registry != Registry || !digestPattern.MatchString(report.Digest) {
+		return fmt.Errorf("invalid or missing report for %s in this publishing run", r.File)
 	}
 	return nil
 }
