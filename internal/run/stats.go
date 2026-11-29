@@ -46,7 +46,7 @@ func ContainerStats(cancel stdcontext.Context, ctx *context.Context, rec *store.
 	requestCtx, stop := stdcontext.WithTimeout(cancel, 5*time.Second)
 	defer stop()
 	deadline, _ := requestCtx.Deadline()
-	var file *os.File
+	var file *win32.Pipe
 	var err error
 	for requestCtx.Err() == nil {
 		attempt := time.Now().Add(100 * time.Millisecond)
@@ -67,7 +67,7 @@ func ContainerStats(cancel stdcontext.Context, ctx *context.Context, rec *store.
 		}
 		return StatsSample{}, fmt.Errorf("connect to stats supervisor: %w", err)
 	}
-	c := &execStream{File: file}
+	c := &execStream{streamConn: file}
 	defer func() { _ = c.Close() }()
 	closeOnCancel := stdcontext.AfterFunc(requestCtx, func() { _ = c.Close() })
 	defer closeOnCancel()
