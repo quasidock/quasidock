@@ -170,7 +170,7 @@ func startAttachedRecord(ctx *context.Context, rec *store.ContainerRecord, op *s
 
 func dialAttachment(ctx *context.Context, rec *store.ContainerRecord, opts AttachOptions, supervisor win32.HANDLE) (*framedStream, attachResponse, error) {
 	deadline := time.Now().Add(execStartupTimeout)
-	var f *os.File
+	var f *win32.Pipe
 	var err error
 	for {
 		attempt := deadline
@@ -191,7 +191,7 @@ func dialAttachment(ctx *context.Context, rec *store.ContainerRecord, opts Attac
 			return nil, attachResponse{}, errors.New("container supervisor exited before attachment")
 		}
 	}
-	c := &framedStream{File: f}
+	c := &framedStream{streamConn: f}
 	fail := func(err error) (*framedStream, attachResponse, error) {
 		_ = c.Close()
 		return nil, attachResponse{}, err

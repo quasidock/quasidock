@@ -27,8 +27,8 @@ type linkRuntime struct {
 	id, runID                  string
 	job, relay                 win32.HANDLE
 	control                    *rpc.Client
-	reverse                    *os.File
-	controlChild, reverseChild *os.File
+	reverse                    *win32.Pipe
+	controlChild, reverseChild *win32.Pipe
 	listener                   *win32.PipeListener
 	backends                   map[uint16]uint16
 	note                       func(string, ...any)
@@ -37,14 +37,14 @@ type linkRuntime struct {
 	done                       chan struct{}
 	wg                         sync.WaitGroup
 	mu                         sync.Mutex
-	incoming                   map[*os.File]struct{}
+	incoming                   map[*win32.Pipe]struct{}
 }
 
 func linkPipeName(id, runID string) string {
 	return `\\.\pipe\quasidock-link-` + id + "-" + runID
 }
 
-func linkPipePair(name string) (parent, child *os.File, err error) {
+func linkPipePair(name string) (parent, child *win32.Pipe, err error) {
 	listener, err := win32.ListenPipe(name)
 	if err != nil {
 		return nil, nil, err
@@ -78,7 +78,7 @@ func prepareContainerLinks(st *store.Store, rec *store.ContainerRecord, job win3
 		store: st, id: rec.ID, runID: rec.State.RunID, job: job, note: note,
 		control: jsonrpc.NewClient(control), reverse: reverse, backends: make(map[uint16]uint16),
 		controlChild: controlChild, reverseChild: reverseChild,
-		ready: make(chan struct{}), done: make(chan struct{}), incoming: make(map[*os.File]struct{}),
+		ready: make(chan struct{}), done: make(chan struct{}), incoming: make(map[*win32.Pipe]struct{}),
 	}, nil
 }
 
@@ -137,7 +137,7 @@ func (r *linkRuntime) close() {
 	r.wg.Wait()
 }
 
-func (r *linkRuntime) duplicate(pipe *os.File) (uintptr, error) {
+func (r *linkRuntime) duplicate(pipe *win32.Pipe) (uintptr, error) {
 	var out syscall.Handle
 	err := syscall.DuplicateHandle(syscall.Handle(win32.GetCurrentProcess()), syscall.Handle(pipe.Fd()),
 		syscall.Handle(r.relay), &out, 0, false, syscall.DUPLICATE_SAME_ACCESS)
@@ -236,7 +236,7 @@ func (r *linkRuntime) serve() {
 	}
 }
 
-func (r *linkRuntime) authorize(pipe *os.File, request linkrelay.DialRequest) error {
+func (r *linkRuntime) authorize(pipe *win32.Pipe, request linkrelay.DialRequest) error {
 	source, target, err := r.store.LiveLink(request.SourceID, request.RunID, request.Alias, request.Port)
 	if err != nil {
 		return err
@@ -248,7 +248,7 @@ func (r *linkRuntime) authorize(pipe *os.File, request linkrelay.DialRequest) er
 	return nil
 }
 
-func (r *linkRuntime) serveConnection(pipe *os.File) error {
+func (r *linkRuntime) serveConnection(pipe *win32.Pipe) error {
 	if err := pipe.SetDeadline(time.Now().Add(linkrelay.Timeout)); err != nil {
 		return err
 	}

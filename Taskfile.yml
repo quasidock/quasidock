@@ -34,6 +34,12 @@ tasks:
     cmds:
       - go test -count=1 {{.CLI_ARGS}} ./...
 
+  # Requires gcc with mingw-w64 toolchain installed
+  test:race:
+    desc: Run all Go tests with race detection enabled
+    cmds:
+      - go test -race -count=1 {{.CLI_ARGS}} ./...
+
   fmt:
     desc: Format Go source files
     cmds:
