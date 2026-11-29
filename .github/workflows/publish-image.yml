@@ -32,6 +32,10 @@ jobs:
         with:
           name: publish-programs
           path: out/bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: publish-plan
+          path: out/plan
       - name: Seed BusyBox sources from GHCR
         env:
           QUASIDOCK_REGISTRY_USERNAME: ${{ github.actor }}
@@ -43,9 +47,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out/dependencies out/reports out/logs
-          # Root images have no dependency reports yet. Download only reports
-          # actually required by this recipe, so failed downloads never hide.
-          out/bin/quasidock-publish.exe dependencies "$PUBLISH_RECIPE" >out/dependencies.txt
+          # Dependencies outside the plan use their committed digest pins.
+          out/bin/quasidock-publish.exe dependencies out/plan/plan.json "$PUBLISH_RECIPE" >out/dependencies.txt
           while IFS= read -r id; do
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "publish-report-$id" --dir "out/dependencies/$id"
           done <out/dependencies.txt
@@ -57,7 +60,7 @@ jobs:
           QUASIDOCK_REGISTRY_PASSWORD: ${{ github.token }}
         run: |
           work=$(cygpath -w "$RUNNER_TEMP/prepared")
-          out/bin/quasidock-publish.exe prepare "$PUBLISH_RECIPE" out/dependencies "$work" out/prepared.txt
+          out/bin/quasidock-publish.exe prepare out/plan/plan.json "$PUBLISH_RECIPE" out/dependencies "$work" out/prepared.txt
           cat out/prepared.txt >>"$GITHUB_OUTPUT"
           recipe=$(sed -n 's/^recipe=//p' out/prepared.txt | tr -d '\r')
           # Native Windows children can deadlock on Git Bash's tee pipe.

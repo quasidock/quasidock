@@ -2,13 +2,21 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/quasidock/quasidock/internal/catalog"
+	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/publishing"
+	"github.com/quasidock/quasidock/internal/store"
+	"github.com/quasidock/quasidock/internal/testregistry"
 )
 
 func TestPublicationPatchApplies(t *testing.T) {
@@ -68,10 +76,16 @@ func TestPrepareAndCollectRefreshPinsInOneRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan, err := publishing.Select([]publishing.Recipe{dep, app}, commit, tag, "", publishing.Baseline{}, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(plan)
+	write("plan.json", encoded)
 	depReport := publishing.Report{Recipe: dep.File, ID: dep.ID, Version: dep.Version, Digest: fresh, Commit: commit, Tag: tag, Registry: publishing.Registry, RecipeJSON: depBytes}
-	encoded, _ := json.Marshal(depReport)
+	encoded, _ = json.Marshal(depReport)
 	write("reports/go.report.json", encoded)
-	if err := run([]string{"prepare", "app.json", "reports", "prepared", "prepared.txt"}); err != nil {
+	if err := run([]string{"prepare", "plan.json", "app.json", "reports", "prepared", "prepared.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	prepared, err := os.ReadFile("prepared/recipes/app.json")
@@ -88,7 +102,7 @@ func TestPrepareAndCollectRefreshPinsInOneRun(t *testing.T) {
 	appReport := publishing.Report{Recipe: app.File, ID: app.ID, Version: app.Version, Digest: old, Commit: commit, Tag: tag, Registry: publishing.Registry, RecipeJSON: prepared, Pins: preparedApp.Pins}
 	encoded, _ = json.Marshal(appReport)
 	write("reports/app.report.json", encoded)
-	if err := run([]string{"collect", "reports", "result"}); err != nil {
+	if err := run([]string{"collect", "plan.json", "reports", "result"}); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := os.ReadFile("result/recipes/app.json")
@@ -103,16 +117,141 @@ func TestPrepareAndCollectRefreshPinsInOneRun(t *testing.T) {
 	if err != nil || string(unchanged) != string(appBytes) {
 		t.Fatal("publication changed the checked-out recipe")
 	}
-	if err := run([]string{"collect", "bootstrap", "reports", "result"}); err == nil {
-		t.Fatal("accepted a separate bootstrap mode")
+	if err := run([]string{"collect", "missing-plan.json", "reports", "result"}); err == nil {
+		t.Fatal("accepted collection without the frozen plan")
 	}
 	if err := os.Remove("reports/app.report.json"); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"collect", "reports", "incomplete"}); err == nil {
+	if err := run([]string{"collect", "plan.json", "reports", "incomplete"}); err == nil {
 		t.Fatal("accepted incomplete publication")
 	}
 	if _, err := os.Stat("incomplete"); !os.IsNotExist(err) {
 		t.Fatal("incomplete publication wrote release inputs")
+	}
+}
+
+func TestPromotionRetryAndCatalogBaseline(t *testing.T) {
+	fixture := testregistry.New()
+	t.Cleanup(fixture.Close)
+	var interrupt atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if interrupt.Load() && r.Method == http.MethodPut && r.URL.Path == "/v2/images/app/manifests/latest" {
+			http.Error(w, "interrupted promotion", http.StatusForbidden)
+			return
+		}
+		fixture.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	namespace := strings.TrimPrefix(server.URL, "http://") + "/images"
+	st, err := store.Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := catalog.PushEntries(st, namespace, nil, "latest", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := publishing.Recipe{ID: "app", Version: "1"}
+	data, err := json.Marshal(oci.Manifest{SchemaVersion: 2, MediaType: oci.MediaTypeManifest, Layers: []oci.Descriptor{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fixture.PutManifest("images/app", "ci-1", data)
+	entries := []catalog.Entry{{ID: app.ID, Version: app.Version, Manifest: digest}, {ID: "retained", Version: "1", Manifest: digest}}
+	annotations := map[string]string{publishing.BaselineAnnotation: `{"commit":"example"}`}
+	staged, err := catalog.PushEntries(st, namespace, entries, "ci-1", annotations, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := catalogRegistry(namespace, "pull,push")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := reg.FetchManifestRef("ci-1")
+	if err != nil || candidate.Digest != staged {
+		t.Fatalf("wrong staged catalog digest: %+v %v", candidate, err)
+	}
+	p := publishing.Plan{BaseDigest: previous}
+	reports := map[string]publishing.Report{app.ID: {Digest: digest}}
+	ordered := []publishing.Recipe{app, {ID: "retained", Version: "1"}}
+	interrupt.Store(true)
+	if err := promote(reg, namespace, p, ordered, reports, candidate); err == nil {
+		t.Fatal("promotion succeeded despite a failed image tag")
+	}
+	old, err := reg.FetchManifestRef("latest")
+	if err != nil || old.Digest != previous {
+		t.Fatalf("an interrupted promotion advanced the catalog: %+v %v", old, err)
+	}
+	interrupt.Store(false)
+	if err := promote(reg, namespace, p, ordered, reports, candidate); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := reg.FetchManifestRef("latest")
+	if err != nil || latest.Digest != staged {
+		t.Fatalf("promotion did not write the exact stage bytes: %+v %v", latest, err)
+	}
+	cat, metadata, err := catalog.ReadManifest(st, reg, latest)
+	if err != nil || len(cat.Apps) != 2 || metadata[publishing.BaselineAnnotation] != annotations[publishing.BaselineAnnotation] {
+		t.Fatalf("catalog lost images or metadata: %+v %+v %v", cat, metadata, err)
+	}
+	if loaded, err := catalog.Load(st, namespace, false); err != nil || len(loaded.Catalog.Apps) != 2 {
+		t.Fatalf("the existing catalog reader failed: %+v %v", loaded, err)
+	}
+	imageWrites := fixture.Count("PUT /v2/images/app/manifests/")
+	if err := promote(reg, namespace, p, ordered, reports, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.PushEntries(st, namespace, entries, "latest", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := promote(reg, namespace, p, ordered, reports, candidate); err == nil {
+		t.Fatal("a stale retry accepted a newer catalog")
+	}
+	if fixture.Count("PUT /v2/images/app/manifests/") != imageWrites || fixture.Count("PUT /v2/images/retained/manifests/") != 0 {
+		t.Fatal("retry overwrote live or carried-forward image tags")
+	}
+}
+
+func TestChangedPathsUseThePublishedCommit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := git("init", "--quiet"); err != nil {
+		t.Fatal(err)
+	}
+	commit := func(message string) string {
+		t.Helper()
+		if _, err := git("add", "--all"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--no-gpg-sign", "-m", message); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := git("rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(sha))
+	}
+	if err := os.Mkdir("recipes", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("recipes/old name.patch", []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := commit("published")
+	if err := os.Rename("recipes/old name.patch", "recipes/new name.patch"); err != nil {
+		t.Fatal(err)
+	}
+	commit("recipe input rename from a superseded push")
+	if err := os.WriteFile("README.md", []byte("documentation\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	head := commit("documentation")
+	paths, err := changedPaths(base, head)
+	if err != nil || !slices.Equal(paths, []string{"README.md", "recipes/new name.patch", "recipes/old name.patch"}) {
+		t.Fatalf("diff lost unpublished or renamed inputs: %v %v", paths, err)
+	}
+	if _, err := changedPaths(head, base); err == nil {
+		t.Fatal("accepted a publication from before the published commit")
 	}
 }

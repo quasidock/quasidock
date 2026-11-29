@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/quasidock/quasidock/internal/catalog"
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/publishing"
@@ -45,7 +44,7 @@ func command(args ...string) ([]byte, error) {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: quasidock-publish generate|seed-busybox|prepare|record|collect|catalog|verify|promote|verify-release")
+		return fmt.Errorf("usage: quasidock-publish generate|plan|dependencies|seed-busybox|prepare|record|collect|catalog|verify|promote|verify-release")
 	}
 	recipes, err := publishing.Load(".")
 	if err != nil {
@@ -65,20 +64,6 @@ func run(args []string) error {
 			return nil
 		}
 		return os.WriteFile(path, want, 0644)
-	}
-	if args[0] == "dependencies" {
-		if len(args) != 2 {
-			return fmt.Errorf("dependencies RECIPE")
-		}
-		for _, r := range recipes {
-			if r.File == args[1] {
-				for _, p := range r.Pins {
-					fmt.Println(p.ID)
-				}
-				return nil
-			}
-		}
-		return fmt.Errorf("recipe is not allowlisted: %s", args[1])
 	}
 	if args[0] == "seed-busybox" {
 		if len(args) > 2 {
@@ -105,7 +90,7 @@ func run(args []string) error {
 		return fmt.Errorf("busybox is not in the publish allowlist")
 	}
 	commit, tag := os.Getenv("GITHUB_SHA"), "ci-"+os.Getenv("GITHUB_RUN_ID")
-	if len(commit) != 40 || tag == "ci-" || !registry.IsValidTag(tag) {
+	if !validCommit(commit) || tag == "ci-" || !registry.IsValidTag(tag) {
 		return fmt.Errorf("GITHUB_SHA and GITHUB_RUN_ID must identify the publishing run")
 	}
 	find := func(file string) (publishing.Recipe, error) {
@@ -116,7 +101,42 @@ func run(args []string) error {
 		}
 		return publishing.Recipe{}, fmt.Errorf("recipe %q is not allowlisted", file)
 	}
+	loadPlan := func(path string) (publishing.Plan, error) {
+		var p publishing.Plan
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return p, err
+		}
+		if err := json.Unmarshal(data, &p); err != nil {
+			return p, err
+		}
+		return p, p.Check(recipes, commit, tag)
+	}
 	switch args[0] {
+	case "plan":
+		if len(args) != 3 || (args[1] != "auto" && args[1] != "full") {
+			return fmt.Errorf("plan auto|full OUTDIR")
+		}
+		return planRun(recipes, commit, tag, args[2], args[1] == "full")
+	case "dependencies":
+		if len(args) != 3 {
+			return fmt.Errorf("dependencies PLAN RECIPE")
+		}
+		p, e := loadPlan(args[1])
+		if e != nil {
+			return e
+		}
+		r, e := find(args[2])
+		if e != nil {
+			return e
+		}
+		if _, selected := p.Selected[r.ID]; !selected {
+			return fmt.Errorf("%s is not selected", r.File)
+		}
+		for _, id := range p.Dependencies(r) {
+			fmt.Println(id)
+		}
+		return nil
 	case "verify-image":
 		if len(args) != 2 {
 			return fmt.Errorf("verify-image REPORT")
@@ -136,46 +156,45 @@ func run(args []string) error {
 		if rp.ID != r.ID || rp.Version != r.Version || rp.Commit != commit || rp.Tag != tag || rp.Registry != publishing.Registry {
 			return fmt.Errorf("candidate report belongs to another publishing run")
 		}
-		ctx := context.New()
-		root := os.Getenv("QUASIDOCK_HOME")
-		if root == "" {
-			return fmt.Errorf("set QUASIDOCK_HOME")
-		}
-		ctx.Store, e = store.Open(root, false, "")
+		st, e := publishingStore()
 		if e != nil {
 			return e
 		}
 		if strings.TrimSpace(trust.QuasidockPublicKey) == "" {
 			return fmt.Errorf("configure the Quasidock public key")
 		}
-		return verify(ctx, rp, false)
+		return verify(st, rp)
 	case "prepare":
-		if len(args) != 5 {
-			return fmt.Errorf("prepare RECIPE REPORTS WORKDIR OUTPUT")
+		if len(args) != 6 {
+			return fmt.Errorf("prepare PLAN RECIPE REPORTS WORKDIR OUTPUT")
 		}
-		r, e := find(args[1])
+		p, e := loadPlan(args[1])
 		if e != nil {
 			return e
 		}
-		reports, e := publishing.ReadReports(args[2])
+		r, e := find(args[2])
 		if e != nil {
 			return e
 		}
-		data, e := publishing.Prepare(r, reports, commit, tag)
+		reports, e := publishing.ReadReports(args[3])
 		if e != nil {
 			return e
 		}
-		if e = copyTree("recipes", filepath.Join(args[3], "recipes")); e != nil {
+		data, e := p.Prepare(r, recipes, reports)
+		if e != nil {
 			return e
 		}
-		path, e := filepath.Abs(filepath.Join(args[3], "recipes", r.File))
+		if e = copyTree("recipes", filepath.Join(args[4], "recipes")); e != nil {
+			return e
+		}
+		path, e := filepath.Abs(filepath.Join(args[4], "recipes", r.File))
 		if e != nil {
 			return e
 		}
 		if e = os.WriteFile(path, data, 0644); e != nil {
 			return e
 		}
-		return os.WriteFile(args[4], []byte("recipe="+path+"\nid="+r.ID+"\n"), 0644)
+		return os.WriteFile(args[5], []byte("recipe="+path+"\nid="+r.ID+"\n"), 0644)
 	case "record":
 		if len(args) != 4 {
 			return fmt.Errorf("record RECIPE PREPARED REPORTDIR")
@@ -230,155 +249,74 @@ func run(args []string) error {
 		}
 		fmt.Printf("digest=%s\n", report.Digest)
 		return nil
-	case "collect":
-		if len(args) != 3 {
-			return fmt.Errorf("collect REPORTS OUTDIR")
+	case "collect", "catalog", "verify", "promote", "verify-release":
+		if len(args) != 4 {
+			return fmt.Errorf("%s PLAN REPORTS OUTDIR", args[0])
 		}
-		reports, e := publishing.ReadReports(args[1])
+		p, e := loadPlan(args[1])
 		if e != nil {
 			return e
 		}
-		if e = publishing.Validate(recipes, reports, commit, tag); e != nil {
-			return e
+		if !p.Changed() {
+			return fmt.Errorf("nothing to publish")
 		}
-		if e = os.MkdirAll(filepath.Join(args[2], "recipes"), 0755); e != nil {
-			return e
-		}
-		var patch, summary strings.Builder
-		fmt.Fprintf(&summary, "# Publication %s\n\nSource commit: `%s`.\n\n", tag, commit)
-		for _, r := range recipes {
-			rp := reports[r.ID]
-			if e = os.WriteFile(filepath.Join(args[2], "recipes", r.File), rp.RecipeJSON, 0644); e != nil {
-				return e
-			}
-			fmt.Fprintf(&summary, "- `%s:%s` → `%s`\n", r.ID, r.Version, rp.Digest)
-			if string(r.Bytes) != string(rp.RecipeJSON) {
-				patch.WriteString(fullPatch("recipes/"+r.File, r.Bytes, rp.RecipeJSON))
-			}
-		}
-		summary.WriteString("\nThis run verifies anonymous access and promotes the signed candidates to version/latest tags, with the catalog last. New packages must be public under https://github.com/orgs/quasidock/packages for anonymous verification to pass.\n\nThe recipes/ directory contains the exact published inputs. If pins.patch is nonempty, review and commit it to synchronize source recipes before running Reproduce; another publication run is not required.\n")
-		if e = os.WriteFile(filepath.Join(args[2], "pins.patch"), []byte(patch.String()), 0644); e != nil {
-			return e
-		}
-		if e = os.WriteFile(filepath.Join(args[2], "summary.md"), []byte(summary.String()), 0644); e != nil {
-			return e
-		}
-		return writeJSON(filepath.Join(args[2], "images.json"), reports)
-	case "catalog", "verify", "promote", "verify-release":
-		if len(args) < 2 {
-			return fmt.Errorf("%s REPORTS [TAG]", args[0])
-		}
-		reports, e := publishing.ReadReports(args[1])
+		reports, e := publishing.ReadReports(args[2])
 		if e != nil {
 			return e
 		}
-		// Staging, verification and promotion all use the same complete set of
-		// recipes prepared from this run's dependency results.
-		if e = publishing.Validate(recipes, reports, commit, tag); e != nil {
+		if e = p.ValidateReports(recipes, reports); e != nil {
 			return e
 		}
-		ctx := context.New()
-		root := os.Getenv("QUASIDOCK_HOME")
-		if root == "" {
-			return fmt.Errorf("set QUASIDOCK_HOME to an isolated publishing store")
-		}
-		ctx.Store, e = store.Open(root, false, "")
+		ordered, e := publishing.Order(recipes)
 		if e != nil {
 			return e
 		}
-		var refs []string
-		for _, r := range recipes {
-			refs = append(refs, reports[r.ID].Ref())
+		if args[0] == "collect" {
+			return collect(p, ordered, reports, args[3])
 		}
-		if args[0] == "catalog" {
-			if len(args) != 3 || args[2] != tag {
-				return fmt.Errorf("candidate catalog tag must be %s", tag)
-			}
-			return catalog.PushRefs(ctx.Store, publishing.Registry, refs, tag, false)
+		st, e := publishingStore()
+		if e != nil {
+			return e
 		}
-		if strings.TrimSpace(trust.QuasidockPublicKey) == "" {
-			return fmt.Errorf("configure internal/trust/quasidock.pub before publishing")
-		}
-		for _, r := range recipes {
-			rp := reports[r.ID]
-			if e = verify(ctx, rp, args[0] == "verify-release"); e != nil {
-				return e
-			}
-		}
-		if args[0] == "promote" {
-			for _, r := range recipes {
-				rp := reports[r.ID]
-				ref, e := registry.ParseReference(rp.Ref())
-				if e != nil {
-					return e
-				}
-				reg, e := registry.New(ref, "pull,push", false)
-				if e != nil {
-					return e
-				}
-				m, e := reg.FetchManifest()
-				if e != nil {
-					return e
-				}
-				for _, t := range []string{rp.Version, "latest"} {
-					if e = reg.PushManifest(t, m.Bytes); e != nil {
-						return fmt.Errorf("promotion stopped at %s:%s; earlier tags may be promoted; retry this run: %w", rp.ID, t, e)
-					}
-					fmt.Printf("promoted %s:%s %s\n", rp.ID, t, rp.Digest)
-				}
-			}
-			return catalog.PushRefs(ctx.Store, publishing.Registry, refs, "latest", false)
-		}
-		if args[0] == "verify-release" {
-			cat, e := catalog.Load(ctx.Store, publishing.Registry, false)
-			if e != nil {
-				return e
-			}
-			if len(cat.Catalog.Apps) != len(recipes) {
-				return fmt.Errorf("catalog does not contain the complete release")
-			}
-			for _, entry := range cat.Catalog.Apps {
-				rp, ok := reports[entry.ID]
-				if !ok || entry.Manifest != rp.Digest || entry.Version != rp.Version {
-					return fmt.Errorf("catalog entry %s does not match release", entry.ID)
-				}
-			}
-		}
-		return nil
+		return release(args[0], st, p, ordered, reports, args[3])
 	default:
 		return fmt.Errorf("unknown operation %q", args[0])
 	}
 }
 
-func verify(ctx *context.Context, r publishing.Report, release bool) error {
-	ref, err := registry.ParseReference(r.Ref())
+func verifySignedImage(st *store.Store, id, version, digest string) (*registry.Registry, error) {
+	if strings.TrimSpace(trust.QuasidockPublicKey) == "" {
+		return nil, fmt.Errorf("configure the Quasidock public key")
+	}
+	reg, err := imageRegistry(publishing.Registry, id, digest, "pull")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	reg, err := registry.New(ref, "pull", false)
+	ref := reg.Ref
+	info, err := remote.FetchInfo(st, publishing.Registry, ref.String(), false)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	resolved, err := remote.ResolveImage(reg, ref, "")
+	if info.Index != nil || info.ManifestDigest != digest || info.Manifest.SchemaVersion != 2 || info.Manifest.MediaType != oci.MediaTypeManifest {
+		return nil, fmt.Errorf("invalid application manifest for %s", ref)
+	}
+	if info.Config.ID != id || info.Config.Version != version {
+		return nil, fmt.Errorf("%s has the wrong config", ref)
+	}
+	sig, err := remote.CheckSignature(st, reg, ref, nil, digest)
 	if err != nil {
-		return err
-	}
-	if resolved.Manifest.SchemaVersion != 2 || resolved.Manifest.MediaType != oci.MediaTypeManifest {
-		return fmt.Errorf("invalid application manifest for %s", r.ID)
-	}
-	info, err := remote.FetchInfo(ctx.Store, publishing.Registry, r.Ref(), false)
-	if err != nil {
-		return err
-	}
-	if info.Config.ID != r.ID || info.Config.Version != r.Version {
-		return fmt.Errorf("%s has the wrong config", r.ID)
-	}
-	sig, err := remote.CheckSignature(ctx.Store, reg, ref, nil, r.Digest)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	if sig.Kind != remote.SigSigned {
-		return fmt.Errorf("%s has no valid Quasidock signature", r.ID)
+		return nil, fmt.Errorf("%s has no valid Quasidock signature", ref)
+	}
+	return reg, nil
+}
+
+func verify(st *store.Store, r publishing.Report) error {
+	reg, err := verifySignedImage(st, r.ID, r.Version, r.Digest)
+	if err != nil {
+		return err
 	}
 	tag, _ := oci.SourcesTag(r.Digest)
 	source, err := reg.FetchManifestRef(tag)
@@ -392,7 +330,7 @@ func verify(ctx *context.Context, r publishing.Report, release bool) error {
 	if m.SchemaVersion != 2 || m.MediaType != oci.MediaTypeManifest || m.Config.MediaType != oci.MediaTypeSourcesConfig {
 		return fmt.Errorf("invalid source artifact for %s", r.ID)
 	}
-	tmp := ctx.Store.TmpPath("source-config")
+	tmp := st.TmpPath("source-config")
 	defer func() { _ = os.Remove(tmp) }()
 	if _, err = reg.DownloadBlob(m.Config, tmp); err != nil {
 		return err
@@ -421,17 +359,6 @@ func verify(ctx *context.Context, r publishing.Report, release bool) error {
 		}
 		if !found {
 			return fmt.Errorf("missing source %s for %s", hash, r.ID)
-		}
-	}
-	if release {
-		for _, t := range []string{r.Version, "latest"} {
-			got, e := reg.FetchManifestRef(t)
-			if e != nil {
-				return e
-			}
-			if got.Digest != resolved.Digest {
-				return fmt.Errorf("%s:%s does not match release digest", r.ID, t)
-			}
 		}
 	}
 	fmt.Println("verified", r.Ref())

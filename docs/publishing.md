@@ -4,8 +4,8 @@ The **Publish images** workflow publishes the recipes in
 `scripts/published-recipes.txt` to `ghcr.io/quasidock/quasidock`. A short pull such
 as `quasidock pull node` resolves to `ghcr.io/quasidock/quasidock/node:latest`.
 `QUASIDOCK_REGISTRY` overrides this namespace. Images in `recipes/no-publish`
-are excluded. Run the workflow manually from `dev`; other branches and forks
-cannot enter its publishing jobs. The binary Release workflow remains separate.
+are excluded. Pushes to `dev` in `quasidock/quasidock` run the workflow. The
+binary Release workflow remains separate.
 
 ## One-time setup
 
@@ -37,7 +37,7 @@ permission inheritance does not change package visibility. See GitHub's
 [GHCR authentication and repository linkage](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 and [package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
 
-## Publish images in one run
+## Publish recipe changes
 
 BusyBox needs a hash-checked source seed before starting the full graph; see the
 source seed procedure below. When the new namespace has no seed yet, CI can
@@ -46,71 +46,81 @@ CI reads only that source into each build store and the temporary suites'
 download caches, without requesting frippery.org or pulling the mirror's
 executable layers.
 
-Dispatch **Publish images** from `dev`. There is no mode to choose:
+After installing the incremental workflow, dispatch one full publish from `dev`
+to establish the publishing baseline. Use the same command after changing the
+builder or Go toolchain when you want to rebuild the entire allowlist.
 
 ```bash
-gh workflow run publish.yml --repo quasidock/quasidock --ref dev
+gh workflow run publish.yml --repo quasidock/quasidock --ref dev -f scope=full
 ```
 
-Each recipe job waits for its dependencies, copies the recipe tree into runner
-temporary storage, updates its dependency pins from their verified build reports,
-and builds the copied recipe. Builds never change the checked-out recipes or push
-commits. The generated graph currently has nine dependency levels; independent
-images build concurrently in separate Windows jobs.
+On each push, the planner compares `dev` with the source commit in
+`catalog:latest`. It selects new recipes, changed recipes, recipes with changed
+local source files or build contexts, and their transitive dependents. Use the
+run summary to see which recipes it selected and why. A documentation-only or
+builder-only push skips the builds and promotion. Removing an allowlist entry
+updates the catalog while retaining the image's existing registry tags.
+
+Each selected job waits for any selected dependencies, then refreshes those
+pins from their verified build reports in a temporary copy of the recipe tree.
+For other dependencies, it uses the committed version and digest. The planner
+verifies those pinned images and their signatures anonymously before building.
+Independent images build concurrently in separate Windows jobs.
 
 Workers push `ghcr.io/quasidock/quasidock/APP:ci-RUN_ID`, source artifacts under
 `sha256-DIGEST.sources`, and signatures under `sha256-DIGEST.sig`. They smoke-test
 the candidates in fresh stores using the repository token, so newly created
 packages can be inspected before they are public. The final job publishes a
-candidate catalog under `catalog:ci-RUN_ID`, then anonymously verifies the complete
-set of signatures and source artifacts before promotion.
+complete candidate catalog under `catalog:ci-RUN_ID`. It carries forward
+unchanged entries by digest and verifies their public tags along with the
+candidate catalog, signatures, and source artifacts.
 
-The same run then promotes exact candidate manifest bytes to each image's version
-and `latest` tags and publishes `catalog:latest` last. It verifies the release tags,
-checks pins against the exact prepared recipes, and searches the published catalog.
-A successful workflow means both preparation and promotion completed.
+The same run promotes exact candidate manifest bytes to the selected images'
+version and `latest` tags and publishes `catalog:latest` last. It verifies the
+release tags, checks pins against the exact prepared recipes, and searches the
+published catalog.
 
 New GHCR packages must be public before the anonymous check can pass. Open
 [the organization's package settings](https://github.com/orgs/quasidock/packages),
 make new image packages and `catalog` public, and check their repository association.
 If this blocks the final job, make the packages public and rerun the failed jobs
-of the same workflow run. No second publication mode or separate workflow dispatch
-is needed.
+of the same workflow run to reuse its plan and build reports.
 
 ### Synchronize source pins after publication
 
-Download the `publishing-result` artifact. It contains `pins.patch`, `images.json`,
-`summary.md`, and a `recipes/` directory with the exact prepared recipes used for
-the release. Individual reports and build logs are retained separately.
+Download the `publishing-result` artifact for `pins.patch`, `images.json`,
+`summary.md`, the staged catalog digest, and the exact prepared recipes for the
+images built in the run. The summary also records the carried-forward images.
+The frozen plan, individual reports, and build logs are retained separately.
 
 When `pins.patch` is nonempty, review it, apply it with `git apply --check pins.patch`
 followed by `git apply pins.patch`, and commit it. This synchronizes checked-in
 recipes with the already-published images so Reproduce can rebuild the same digests.
-An empty patch requires no commit. Pin updates happen in the build copies during
-the publication run and do not block promotion on a manual commit.
+An empty patch requires no commit. When a push only applies the reviewed patch,
+the planner recognizes the prepared recipe hashes and skips the builds.
 
 Signing occurs only after building, and the supplied key must match the bundled
 public key. The final job requires a complete, consistent result set from the same
 source revision and run. Tags may move; digest references do not. No timestamps or
 per-run annotations are added to application manifests.
 
-Promotion across packages is not atomic. An interrupted promotion reports where
-it stopped; rerun the failed jobs for the same source revision. Already-uploaded
-blobs and signatures are reusable. Candidate tags and artifacts are retained for
-inspection; this workflow does not delete package versions.
+If promotion stops partway through updating the image tags, rerun the failed jobs
+to reuse the exact staged digests. If a newer publication has replaced the
+original catalog, run an incremental publish from the current `dev` head.
+
+```bash
+gh workflow run publish.yml --repo quasidock/quasidock --ref dev -f scope=auto
+```
 
 After synchronizing any changed pins, run **Reproduce**. Its grouped builds
 compare independent build digests with published images, and its suites exercise
-the applications. Release 0.8 only after this verification and package setup.
-The Release workflow checks the bundled key and anonymous published pins before
-packaging the new default registry.
+the applications. The Release workflow checks the bundled key and anonymous
+published pins before packaging Quasidock.
 
 Reproduce's `pins` job runs before the downloaded-application jobs. A missing or
 private release stops that job and leaves the Windows build and application suites
 skipped; the local image and container integration job still runs independently.
-Reproduce only verifies; it cannot create missing release tags. Historical
-bootstrap runs staged candidates without promoting them. New Publish images runs
-perform preparation and promotion together.
+Use Publish images to create missing release tags.
 
 ## Local maintenance and verification
 
@@ -212,6 +222,10 @@ The existing `scripts/publish.sh` still supports local publishing. Its
 moving release tags. `scripts/sign-images.sh --images IMAGE...` signs exact
 candidate references. `quasidock-publish` is a repository tool, not a shipped
 application command.
+
+Use the workflow for the public namespace so `catalog:latest` keeps its
+publishing baseline. Use `QUASIDOCK_REGISTRY` to select a separate namespace for
+local publication.
 
 `push --sources` stores hash-checked downloaded source files and vendor archives.
 Local source files and directory snapshots remain in source control. When an
