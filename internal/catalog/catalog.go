@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -143,22 +144,30 @@ func Push(st *store.Store, envRegistry string, ids []string, verbose bool) error
 
 // PushRefs publishes a catalog from exact image references, including staged digests.
 func PushRefs(st *store.Store, envRegistry string, refs []string, tag string, verbose bool) error {
-	seen := make(map[string]bool)
-	var entries []Entry
+	entries := make([]Entry, 0, len(refs))
 
 	for _, ref := range refs {
 		info, err := remote.FetchInfo(st, envRegistry, ref, verbose)
 		if err != nil {
 			return err
 		}
-		id := info.Config.ID
-		lower := strings.ToLower(id)
+		entries = append(entries, EntryOf(info))
+	}
+	_, err := PushEntries(st, envRegistry, entries, tag, nil, verbose)
+	return err
+}
+
+// PushEntries writes a catalog built from already-resolved images and returns
+// the digest of the manifest it wrote.
+func PushEntries(st *store.Store, envRegistry string, entries []Entry, tag string, annotations map[string]string, verbose bool) (string, error) {
+	entries = append([]Entry{}, entries...)
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		lower := strings.ToLower(entry.ID)
 		if seen[lower] {
-			return fmt.Errorf("%s is named twice", id)
+			return "", fmt.Errorf("%s is named twice", entry.ID)
 		}
 		seen[lower] = true
-
-		entries = append(entries, EntryOf(info))
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -167,7 +176,7 @@ func PushRefs(st *store.Store, envRegistry string, refs []string, tag string, ve
 
 	target, err := remote.Resolve(envRegistry, Name+":"+tag)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	cat := Catalog{
@@ -177,22 +186,22 @@ func PushRefs(st *store.Store, envRegistry string, refs []string, tag string, ve
 
 	reg, err := registry.New(target.Ref, "pull,push", verbose)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	data, err := json.MarshalIndent(cat, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	configDesc, err := st.PutBlob(data, MediaType)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	blobPath := st.BlobPath(oci.DigestHex(configDesc.Digest))
 	if err := remote.UploadIfMissing(st, reg, configDesc, blobPath, "", verbose); err != nil {
-		return err
+		return "", err
 	}
 
 	manifest := oci.Manifest{
@@ -205,19 +214,22 @@ func PushRefs(st *store.Store, envRegistry string, refs []string, tag string, ve
 			"org.opencontainers.image.description": fmt.Sprintf("The %d apps in %s, for `quasidock search`", len(entries), cat.Registry),
 		},
 	}
+	for key, value := range annotations {
+		manifest.Annotations[key] = value
+	}
 	mBytes, err := json.Marshal(manifest)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := reg.PushManifest(tag, mBytes); err != nil {
-		return err
+		return "", err
 	}
 
 	if verbose {
 		fmt.Fprintf(os.Stderr, "pushed the catalog of %d app(s) to %s\n", len(entries), target.Ref)
 	}
-	return nil
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(mBytes)), nil
 }
 
 type Loaded struct {
@@ -277,41 +289,63 @@ func fetchCatalog(st *store.Store, target remote.Target, cachedDigest string, ca
 		return nil, err
 	}
 
-	cls, err := remote.Classify(target.Ref, m.Bytes)
+	manifest, err := catalogManifest(reg.Ref, m.Bytes)
+	if err != nil {
+		return nil, err
+	}
+
+	nowSec := time.Now().Unix()
+	if cachedDigest != "" && strings.HasPrefix(cachedDigest, manifest.Config.Digest) {
+		if data, err := os.ReadFile(cachedPath); err == nil {
+			_ = os.WriteFile(digestPath, []byte(fmt.Sprintf("%s %d", manifest.Config.Digest, nowSec)), 0644)
+			return data, nil
+		}
+	}
+	data, err := downloadCatalog(st, reg, manifest.Config)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.WriteFile(cachedPath, data, 0644)
+	_ = os.WriteFile(digestPath, []byte(fmt.Sprintf("%s %d", manifest.Config.Digest, nowSec)), 0644)
+	return data, nil
+}
+
+// ReadManifest loads the catalog for the supplied manifest without a cache
+// fallback. Publication uses this to verify exactly what the registry served.
+func ReadManifest(st *store.Store, reg *registry.Registry, m registry.Manifest) (Catalog, map[string]string, error) {
+	manifest, err := catalogManifest(reg.Ref, m.Bytes)
+	if err != nil {
+		return Catalog{}, nil, err
+	}
+	data, err := downloadCatalog(st, reg, manifest.Config)
+	if err != nil {
+		return Catalog{}, nil, err
+	}
+	cat, err := parseCatalog(reg.Ref.String(), data)
+	return cat, manifest.Annotations, err
+}
+
+func catalogManifest(ref registry.Reference, data []byte) (*oci.Manifest, error) {
+	cls, err := remote.Classify(ref, data)
 	if err != nil {
 		return nil, err
 	}
 	if cls.IsIndex || cls.Image == nil {
-		return nil, fmt.Errorf("%s is not a single image", target.Ref)
+		return nil, fmt.Errorf("%s is not a single image", ref)
 	}
 	if cls.Image.Config.MediaType != MediaType {
-		return nil, fmt.Errorf("%s isn't a quasidock catalog (its config type is %s)", target.Ref, cls.Image.Config.MediaType)
+		return nil, fmt.Errorf("%s isn't a quasidock catalog (its config type is %s)", ref, cls.Image.Config.MediaType)
 	}
+	return cls.Image, nil
+}
 
-	nowSec := time.Now().Unix()
-	if cachedDigest != "" && strings.HasPrefix(cachedDigest, cls.Image.Config.Digest) {
-		if data, err := os.ReadFile(cachedPath); err == nil {
-			_ = os.WriteFile(digestPath, []byte(fmt.Sprintf("%s %d", cls.Image.Config.Digest, nowSec)), 0644)
-			return data, nil
-		}
-	}
-
+func downloadCatalog(st *store.Store, reg *registry.Registry, config oci.Descriptor) ([]byte, error) {
 	tmpPath := st.TmpPath("catalog")
 	defer func() { _ = os.Remove(tmpPath) }()
-
-	_, err = reg.DownloadBlob(cls.Image.Config, tmpPath)
-	if err != nil {
+	if _, err := reg.DownloadBlob(config, tmpPath); err != nil {
 		return nil, err
 	}
-
-	bytes, err := os.ReadFile(tmpPath)
-	if err != nil {
-		return nil, err
-	}
-
-	_ = os.WriteFile(cachedPath, bytes, 0644)
-	_ = os.WriteFile(digestPath, []byte(fmt.Sprintf("%s %d", cls.Image.Config.Digest, nowSec)), 0644)
-	return bytes, nil
+	return os.ReadFile(tmpPath)
 }
 
 func parseCatalog(source string, data []byte) (Catalog, error) {
