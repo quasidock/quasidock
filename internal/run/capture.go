@@ -31,7 +31,7 @@ func BeginCapture(ctx *context.Context, rec *store.ContainerRecord) (*CaptureLea
 	if err != nil {
 		return nil, err
 	}
-	c := &execStream{File: f}
+	c := &execStream{streamConn: f}
 	fail := func(err error) (*CaptureLease, error) { _ = c.Close(); return nil, err }
 	if err := c.SetDeadline(deadline); err != nil {
 		return fail(err)

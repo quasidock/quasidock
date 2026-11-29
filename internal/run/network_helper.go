@@ -73,7 +73,7 @@ func startNetworkHelper() (*networkHelper, error) {
 		win32.CloseHandle(child)
 		return nil, errors.New("Windows did not identify the elevated network helper")
 	}
-	result := make(chan *os.File)
+	result := make(chan *win32.Pipe)
 	go func() {
 		defer close(result)
 		file, err := listener.Accept()
@@ -99,7 +99,7 @@ func startNetworkHelper() (*networkHelper, error) {
 		select {
 		case file := <-result:
 			if file != nil {
-				return &networkHelper{stream: &framedStream{File: file}, process: child}, nil
+				return &networkHelper{stream: &framedStream{streamConn: file}, process: child}, nil
 			}
 		case <-tick.C:
 			if win32.WaitForSingleObject(child, 0) == win32.WAIT_TIMEOUT {
@@ -198,7 +198,7 @@ func ServeNetworkHelper(pid uint32, key string) (result error) {
 	if err := verifyNetworkSupervisor(parent); err != nil {
 		return err
 	}
-	stream := &framedStream{File: file}
+	stream := &framedStream{streamConn: file}
 	backend := &networkDriver{owner: "quasidock-" + key, parent: parent}
 	defer func() { result = errors.Join(result, backend.end()) }()
 	for {

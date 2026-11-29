@@ -125,7 +125,7 @@ func (r *attachRuntime) accept() {
 		if err != nil {
 			return
 		}
-		c := &framedStream{File: f}
+		c := &framedStream{streamConn: f}
 		r.mu.Lock()
 		if r.ending {
 			r.mu.Unlock()

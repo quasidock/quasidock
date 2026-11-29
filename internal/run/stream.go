@@ -4,17 +4,23 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"os"
 	"sync"
 	"time"
 )
 
 const maxStreamFrame = 1024 * 1024
 
+type streamConn interface {
+	io.ReadWriteCloser
+	SetDeadline(time.Time) error
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
 // framedStream serializes writes shared by output, input acknowledgements, and
 // control responses. Exec and attach retain independent message vocabularies.
 type framedStream struct {
-	*os.File
+	streamConn
 	mu sync.Mutex
 }
 

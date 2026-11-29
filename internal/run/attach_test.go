@@ -77,7 +77,7 @@ func attachTestDial(t *testing.T, id, runID string, stdin bool) (*framedStream, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &framedStream{File: f}
+	c := &framedStream{streamConn: f}
 	t.Cleanup(func() { _ = c.Close() })
 	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestAttachMalformedFramesAndBlockedIO(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := &framedStream{File: f}
+		c := &framedStream{streamConn: f}
 		t.Cleanup(func() { _ = c.Close() })
 		if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)

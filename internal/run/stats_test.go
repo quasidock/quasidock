@@ -46,7 +46,7 @@ func TestContainerStatsProtocolAndConcurrentClients(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := &execStream{File: file}
+		c := &execStream{streamConn: file}
 		_ = c.SetDeadline(time.Now().Add(time.Second))
 		data, _ := json.Marshal(request)
 		if err := c.send(statsQuery, data); err != nil {
@@ -86,7 +86,7 @@ func TestContainerStatsCancellationDuringResponse(t *testing.T) {
 		if err != nil {
 			return
 		}
-		c := &execStream{File: file}
+		c := &execStream{streamConn: file}
 		defer func() { _ = c.Close() }()
 		_, _, _ = c.receive()
 		close(accepted)

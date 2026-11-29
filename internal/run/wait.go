@@ -105,7 +105,7 @@ func subscribeWait(cancel stdcontext.Context, ctx *context.Context, rec *store.C
 		if err != nil {
 			return nil, 0, fmt.Errorf("connecting to container wait: %w", err)
 		}
-		c := &framedStream{File: file}
+		c := &framedStream{streamConn: file}
 		retry, err := waitHandshake(enroll, c, rec.State.RunID, deadline)
 		if err == nil {
 			return c, 0, nil

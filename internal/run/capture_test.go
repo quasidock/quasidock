@@ -164,7 +164,7 @@ func TestCaptureCapabilityAndRunID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &execStream{File: f}
+	c := &execStream{streamConn: f}
 	defer func() { _ = c.Close() }()
 	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)

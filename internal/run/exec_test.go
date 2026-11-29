@@ -82,7 +82,7 @@ func TestExecFrameAcknowledgement(t *testing.T) {
 				sent <- err
 				return
 			}
-			c := &execStream{File: f}
+			c := &execStream{streamConn: f}
 			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 			err = c.send(execStarted, nil)
 			_ = c.Close()
@@ -94,7 +94,7 @@ func TestExecFrameAcknowledgement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := &execStream{File: f}
+		c := &execStream{streamConn: f}
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 		kind, data, err := c.receive()
 		_ = c.Close()
@@ -161,7 +161,7 @@ func TestExecProtocolAndShutdown(t *testing.T) {
 		if err := f.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		c := &execStream{File: f}
+		c := &execStream{streamConn: f}
 		t.Cleanup(func() { _ = c.Close() })
 		return c
 	}

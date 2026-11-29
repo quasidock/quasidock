@@ -160,7 +160,7 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 	if err != nil {
 		return 1, fmt.Errorf("connecting to container exec: %w", err)
 	}
-	c := &execStream{File: file}
+	c := &execStream{streamConn: file}
 	defer func() { _ = c.Close() }()
 	if err := c.SetDeadline(deadline); err != nil {
 		return 1, err
@@ -352,7 +352,7 @@ func (r *execRuntime) start(id, runID string) error {
 			if err != nil {
 				return
 			}
-			c := &execStream{File: file}
+			c := &execStream{streamConn: file}
 			r.mu.Lock()
 			if r.closing {
 				r.mu.Unlock()
