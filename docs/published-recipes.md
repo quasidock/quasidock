@@ -1,6 +1,6 @@
 # Published recipes
 
-Seventy-seven recipes in [recipes/](../recipes) are registered for publication as
+Seventy-eight recipes in [recipes/](../recipes) are registered for publication as
 OCI images in `ghcr.io/quasidock/quasidock`, listed in dependency order in
 [published-recipes.txt](../scripts/published-recipes.txt). `quasidock search`
 queries the published catalog, and `quasidock run --rm <id>` pulls an image on
@@ -27,6 +27,7 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`golangci-lint`](../recipes/golangci-lint.json) | `2.15.0` | `golangci-lint.exe` | Go linters built from source (`from: go`, persistent caches, `soft` sandbox); registered for publication |
 | [`fzf`](../recipes/fzf.json) | `0.74.5` | `fzf.exe` | Command-line fuzzy finder |
 | [`mailpit`](../recipes/mailpit.json) | `1.34.0` | `mailpit.exe` | SMTP capture server with a web inbox and API (`smtp` on `1025`, `http` on `8025`) |
+| [`traefik`](../recipes/traefik.json) | `3.8.0` | `traefik.exe` | [Reverse proxy with container discovery](traefik.md) (`http` on `8080`, `https` on `8443`) |
 | [`zot`](../recipes/zot.json) | `2.1.23` | `zot.exe` | OCI image registry server (minimal build) |
 | [`oras`](../recipes/oras.json) | `1.3.6` | `oras.exe` | Push and pull files in OCI registries |
 | [`skopeo`](../recipes/skopeo.json) | `1.24.1` | `skopeo.exe` | Inspect and copy OCI images |
@@ -237,7 +238,7 @@ and Mondays at 03:17 UTC:
   `mounts.sh`, `ctrlc.sh`, `network.sh`, `reach.sh`, `install.sh`, the local
   `zot` registry suites (`registry.sh`, `lazy.sh`, `signing.sh`, `oci.sh`),
   `zls.sh`, `texlive.sh`, `gdal.sh`, `postgresql.sh`, `osm2pgsql.sh`,
-  `nginx.sh`, `apache.sh`, `mariadb.sh`, `erlang.sh`, `rabbitmq.sh`, `search-engines.sh`,
+  `nginx.sh`, `traefik.sh`, `apache.sh`, `mariadb.sh`, `erlang.sh`, `rabbitmq.sh`, `search-engines.sh`,
   `certs.sh`, and `matrix.sh`. Interactive GUI and `no-publish` suites
   (`gtk.sh`, `gtk3.sh`, `qt.sh`, `java.sh`, `php.sh`, `files.sh`, `chromium.sh`)
   are run manually outside CI.
