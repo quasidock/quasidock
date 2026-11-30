@@ -26,6 +26,40 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {
+		case "mitigations":
+			flags := make(map[win32.ProcessMitigationPolicy]uint32)
+			for _, policy := range []win32.ProcessMitigationPolicy{
+				win32.ProcessASLRPolicy, win32.ProcessExtensionPointDisablePolicy,
+				win32.ProcessControlFlowGuardPolicy, win32.ProcessImageLoadPolicy,
+				win32.ProcessDynamicCodePolicy, win32.ProcessSignaturePolicy,
+				win32.ProcessSystemCallDisablePolicy, win32.ProcessChildProcessPolicy,
+			} {
+				value, err := win32.ProcessMitigationFlags(win32.GetCurrentProcess(), policy)
+				if err != nil {
+					panic(err)
+				}
+				flags[policy] = value
+			}
+			if err := json.NewEncoder(os.Stdout).Encode(flags); err != nil {
+				panic(err)
+			}
+			if len(args) == 1 {
+				return
+			}
+			if args[1] == "hold" {
+				_, _ = io.Copy(io.Discard, os.Stdin)
+				return
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				panic(err)
+			}
+			child := exec.Command(exe, "mitigations")
+			child.Stdout, child.Stderr = os.Stdout, os.Stderr
+			if err := child.Run(); err != nil {
+				panic(err)
+			}
+			return
 		case "tcp-ping":
 			conn, err := net.DialTimeout("tcp4", os.ExpandEnv(args[1]), 2*time.Second)
 			if err != nil {

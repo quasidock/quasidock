@@ -155,6 +155,7 @@ type SpawnSpec struct {
 	Cwd                    string
 	Security               *win32.SECURITY_CAPABILITIES
 	Token                  win32.HANDLE
+	Mitigations            uint64
 	CreationFlags          win32.DWORD
 	BreakawayOk            bool
 	Stdio                  *[3]win32.HANDLE
@@ -489,6 +490,9 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 	if spec.PseudoConsole != 0 {
 		attrCount++
 	}
+	if spec.Mitigations != 0 {
+		attrCount++
+	}
 
 	attrs, err := win32.NewProcThreadAttributeList(attrCount)
 	if err != nil {
@@ -516,6 +520,11 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 	if spec.PseudoConsole != 0 && !attrs.SetPseudoConsole(spec.PseudoConsole) {
 		return 0, errors.New("UpdateProcThreadAttribute(PSEUDOCONSOLE) failed")
 	}
+	if spec.Mitigations != 0 {
+		if err := attrs.SetMitigations(spec.Mitigations); err != nil {
+			return 0, err
+		}
+	}
 
 	var startup win32.STARTUPINFOEXW
 
@@ -540,6 +549,9 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 		err = win32.CreateProcessEx(spec.Exe, spec.CommandLine, nil, nil, inheritHandles, flags, spec.EnvBlock, spec.Cwd, &startup, attrs, &info)
 	}
 	if err != nil {
+		if spec.Mitigations != 0 {
+			return 0, fmt.Errorf("creating process with mitigation policy %#x: %w", spec.Mitigations, err)
+		}
 		return 0, err
 	}
 	win32.CloseHandle(info.HThread)
