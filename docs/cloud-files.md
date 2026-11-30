@@ -2,7 +2,7 @@
 
 ## Current status
 
-In Quasidock 0.8.0, `quasidock pull --lazy` is implemented in two Go packages:
+In Quasidock, `quasidock pull --lazy` is implemented in two Go packages:
 
 - **[`internal/cloudfiles/cloudfiles.go`](../internal/cloudfiles/cloudfiles.go)**
   loads `cldapi.dll` dynamically (`LoadLibrary` / `GetProcAddress`) and resolves

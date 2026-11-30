@@ -42,6 +42,7 @@ func TestExecSharesMountsRegistryAndSandbox(t *testing.T) {
 				}
 			}
 			assertTerminal("run", "--rm", "-t", "--sandbox="+sandbox, app, "fixture.exe", "console-info")
+			assertContainerMitigations(t, sandbox, must(t, "run", "--rm", "--sandbox="+sandbox, app, "fixture.exe", "mitigations", "tree"))
 			must(t, "run", "-d", "--rm", "--name", name, "--sandbox="+sandbox, "-v", name+":${data}/workspace", app, "fixture.exe", "state-hold", `$HOME\..\workspace\counter`, key)
 			rec, err := st.ResolveContainer(name)
 			if err != nil {
@@ -49,6 +50,7 @@ func TestExecSharesMountsRegistryAndSandbox(t *testing.T) {
 			}
 			source := rec.Mounts[0].Source
 			assertTerminal("exec", "-t", name, "fixture.exe", "console-info")
+			assertContainerMitigations(t, sandbox, must(t, "exec", name, "fixture.exe", "mitigations", "tree"))
 			waitFile := func(path string) string {
 				t.Helper()
 				deadline := time.Now().Add(5 * time.Second)

@@ -270,9 +270,7 @@ etc.) via NTFS directory junctions inside an app's home, probes verified that
 neither recursive deletes nor ACL changes traversed through a junction into its
 target, and that sandboxes enforced target permissions across junctions.
 
-*(Feature update: Quasidock removed named user-folder permissions like
-`--filesystem=documents` and `--file` in 0.3 ([iteration 3](iteration-3.md)).
-The same NTFS junction findings now underpin Quasidock 0.7's `-v`/`--mount`
+The NTFS junction findings now underpin Quasidock 's `-v`/`--mount`
 named volumes and bind mounts in [`internal/mounts/mounts.go`](../internal/mounts/mounts.go)
 and [`internal/run/mounts.go`](../internal/run/mounts.go), tested by
 [`tests/mounts.sh`](../tests/mounts.sh) and

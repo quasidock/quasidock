@@ -1,11 +1,7 @@
 # How it works
 
 Quasidock builds and runs Windows CLI and GUI applications as standard OCI
-images stored in a per-user store without administrator rights. Desktop
-integration (command shims, file associations, and URL schemes) and
-self-update/rollback were removed in [Quasidock 0.2](iteration-2.md); recipe
-`--file`, config overrides, extensions, and user-folder junctions were removed
-in [Quasidock 0.3](iteration-3.md).
+images stored in a per-user store without administrator rights.
 
 ## Images
 
@@ -339,6 +335,25 @@ AppContainer ACLs and Windows behavior carry tradeoffs documented in
 Windows 11 26300.9550 fixed path resolution for AppContainers so Python, Zig,
 `git`, and Node work, while Windows Server 2025 still blocks opening
 `NUL` inside AppContainers.
+
+### Process mitigations
+
+New container entrypoints and `quasidock exec` commands request DEP, heap
+termination on corruption, address-space randomization, extension-point
+blocking, CFG export suppression, and remote executable-image blocking
+where Windows supports them. AppContainers keep Windows' native forced
+relocation policy. The remote-image policy also applies to descendants, so
+executables and DLLs loaded from UNC paths and mapped network drives can be
+blocked. Most of the other protections apply only to processes Quasidock
+launches directly. Upgrade the three Quasidock executables together and
+restart existing containers to apply the policies.
+
+During startup, Quasidock's CLI, host wrapper, and relay enable forced image
+relocation and restrict their own DLL loading, dynamic code, extension points,
+and non-system fonts. The relay adds restrictions on spawning children,
+loading images, and calling Win32k and supported FSCTL operations. A binary
+exits if Windows rejects a supported policy. The supervisor waits for relay
+hardening to complete before reporting the relay as available.
 
 ## Lazy pulls
 

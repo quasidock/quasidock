@@ -174,6 +174,11 @@ func host() uint32 {
 }
 
 func main() {
+	if err := process.HardenSelf(false); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "quasidock-host:", err)
+		win32.ExitProcess(process.MitigationStartupExitCode(err))
+		return
+	}
 	code := host()
 	win32.ExitProcess(code)
 }

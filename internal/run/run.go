@@ -303,6 +303,13 @@ func awaitSupervisor(ctx *context.Context, created *store.ContainerRecord, super
 			}
 			return errors.New(rec.State.Error)
 		}
+		if waitRes == win32.WAIT_OBJECT_0+1 {
+			if code, err := win32.GetExitCodeProcess(supervisor); err == nil {
+				if err := process.MitigationStartupError(uint32(code)); err != nil {
+					return fmt.Errorf("hardening container supervisor: %w", err)
+				}
+			}
+		}
 		return errors.New("container supervisor exited before container started")
 	}
 	// This is the handle returned by CreateProcess, not a PID from metadata.
@@ -542,6 +549,10 @@ func launchContainer(
 	settings := opts.Settings
 	sandbox := SandboxOf(settings, cfg.Permissions)
 	WarnUnsupported(cfg, sandbox, ctx.Note)
+	mitigations, err := process.ContainerMitigations(sandbox == oci.SandboxAppContainer)
+	if err != nil {
+		return 1, false, err
+	}
 
 	network := effectiveNetworkGrant(settings, cfg.Permissions)
 	managed := len(created.HostConfig.Networks) != 0
@@ -1048,7 +1059,7 @@ func launchContainer(
 
 	spec := process.SpawnSpec{
 		Exe: exe, CommandLine: commandLine, EnvBlock: envBlock, Cwd: cwd,
-		Security: security, Token: token,
+		Security: security, Token: token, Mitigations: mitigations,
 	}
 	var terminal *terminalSession
 	var outRead, outWrite, errRead, errWrite, nulIn win32.HANDLE
@@ -1202,7 +1213,7 @@ func launchContainer(
 
 	child.Process = hProcess
 	live := &execRuntime{
-		primary: hProcess, job: job, token: token, security: security,
+		primary: hProcess, job: job, token: token, security: security, mitigations: mitigations,
 		env: envVars, cwd: cwd, systemRoot: systemRoot, placeholders: placeholders,
 		links: links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
 		terminal: terminal,
@@ -1422,8 +1433,21 @@ func hostDir(ctx *context.Context) (string, error) {
 }
 
 func startRelay(job win32.HANDLE, exe string, published *services.Published, forwards *forward.Forwards, links *linkRuntime, appCaps *win32.SECURITY_CAPABILITIES, token win32.HANDLE, envBlock []uint16) (win32.HANDLE, error) {
-	var handles []win32.HANDLE
-	var args []string
+	started := false
+	if forwards != nil {
+		defer func() {
+			if !started {
+				forwards.Close()
+			}
+		}()
+	}
+	ready, err := win32.CreateEvent("", true, false)
+	if err != nil {
+		return 0, fmt.Errorf("creating relay startup event: %w", err)
+	}
+	defer win32.CloseHandle(ready)
+	handles := []win32.HANDLE{ready}
+	args := []string{fmt.Sprintf("--ready-event=%d", ready)}
 	if published != nil {
 		for _, s := range published.Sockets {
 			handles = append(handles, win32.HANDLE(s))
@@ -1459,23 +1483,49 @@ func startRelay(job win32.HANDLE, exe string, published *services.Published, for
 		Inherit:       handles,
 	})
 	if err != nil {
-		if forwards != nil {
-			forwards.Close()
+		return 0, err
+	}
+	defer func() {
+		if !started {
+			if win32.TerminateProcess(relay, 1) {
+				win32.WaitForSingleObject(relay, 5000)
+			}
+			win32.CloseHandle(relay)
 		}
+	}()
+	if err := awaitRelayStartup(relay, ready, 5000); err != nil {
 		return 0, err
 	}
 	if forwards != nil {
 		if !forwards.Serve(relay) {
-			_ = win32.TerminateProcess(relay, 1)
-			win32.CloseHandle(relay)
 			return 0, errors.New("relay could not initialize dependency forwarding")
 		}
 	}
 	if win32.WaitForSingleObject(relay, 0) != win32.WAIT_TIMEOUT {
-		win32.CloseHandle(relay)
 		return 0, errors.New("relay exited during startup")
 	}
+	started = true
 	return relay, nil
+}
+
+func awaitRelayStartup(relay, ready win32.HANDLE, timeout win32.DWORD) error {
+	switch result := win32.WaitForMultipleObjects([]win32.HANDLE{ready, relay}, false, timeout); result {
+	case win32.WAIT_OBJECT_0:
+		return nil
+	case win32.WAIT_OBJECT_0 + 1:
+		code, err := win32.GetExitCodeProcess(relay)
+		if err != nil {
+			return fmt.Errorf("reading relay startup exit code: %w", err)
+		}
+		if err := process.MitigationStartupError(uint32(code)); err != nil {
+			return err
+		}
+		return fmt.Errorf("relay exited before signaling startup (exit code %#x)", code)
+	case win32.WAIT_TIMEOUT:
+		return errors.New("timed out waiting for relay startup")
+	default:
+		return fmt.Errorf("waiting for relay startup failed (wait result %#x)", result)
+	}
 }
 
 func forwardsOf(targets []services.Target) (*forward.Forwards, error) {
