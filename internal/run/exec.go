@@ -329,6 +329,7 @@ type execRuntime struct {
 	runID               string
 	primary, job, token win32.HANDLE
 	security            *win32.SECURITY_CAPABILITIES
+	mitigations         uint64
 	env                 []environment.Var
 	cwd, systemRoot     string
 	placeholders        oci.Placeholders
@@ -477,6 +478,7 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	return process.SpawnSpec{
 		Exe: executable, CommandLine: line, EnvBlock: block, Cwd: cwd,
 		Security: r.security, Token: r.token, ParentJobs: []win32.HANDLE{r.job},
+		Mitigations:            r.mitigations,
 		CreationFlags:          win32.CREATE_NEW_PROCESS_GROUP,
 		PreserveConsoleHandler: true,
 	}, nil
