@@ -1591,6 +1591,44 @@ It needs Git Bash and its OpenSSL command for temporary test certificates.
 Reproduce CI compares fresh SDK and runtime builds with the published images
 in the `mariadb` group and runs the suite in the seeded store.
 
+### Redis and Valkey
+
+The [Redis](../recipes/redis.json) and [Valkey](../recipes/valkey.json) recipes
+build their standalone servers and CLIs for Windows x64 with LLVM-MinGW and
+static OpenSSL. They run in AppContainer and publish a loopback service on
+port 6379. Assign Valkey a different published port to run both at once.
+
+```powershell
+quasidock build recipes/redis.json
+quasidock build recipes/valkey.json
+quasidock run -d --name redis-cache -v 'redis-db:${data}/db' redis
+quasidock run -d --name valkey-cache --port=valkey=6380 -v 'valkey-db:${data}/db' valkey
+quasidock exec redis-cache redis-cli.exe PING
+quasidock exec valkey-cache valkey-cli.exe PING
+```
+
+The engines use append-only persistence with `appendfsync everysec` by default.
+Use `quasidock stop NAME` for a graceful shutdown. Both support synchronous
+`SAVE`. Valkey also supports forkless `BGSAVE` and configurable snapshot
+schedules. Configure `appendonly no` before starting with a new volume to use
+RDB persistence by itself. AOF compaction is unavailable, so the append-only
+files grow as the server processes writes.
+
+Mount a directory at `${data}/config` to provide an optional `redis.conf` or
+`valkey.conf`. Use upstream ACL directives or an ACL file to require
+authentication. For TLS, set `REDIS_TLS=1` or `VALKEY_TLS=1` and supply the
+`tls-cert-file`, `tls-key-file`, and `tls-ca-cert-file` directives. Relative file
+paths are resolved from `${data}/db`, so `../config/server.crt` refers to a file
+in the configuration mount. The service port then speaks TLS exclusively and
+requires a trusted client certificate by default.
+
+```powershell
+quasidock run -d --name redis-tls -e REDIS_TLS=1 -v 'C:\redis-config:${data}/config' -v 'redis-tls-db:${data}/db' redis
+```
+
+The Windows recipes support standalone TCP service. Replication, Sentinel,
+clustering, and dynamic modules are outside their scope.
+
 ### PostgreSQL
 
 - **[recipes/postgresql-sdk.json](../recipes/postgresql-sdk.json)** (18.6) builds
