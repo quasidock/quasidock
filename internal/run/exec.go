@@ -165,6 +165,13 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 	if err := c.SetDeadline(deadline); err != nil {
 		return 1, err
 	}
+	var interrupts chan os.Signal
+	if !opts.Detach {
+		// The child can run before the supervisor acknowledges its launch.
+		interrupts = make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		defer signal.Stop(interrupts)
+	}
 	if err := c.send(execLaunch, data); err != nil {
 		return 1, err
 	}
@@ -199,9 +206,6 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 		}
 		workers.Wait()
 	}()
-	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt)
-	defer signal.Stop(interrupts)
 	var interrupted atomic.Bool
 	sendTerminalFrame := func(kind byte, data []byte) bool {
 		if c.sendWithTimeout(kind, data, attachWriteTimeout) != nil {

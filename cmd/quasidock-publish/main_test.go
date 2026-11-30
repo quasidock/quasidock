@@ -247,11 +247,29 @@ func TestChangedPathsUseThePublishedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := commit("documentation")
+	want := []string{"README.md", "recipes/new name.patch", "recipes/old name.patch"}
 	paths, err := changedPaths(base, head)
-	if err != nil || !slices.Equal(paths, []string{"README.md", "recipes/new name.patch", "recipes/old name.patch"}) {
+	if err != nil || !slices.Equal(paths, want) {
 		t.Fatalf("diff lost unpublished or renamed inputs: %v %v", paths, err)
 	}
 	if _, err := changedPaths(head, base); err == nil {
 		t.Fatal("accepted a publication from before the published commit")
+	}
+
+	if _, err := git("checkout", "--orphan", "rewritten", head); err != nil {
+		t.Fatal(err)
+	}
+	rewritten := commit("rewritten history")
+	checkout := t.TempDir()
+	if _, err := git("clone", "--no-local", "--single-branch", "--branch", "rewritten", ".", checkout); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(checkout)
+	if _, err := git("cat-file", "-e", base+"^{commit}"); err == nil {
+		t.Fatal("the rewritten checkout already has the published commit")
+	}
+	paths, err = changedPaths(base, rewritten)
+	if err != nil || !slices.Equal(paths, want) {
+		t.Fatalf("diff from a fetched baseline: %v %v", paths, err)
 	}
 }

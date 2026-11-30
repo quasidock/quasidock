@@ -55,7 +55,7 @@ func main() {
 				panic(err)
 			}
 			child := exec.Command(exe, "mitigations")
-			child.Stdout, child.Stderr = os.Stdout, os.Stderr
+			child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 			if err := child.Run(); err != nil {
 				panic(err)
 			}

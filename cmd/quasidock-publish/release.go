@@ -50,8 +50,22 @@ func changedPaths(base, commit string) ([]string, error) {
 	if !validCommit(base) || !validCommit(commit) {
 		return nil, fmt.Errorf("invalid baseline or source commit")
 	}
-	if _, err := git("merge-base", "--is-ancestor", base, commit); err != nil {
-		return nil, fmt.Errorf("cannot compare with the published source commit: %w", err)
+	if _, err := git("cat-file", "-e", base+"^{commit}"); err != nil {
+		// A rewritten dev branch may no longer include the published commit.
+		if _, err := git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "origin", base); err != nil {
+			return nil, fmt.Errorf("cannot fetch the published source commit: %w", err)
+		}
+	}
+	if base != commit {
+		// Compare the exact snapshots after a rebase, while rejecting older tips.
+		_, err := git("merge-base", "--is-ancestor", commit, base)
+		if err == nil {
+			return nil, fmt.Errorf("source commit is older than the published source commit")
+		}
+		var status *exec.ExitError
+		if !errors.As(err, &status) || status.ExitCode() != 1 {
+			return nil, fmt.Errorf("cannot compare with the published source commit: %w", err)
+		}
 	}
 	data, err := git("diff", "--name-only", "--no-renames", "-z", base, commit, "--")
 	if err != nil {

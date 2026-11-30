@@ -1,0 +1,42 @@
+{
+  "id": "traefik",
+  "version": "3.8.0",
+  "name": "Traefik",
+  "summary": "HTTP reverse proxy with automatic container routing",
+  "homepage": "https://traefik.io/traefik/",
+  "license": "MIT",
+  "entrypoint": "traefik.exe",
+  "env": {
+    "TRAEFIK_ENTRYPOINTS_WEB_ADDRESS": "127.0.0.1:${listen:http}",
+    "TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS": "127.0.0.1:${listen:https}"
+  },
+  "permissions": {
+    "network": true,
+    "services": [
+      { "name": "http", "port": 8080 },
+      { "name": "https", "port": 8443 }
+    ]
+  },
+  "sdk": {
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc"
+  },
+  "stages": [
+    {
+      "name": "traefik",
+      "sources": [
+        { "url": "https://github.com/traefik/traefik/releases/download/v3.8.0/traefik-v3.8.0.src.tar.gz", "sha256": "50d67f39530225c4b8cd40ae97e85200ff3ee3e1e3860a5f970383a9f240e1a5" }
+      ],
+      "shell": "cmd",
+      "env": { "CGO_ENABLED": "0", "GOWORK": "off" },
+      "vendor": {
+        "commands": ["go mod vendor"],
+        "dir": "vendor",
+        "sha256": "da7243626720e0f3fdcd6b8fb29fccdda99013e9c5907ecbb0093c8b088020ce"
+      },
+      "build": [
+        "go build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w -X github.com/traefik/traefik/v3/pkg/version.Version=3.8.0 -X github.com/traefik/traefik/v3/pkg/version.Codename=salers\" -o \"%PREFIX%\\traefik.exe\" ./cmd/traefik",
+        "copy LICENSE.md \"%PREFIX%\\LICENSE.md\""
+      ]
+    }
+  ]
+}

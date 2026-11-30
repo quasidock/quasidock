@@ -55,11 +55,14 @@ gh workflow run publish.yml --repo quasidock/quasidock --ref dev -f scope=full
 ```
 
 On each push, the planner compares `dev` with the source commit in
-`catalog:latest`. It selects new recipes, changed recipes, recipes with changed
-local source files or build contexts, and their transitive dependents. Use the
-run summary to see which recipes it selected and why. A documentation-only or
-builder-only push skips the builds and promotion. Removing an allowlist entry
-updates the catalog while retaining the image's existing registry tags.
+`catalog:latest`. After a rebase, it fetches that commit from GitHub if needed and
+compares the two snapshots. If GitHub no longer serves the commit, dispatch a
+full publish to establish a new baseline. The planner selects new recipes,
+changed recipes, recipes with changed local source files or build contexts, and
+their transitive dependents. Use the run summary to see which recipes it selected
+and why. A documentation-only or builder-only push skips the builds and
+promotion. Removing an allowlist entry updates the catalog while retaining the
+image's existing registry tags.
 
 Each selected job waits for any selected dependencies, then refreshes those
 pins from their verified build reports in a temporary copy of the recipe tree.

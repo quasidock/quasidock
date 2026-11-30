@@ -1011,6 +1011,7 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 	addGrouped("extensions",
 		newInspectCmd(ctx),
 		newEventsCmd(ctx),
+		newTraefikCmd(ctx),
 		newConvertCmd(ctx),
 		newBuildCmd(ctx),
 		newSearchCmd(ctx),
