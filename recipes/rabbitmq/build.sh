@@ -6,6 +6,9 @@ find . -name erlang.mk -exec sed -i 's|core_native_path = $(shell cygpath -m $1)
 sed -i 's|core_unix_path = $(shell cygpath $1)|core_unix_path = $1|' deps/rabbit_common/mk/rabbitmq-dist.mk
 # GNU awk accepts an unescaped opening brace here; BusyBox requires a literal.
 sed -i 's|{ \*vsn|[{] *vsn|g' deps/rabbit_common/mk/rabbitmq-dist.mk
+# The source release already includes both generated AMQP 0-9-1 framing files.
+# Keep make from regenerating just one when extraction times differ.
+rm -f deps/rabbit_common/development.post.mk
 export ERL_COMPILER_OPTIONS=deterministic
 export ELIXIR_LIBS=B:/src/rabbitmq/toolchain/elixir/lib
 export ELIXIR_BIN=B:/src/rabbitmq/toolchain/elixir/bin/elixir
