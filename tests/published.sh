@@ -96,6 +96,7 @@ smoke_args() {
     case $1 in
     nginx) printf '%s\n' -v ;;
     apache) printf '%s\n' -v ;;
+    mailpit) printf '%s\n' 'version --no-release-check' ;;
     erlang) printf '%s\n' '-noshell -eval halt().' ;;
     # GTK's option parser: it has no --version.
     rnote) printf '%s\n' --help ;;
@@ -278,6 +279,14 @@ for name in $published_recipes; do
     done
     built=$(ref_digest "$build_store" "$id")
     version=$(qd_version zb "$id")
+    if [ "$id" = mailpit ]; then
+        smoke_log="$logs\\$id.smoke.log"
+        if QUASIDOCK_HOME="$build_store" QUASIDOCK="$quasidock" bash "$root/tests/mailpit.sh" "$id:$version" >"$smoke_log" 2>&1; then
+            pass "$id: captures mail, serves the web UI, and persists messages after restart"
+        else
+            fail "$id: captures mail, serves the web UI, and persists messages after restart" "$(last_line "$smoke_log")"
+        fi
+    fi
 
     # Verbose, so the log shows where blob downloads were redirected.
     pull_log="$logs\\$id.pull.log"
