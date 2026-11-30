@@ -15,6 +15,7 @@ bat.json
 go.json
 golangci-lint.json
 fzf.json
+mailpit.json
 zot.json
 oras.json
 skopeo.json

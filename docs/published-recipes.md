@@ -1,6 +1,6 @@
 # Published recipes
 
-Seventy-four recipes in [recipes/](../recipes) are registered for publication as
+Seventy-seven recipes in [recipes/](../recipes) are registered for publication as
 OCI images in `ghcr.io/quasidock/quasidock`, listed in dependency order in
 [published-recipes.txt](../scripts/published-recipes.txt). `quasidock search`
 queries the published catalog, and `quasidock run --rm <id>` pulls an image on
@@ -26,6 +26,7 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`go`](../recipes/go.json) | `1.27.3` | `bin/go.exe` (`${data}\go\bin` in `path`) | Go compiler and toolchain (`soft` sandbox) |
 | [`golangci-lint`](../recipes/golangci-lint.json) | `2.15.0` | `golangci-lint.exe` | Go linters built from source (`from: go`, persistent caches, `soft` sandbox); registered for publication |
 | [`fzf`](../recipes/fzf.json) | `0.74.5` | `fzf.exe` | Command-line fuzzy finder |
+| [`mailpit`](../recipes/mailpit.json) | `1.34.0` | `mailpit.exe` | SMTP capture server with a web inbox and API (`smtp` on `1025`, `http` on `8025`) |
 | [`zot`](../recipes/zot.json) | `2.1.23` | `zot.exe` | OCI image registry server (minimal build) |
 | [`oras`](../recipes/oras.json) | `1.3.6` | `oras.exe` | Push and pull files in OCI registries |
 | [`skopeo`](../recipes/skopeo.json) | `1.24.1` | `skopeo.exe` | Inspect and copy OCI images |
@@ -159,6 +160,28 @@ Note that `kanboard` refuses to run under `--sandbox=low` because PHP's
 `is_writable()` reports false at low integrity; it defaults to `soft`. See
 [networking.md](networking.md) and
 [README.md](../README.md#persistent-storage).
+
+### Mailpit
+
+Build the image locally with `quasidock build recipes/mailpit.json`.
+
+```powershell
+quasidock run -d --name mailpit mailpit
+```
+
+Point your application's SMTP client at `127.0.0.1:1025` with authentication
+and TLS disabled, and open [the web inbox](http://127.0.0.1:8025/) to view
+captured messages. Use `-p 11025:smtp -p 18025:http` before the image name
+to change the host ports.
+
+Mailpit stores messages in `${data}\mailpit.db`, which survives
+`quasidock restart mailpit`. To keep messages when replacing the container,
+create a named volume and use it when creating the container.
+
+```powershell
+quasidock volume create mailpit-data
+quasidock run -d --name mailpit -v 'mailpit-data:${data}' mailpit
+```
 
 ### VSCodium and `quasidock-host`
 

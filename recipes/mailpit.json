@@ -1,0 +1,56 @@
+{
+  "id": "mailpit",
+  "version": "1.34.0",
+  "name": "Mailpit",
+  "summary": "SMTP capture server with a web inbox and API for testing email",
+  "homepage": "https://mailpit.axllent.org/",
+  "license": "MIT",
+  "entrypoint": "mailpit.exe",
+  "env": {
+    "MP_SMTP_BIND_ADDR": "127.0.0.1:${listen:smtp}",
+    "MP_UI_BIND_ADDR": "127.0.0.1:${listen:http}",
+    "MP_DATABASE": "${data}\\mailpit.db",
+    "MP_DISABLE_VERSION_CHECK": "true"
+  },
+  "permissions": {
+    "network": true,
+    "services": [
+      { "name": "smtp", "port": 1025 },
+      { "name": "http", "port": 8025 }
+    ]
+  },
+  "sdk": {
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc",
+    "node": "node:24.22.2@sha256:2a86a90b9beab4b7894fc1d0d76e015220c1c4243858a6118ad0066c772a07a8"
+  },
+  "stages": [
+    {
+      "name": "mailpit",
+      "sources": [
+        { "url": "https://github.com/axllent/mailpit/archive/refs/tags/v1.34.0.tar.gz", "sha256": "82e31ccc0069685f8794ea0d781cbf147f717633d3bd0f442883ab36ee6308c3", "strip": 1 }
+      ],
+      "shell": "cmd",
+      "env": { "CGO_ENABLED": "0", "MINIFY": "true" },
+      "vendor": {
+        "commands": [
+          "mkdir deps",
+          "for /f \"delims=\" %I in ('go env GOROOT') do @(set \"GOROOT=%I\" & go run github.com/google/go-licenses/v2@v2.0.1 report . --template .github/third-party-licenses.tpl --ignore github.com/axllent/mailpit > deps\\third-party.txt)",
+          "go mod vendor -o deps\\vendor",
+          "call npm.cmd ci --include=dev --include=optional --ignore-scripts --no-bin-links --no-audit --no-fund",
+          "move node_modules deps\\node_modules"
+        ],
+        "dir": "deps",
+        "sha256": "e620ee1dd13eb0f3bc82b9c97f37b3955b9468c597bb66a70bf3e4104430bcf4"
+      },
+      "build": [
+        "move deps\\vendor vendor",
+        "move deps\\node_modules node_modules",
+        "copy /y deps\\third-party.txt internal\\licenses\\third-party.txt",
+        "node esbuild.config.mjs",
+        "go build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w -X github.com/axllent/mailpit/config.Version=v1.34.0\" -o \"%PREFIX%\\mailpit.exe\" .",
+        "copy LICENSE \"%PREFIX%\\LICENSE\"",
+        "copy README.md \"%PREFIX%\\README.md\""
+      ]
+    }
+  ]
+}
