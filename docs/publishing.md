@@ -117,9 +117,10 @@ compare independent build digests with published images, and its suites exercise
 the applications. The Release workflow checks the bundled key and anonymous
 published pins before packaging Quasidock.
 
-Reproduce's `pins` job runs before the downloaded-application jobs. A missing or
-private release stops that job and leaves the Windows build and application suites
-skipped; the local image and container integration job still runs independently.
+On a `dev` push, Reproduce waits for the matching Publish images run before its
+registry checks. A missing or private release stops the `pins` job and leaves
+the Windows build and application suites skipped. The local image and container
+integration job runs independently.
 Use Publish images to create missing release tags.
 
 ## Local maintenance and verification

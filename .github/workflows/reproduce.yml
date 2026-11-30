@@ -16,7 +16,7 @@
 #   fresh store can build them (scripts/check-pins.sh), scripts/upstream.txt
 #   covers their sources (tests/upstream.sh), and scripts/rebuild.sh works
 #   (tests/rebuild.sh).
-# It only verifies; scripts/publish.sh publishes.
+# The registry checks on a dev push follow the matching Publish images run.
 name: Reproduce
 
 on:
@@ -60,8 +60,37 @@ jobs:
   # Requests to the registry, no building: Linux is enough.
   pins:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 190
+    permissions:
+      actions: read
+      contents: read
     steps:
+      - name: Wait for image publication for this push
+        if: github.repository == 'quasidock/quasidock' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        timeout-minutes: 180
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..12}; do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish.yml --branch dev \
+              --event push --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            [ -z "$run" ] || break
+            sleep 5
+          done
+          if [ -z "$run" ]; then
+            echo "No Publish images run found for $GITHUB_SHA"
+            exit 1
+          fi
+          echo "Waiting for https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+          while :; do
+            conclusion=$(gh run view "$run" --repo "$GITHUB_REPOSITORY" --json status,conclusion \
+              --jq 'select(.status == "completed") | .conclusion')
+            case "$conclusion" in
+              success) break ;;
+              '') sleep 20 ;;
+              *) echo "Publish images concluded with $conclusion"; exit 1 ;;
+            esac
+          done
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
