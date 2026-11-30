@@ -10,6 +10,7 @@ id=$1 image=$2
 case $id in
 elasticsearch|opensearch) exec bash "$root/tests/search-engines.sh" smoke "$id" "$image" ;;
 mailpit) exec bash "$root/tests/mailpit.sh" "$image" ;;
+traefik) exec bash "$root/tests/traefik.sh" "$image" ;;
 esac
 # Always run away from the checkout: low-integrity cwd grants belong to scratch.
 scratch=$(mktemp -d)
