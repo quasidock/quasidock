@@ -1,12 +1,28 @@
 package win32_test
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/quasidock/quasidock/internal/win32"
 )
+
+func TestExitProcessPreservesWindowsStatus(t *testing.T) {
+	const status uint32 = 0xc000013a
+	if os.Getenv("QUASIDOCK_TEST_EXIT_PROCESS") == "1" {
+		win32.ExitProcess(status)
+	}
+	t.Setenv("QUASIDOCK_TEST_EXIT_PROCESS", "1")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExitProcessPreservesWindowsStatus$")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || uint32(exit.ExitCode()) != status || len(out) != 0 {
+		t.Fatalf("expected exit status %#x with no diagnostics, got %v: %s", status, err, out)
+	}
+}
 
 func TestWTF8Encoding(t *testing.T) {
 	tests := []string{
