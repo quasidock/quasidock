@@ -341,6 +341,21 @@ jobs:
     with:
       recipe: mailpit.json
     secrets: inherit
+  image_traefik:
+    needs: [plan, prepare, image_go]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'traefik') &&
+          (needs.image_go.result == 'success' ||
+           (needs.image_go.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'go'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: traefik.json
+    secrets: inherit
   image_zot:
     needs: [plan, prepare, image_busybox, image_go]
     if: >-
@@ -1482,7 +1497,7 @@ jobs:
       recipe: opensearch.json
     secrets: inherit
   finish:
-    needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_php_sdk, image_php, image_composer, image_kanboard, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql_sdk, image_postgresql, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb_sdk, image_mariadb, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
+    needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_traefik, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_php_sdk, image_php, image_composer, image_kanboard, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql_sdk, image_postgresql, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb_sdk, image_mariadb, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.changed == 'true' && needs.prepare.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
