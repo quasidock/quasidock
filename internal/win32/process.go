@@ -2,6 +2,7 @@ package win32
 
 import (
 	"errors"
+	"os"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -9,7 +10,6 @@ import (
 
 var (
 	procSetEnvironmentVariableW   = modKernel32.NewProc("SetEnvironmentVariableW")
-	procExitProcess               = modKernel32.NewProc("ExitProcess")
 	procCreateProcessWithLogonW   = modAdvapi32.NewProc("CreateProcessWithLogonW")
 	procIsProcessInJob            = modKernel32.NewProc("IsProcessInJob")
 	procAssignProcessToJobObject  = modKernel32.NewProc("AssignProcessToJobObject")
@@ -203,8 +203,9 @@ func CreateProcessWithLogon(username, domain, password string, logonFlags DWORD,
 }
 
 func ExitProcess(uExitCode uint32) {
-	_, _, _ = procExitProcess.Call(uintptr(uExitCode))
-	syscall.Exit(int(uExitCode))
+	// Go marks the runtime as exiting before calling the Windows API. This
+	// handles concurrent thread creation and preserves the 32-bit status.
+	os.Exit(int(uExitCode))
 }
 
 func SetEnvironmentVariable(name, value string) error {
