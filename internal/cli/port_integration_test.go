@@ -204,10 +204,11 @@ func TestContainerPortPublishing(t *testing.T) {
 			continue
 		}
 		pid, _ := strconv.Atoi(row.PID)
-		h, err := win32.OpenProcess(win32.PROCESS_TERMINATE, false, uint32(pid))
+		h, err := win32.OpenProcess(win32.PROCESS_TERMINATE|win32.PROCESS_QUERY_INFORMATION, false, uint32(pid))
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertBinaryMitigations(t, h, true)
 		if !win32.TerminateProcess(h, 1) {
 			t.Fatal("terminate relay")
 		}
@@ -236,6 +237,12 @@ func TestContainerPortPublishing(t *testing.T) {
 		rec, err := ctx.Store.ResolveContainer("ports-foreground")
 		return err == nil && rec.State.Running
 	})
+	cliHandle, err := win32.OpenProcess(win32.PROCESS_QUERY_INFORMATION, false, uint32(fg.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBinaryMitigations(t, cliHandle, false)
+	win32.CloseHandle(cliHandle)
 	ping(endpoints("ports-foreground", "http")[0])
 	must("stop", "-t", "0", "ports-foreground")
 	_ = fg.Wait()
@@ -264,4 +271,13 @@ func TestContainerPortPublishing(t *testing.T) {
 		t.Fatalf("failed relay leaked listener: %v", err)
 	}
 	_ = available.Close()
+
+	// A relay that exits without signaling readiness must never be published.
+	if err := os.WriteFile(filepath.Join(buildDir, "quasidock-relay.exe"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fail("relay exited before signaling startup", "run", "-d", "--name", "ports-unready-relay", "-phttp", image)
+	if rec := inspect("ports-unready-relay"); rec.State.Running || rec.State.Launched || rec.NetworkSettings != nil {
+		t.Fatalf("unready relay was published: %+v", rec)
+	}
 }

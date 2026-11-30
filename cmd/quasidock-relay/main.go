@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/quasidock/quasidock/internal/net"
+	"github.com/quasidock/quasidock/internal/process"
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
@@ -216,12 +218,29 @@ func acceptLoop(listener win32.SOCKET, upstream Upstream) {
 }
 
 func main() {
+	if err := process.HardenSelf(true); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "quasidock-relay:", err)
+		win32.ExitProcess(process.MitigationStartupExitCode(err))
+		return
+	}
 	if err := net.Startup(); err != nil {
 		win32.ExitProcess(1)
 	}
 	listeners := 0
 	var uses uint8 = 0
 	args := os.Args[1:]
+	var ready win32.HANDLE
+	if len(args) != 0 {
+		if value, ok := strings.CutPrefix(args[0], "--ready-event="); ok {
+			event, err := strconv.ParseUint(value, 10, strconv.IntSize)
+			if err != nil || event == 0 {
+				win32.ExitProcess(2)
+				return
+			}
+			ready = win32.HANDLE(event)
+			args = args[1:]
+		}
+	}
 	var linkArgs []string
 	if i := len(args) - 3; i >= 0 && args[i] == "--link-relay" {
 		linkArgs = args[i+1:]
@@ -256,17 +275,28 @@ func main() {
 		}
 	}
 
+	if listeners == 0 && len(linkArgs) == 0 {
+		win32.ExitProcess(2)
+		return
+	}
+	if listeners != 0 && parent != nil {
+		if !writeAll(parent.Out, []byte{0}) {
+			win32.ExitProcess(1)
+			return
+		}
+	}
+	if ready != 0 {
+		if !win32.SetEvent(ready) {
+			win32.ExitProcess(2)
+			return
+		}
+		win32.CloseHandle(ready)
+	}
 	if listeners == 0 {
-		if len(linkArgs) == 0 || runLinkRelay(linkArgs[0], linkArgs[1]) != nil {
+		if runLinkRelay(linkArgs[0], linkArgs[1]) != nil {
 			win32.ExitProcess(2)
 		}
 		return
-	}
-
-	if parent != nil {
-		if !writeAll(parent.Out, []byte{0}) {
-			win32.ExitProcess(1)
-		}
 	}
 	if len(linkArgs) != 0 {
 		go func() { _ = runLinkRelay(linkArgs[0], linkArgs[1]) }()
