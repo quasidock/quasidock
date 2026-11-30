@@ -1,0 +1,609 @@
+--- a/src/sha256.h
++++ b/src/sha256.h
+@@ -18,13 +18,13 @@
+ 
+ /**************************** DATA TYPES ****************************/
+ typedef uint8_t BYTE;   // 8-bit byte
+-typedef uint32_t WORD;  // 32-bit word
++typedef uint32_t SHA256_WORD;  // 32-bit word
+ 
+ typedef struct {
+ 	BYTE data[64];
+-	WORD datalen;
++	SHA256_WORD datalen;
+ 	unsigned long long bitlen;
+-	WORD state[8];
++	SHA256_WORD state[8];
+ } SHA256_CTX;
+ 
+ /*********************** FUNCTION DECLARATIONS **********************/
+--- a/src/sha256.c
++++ b/src/sha256.c
+@@ -29,7 +29,7 @@
+ #define SIG1(x) (ROTRIGHT(x,17) ^ ROTRIGHT(x,19) ^ ((x) >> 10))
+ 
+ /**************************** VARIABLES *****************************/
+-static const WORD k[64] = {
++static const SHA256_WORD k[64] = {
+ 	0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+ 	0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+ 	0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+@@ -43,13 +43,13 @@
+ /*********************** FUNCTION DEFINITIONS ***********************/
+ void sha256_transform(SHA256_CTX *ctx, const BYTE data[])
+ {
+-	WORD a, b, c, d, e, f, g, h, i, j, t1, t2, m[64];
++	SHA256_WORD a, b, c, d, e, f, g, h, i, j, t1, t2, m[64];
+ 
+     for (i = 0, j = 0; i < 16; ++i, j += 4) {
+-        m[i] = ((WORD) data[j + 0] << 24) |
+-               ((WORD) data[j + 1] << 16) |
+-               ((WORD) data[j + 2] << 8) |
+-               ((WORD) data[j + 3]);
++        m[i] = ((SHA256_WORD) data[j + 0] << 24) |
++               ((SHA256_WORD) data[j + 1] << 16) |
++               ((SHA256_WORD) data[j + 2] << 8) |
++               ((SHA256_WORD) data[j + 3]);
+     }
+ 
+ 	for ( ; i < 64; ++i)
+@@ -103,7 +103,7 @@
+ 
+ void sha256_update(SHA256_CTX *ctx, const BYTE data[], size_t len)
+ {
+-	WORD i;
++	SHA256_WORD i;
+ 
+ 	for (i = 0; i < len; ++i) {
+ 		ctx->data[ctx->datalen] = data[i];
+@@ -118,7 +118,7 @@
+ 
+ void sha256_final(SHA256_CTX *ctx, BYTE hash[])
+ {
+-	WORD i;
++	SHA256_WORD i;
+ 
+ 	i = ctx->datalen;
+ 
+--- a/src/lzf_c.c
++++ b/src/lzf_c.c
+@@ -130,7 +130,7 @@
+    * special workaround for it.
+    */
+ #if defined (WIN32) && defined (_M_X64)
+-  unsigned _int64 off; /* workaround for missing POSIX compliance */
++  uint64_t off; /* workaround for missing POSIX compliance */
+ #else
+   size_t off;
+ #endif
+--- a/src/lzfP.h
++++ b/src/lzfP.h
+@@ -150,6 +150,7 @@
+ # include <limits.h>
+ #endif
+ 
++#include <stdint.h>
+ #ifndef LZF_USE_OFFSETS
+ # if defined (WIN32)
+ #  define LZF_USE_OFFSETS defined(_M_X64)
+--- a/src/ae.c
++++ b/src/ae.c
+@@ -60,7 +60,7 @@
+ #ifdef HAVE_KQUEUE
+ #include "ae_kqueue.c"
+ #else
+-#include "ae_select.c"
++#include "ae-winsock.c"
+ #endif
+ #endif
+ #endif
+@@ -80,6 +80,7 @@
+ #define BACKEND_MASK(mask) ((mask) & (AE_READABLE | AE_WRITABLE))
+ 
+ aeEventLoop *aeCreateEventLoop(int setsize) {
++    setsize += QD_SOCKET_BASE;
+     aeEventLoop *eventLoop;
+     int i;
+ 
+@@ -128,7 +129,7 @@
+ 
+ /* Return the current set size. */
+ int aeGetSetSize(aeEventLoop *eventLoop) {
+-    return eventLoop->setsize;
++    return eventLoop->setsize - QD_SOCKET_BASE;
+ }
+ 
+ /*
+@@ -151,6 +152,7 @@
+  *
+  * Otherwise, AE_OK is returned and the operation is successful. */
+ int aeResizeSetSize(aeEventLoop *eventLoop, int setsize) {
++    setsize += QD_SOCKET_BASE;
+     AE_LOCK(eventLoop);
+     int ret = AE_OK;
+     int i;
+--- a/src/util.c
++++ b/src/util.c
+@@ -1155,6 +1155,8 @@
+  * id, and ValkeyModule_GetRandomBytes(). Secret material uses
+  * getSecureRandomBytes() below. */
+ void getRandomBytes(unsigned char *p, size_t len) {
++    qdRandomBytes(p, len);
++    return;
+     static uint64_t counter = 0; /* The counter we hash with the seed. */
+ 
+     if (!seed_initialized) {
+@@ -1269,6 +1271,12 @@
+  * case of one or more "../" appearing at the start of "filename"
+  * relative path. */
+ sds getAbsolutePath(char *filename) {
++    char *absolute = qdAbsolutePath(filename);
++    if (!absolute) return NULL;
++    sds result = sdsnew(absolute);
++    free(absolute);
++    return result;
++
+     char cwd[1024];
+     sds abspath;
+     sds relpath = sdsnew(filename);
+@@ -1320,7 +1328,8 @@
+ #else
+     struct timezone tz;
+ 
+-    gettimeofday(NULL, &tz);
++    struct timeval tv;
++    gettimeofday(&tv, &tz);
+ 
+     return tz.tz_minuteswest * 60L;
+ #endif
+@@ -1420,6 +1429,9 @@
+  * 4. rename the temp file to the appropriate name
+  * 5. fsync() the containing directory */
+ int fsyncFileDir(const char *filename) {
++    /* MoveFileExW uses MOVEFILE_WRITE_THROUGH. */
++    (void)filename;
++    return 0;
+ #ifdef _AIX
+     /* AIX is unable to fsync a directory */
+     return 0;
+--- a/src/tls.c
++++ b/src/tls.c
+@@ -1135,7 +1135,7 @@
+         break;
+     }
+ 
+-    SSL_set_fd(conn->ssl, conn->c.fd);
++    SSL_set_fd(conn->ssl, (int)qdSocketHandle(conn->c.fd));
+     SSL_set_accept_state(conn->ssl);
+ 
+     return (connection *)conn;
+@@ -1485,7 +1485,7 @@
+         } else {
+             ERR_clear_error();
+             if (!(conn->flags & TLS_CONN_FLAG_FD_SET)) {
+-                SSL_set_fd(conn->ssl, conn->c.fd);
++                SSL_set_fd(conn->ssl, (int)qdSocketHandle(conn->c.fd));
+                 conn->flags |= TLS_CONN_FLAG_FD_SET;
+             }
+             ret = SSL_connect(conn->ssl);
+@@ -1843,7 +1843,7 @@
+ 
+     /* Initiate TLS connection now.  We set up a send/recv timeout on the socket,
+      * which means the specified timeout will not be enforced accurately. */
+-    SSL_set_fd(conn->ssl, conn->c.fd);
++    SSL_set_fd(conn->ssl, (int)qdSocketHandle(conn->c.fd));
+     setBlockingTimeout(conn, timeout);
+     ERR_clear_error();
+     if ((ret = SSL_connect(conn->ssl)) <= 0) {
+--- a/src/server.c
++++ b/src/server.c
+@@ -32,6 +32,7 @@
+  * SPDX-License-Identifier: BSD-3-Clause
+  */
+ #include "server.h"
++#include "runtime.h"
+ #include "hotkeys.h"
+ #include "ordered_index.h"
+ #include "connection.h"
+@@ -1118,7 +1119,7 @@
+  * For more details see CLIENT_MEM_USAGE_BUCKETS documentation in server.h. */
+ static inline clientMemUsageBucket *getMemUsageBucket(size_t mem) {
+     int size_in_bits = 8 * (int)sizeof(mem);
+-    int clz = mem > 0 ? __builtin_clzl(mem) : size_in_bits;
++    int clz = mem > 0 ? __builtin_clzll(mem) : size_in_bits;
+     int bucket_idx = size_in_bits - clz;
+     if (bucket_idx > CLIENT_MEM_USAGE_BUCKET_MAX_LOG)
+         bucket_idx = CLIENT_MEM_USAGE_BUCKET_MAX_LOG;
+@@ -1644,6 +1645,10 @@
+ 
+     /* We received a SIGTERM or SIGINT, shutting down here in a safe way, as it is
+      * not ok doing so inside the signal handler. */
++    if (qdStopRequested()) {
++        server.shutdown_asap = 1;
++        server.last_sig_received = SIGTERM;
++    }
+     if (server.shutdown_asap && !isShutdownInitiated()) {
+         int shutdownFlags = SHUTDOWN_NOFLAGS;
+         if (server.last_sig_received == SIGINT && server.shutdown_on_sigint)
+@@ -2448,12 +2453,12 @@
+     server.timezone = getTimeZone(); /* Initialized by tzset(). */
+     server.configfile = NULL;
+     server.executable = NULL;
+-    server.arch_bits = (sizeof(long) == 8) ? 64 : 32;
++    server.arch_bits = (sizeof(void *) == 8) ? 64 : 32;
+     server.bindaddr_count = CONFIG_DEFAULT_BINDADDR_COUNT;
+     for (j = 0; j < CONFIG_DEFAULT_BINDADDR_COUNT; j++) server.bindaddr[j] = zstrdup(default_bindaddr[j]);
+     memset(server.listeners, 0x00, sizeof(server.listeners));
+     server.active_expire_enabled = 1;
+-    server.forkless_infrastructure_enabled = 0;
++    server.forkless_infrastructure_enabled = 1;
+     server.lazy_expire_disabled = 0;
+     server.skip_checksum_validation = 0;
+     server.loading = 0;
+@@ -7380,7 +7385,7 @@
+ 
+ sds getVersion(void) {
+     sds version = sdscatprintf(sdsempty(), "v=%s sha=%s:%d malloc=%s bits=%d build=%llx", VALKEY_VERSION,
+-                               serverGitSHA1(), atoi(serverGitDirty()) > 0, ZMALLOC_LIB, sizeof(long) == 4 ? 32 : 64,
++                               serverGitSHA1(), atoi(serverGitDirty()) > 0, ZMALLOC_LIB, sizeof(void *) == 4 ? 32 : 64,
+                                (unsigned long long)serverBuildId());
+     return version;
+ }
+@@ -7428,7 +7433,7 @@
+         serverLog(LL_NOTICE, "Running mode=%s, port=%d.", mode, server.port ? server.port : server.tls_port);
+     } else {
+         snprintf(buf, 1024 * 16, ascii_logo, VALKEY_VERSION, serverGitSHA1(), strtol(serverGitDirty(), NULL, 10) > 0,
+-                 (sizeof(long) == 8) ? "64" : "32", mode, server.port ? server.port : server.tls_port, (long)getpid());
++                 (sizeof(void *) == 8) ? "64" : "32", mode, server.port ? server.port : server.tls_port, (long)getpid());
+         serverLogRaw(LL_NOTICE | LL_RAW, buf);
+     }
+     zfree(buf);
+@@ -7943,7 +7948,8 @@
+ }
+ 
+ /* Main is marked as weak so that unit tests can use their own main function. */
+-__attribute__((weak)) int main(int argc, char **argv) {
++int main(int argc, char **argv) {
++    qdInitRuntime();
+     struct timeval tv;
+     int j;
+     char config_from_stdin = 0;
+@@ -7980,6 +7986,15 @@
+     if (exec_name == NULL) exec_name = argv[0];
+     server.sentinel_mode = checkForSentinelMode(argc, argv, exec_name);
+     initServerConfig();
++    if (getenv("QD_KV_DATA")) {
++        server.aof_enabled = 1;
++        resetServerSaveParams();
++    }
++    char *default_config = qdDefaultConfig();
++    if (default_config) {
++        server.configfile = zstrdup(default_config);
++        free(default_config);
++    }
+     server.pid = getpid();
+     ACLInit(); /* The ACL subsystem must be initialized ASAP because the
+                   basic networking code and client creation depends on it. */
+@@ -8048,6 +8063,7 @@
+          * First argument is the config file name? */
+         if (argv[1][0] != '-') {
+             /* Replace the config file in server.exec_argv with its absolute path. */
++            zfree(server.configfile);
+             server.configfile = getAbsolutePath(argv[1]);
+             zfree(server.exec_argv[1]);
+             server.exec_argv[1] = zstrdup(server.configfile);
+@@ -8128,8 +8144,36 @@
+         loadServerConfig(server.configfile, config_from_stdin, options);
+         if (server.sentinel_mode) loadSentinelConfigFromQueue();
+         sdsfree(options);
+-    }
+-    if (server.sentinel_mode) sentinelCheckConfigFile();
++    } else if (server.configfile) {
++        loadServerConfig(server.configfile, 0, NULL);
++    }
++    if (server.sentinel_mode || server.cluster_enabled || server.primary_host ||
++        server.daemonize || server.unixsocket || server.supervised_mode != SUPERVISED_NONE) {
++        fprintf(stderr, "This Windows build supports standalone foreground TCP servers only.\n");
++        exit(1);
++    }
++    if (getenv("QD_KV_PORT")) {
++        int port = qdDefaultPort();
++        const char *tls = getenv("VALKEY_TLS");
++        if (tls && strcmp(tls, "0") && strcmp(tls, "1")) {
++            fprintf(stderr, "VALKEY_TLS must be 0 or 1.\n");
++            exit(1);
++        }
++        int encrypted = tls && !strcmp(tls, "1");
++        if (encrypted && (!server.tls_ctx_config.cert_file || !server.tls_ctx_config.key_file ||
++                          !server.tls_ctx_config.ca_cert_file)) {
++            fprintf(stderr, "TLS requires certificate, key, and CA files.\n");
++            exit(1);
++        }
++        server.port = encrypted ? 0 : port;
++        server.tls_port = encrypted ? port : 0;
++        for (int i = 0; i < server.bindaddr_count; i++) zfree(server.bindaddr[i]);
++        server.bindaddr[0] = zstrdup("127.0.0.1");
++        server.bindaddr[1] = zstrdup("-::1");
++        server.bindaddr_count = 2;
++        server.protected_mode = 1;
++    }
++    qdStartServer();
+ 
+     /* Set the configured hash seed used by data hashtables (keys, sets, zsets,
+      * hashes) or use the random seed if not configured. */
+@@ -8181,7 +8225,7 @@
+ 
+     serverLog(LL_NOTICE, "oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo");
+     serverLog(LL_NOTICE, "Valkey version=%s, bits=%d, commit=%s, modified=%d, pid=%d, just started", VALKEY_VERSION,
+-              (sizeof(long) == 8) ? 64 : 32, serverGitSHA1(), strtol(serverGitDirty(), NULL, 10) > 0, (int)getpid());
++              (sizeof(void *) == 8) ? 64 : 32, serverGitSHA1(), strtol(serverGitDirty(), NULL, 10) > 0, (int)getpid());
+ 
+     if (argc == 1) {
+         serverLog(LL_WARNING,
+--- a/src/valkey-cli.c
++++ b/src/valkey-cli.c
+@@ -68,6 +68,7 @@
+ #include "ae.h"
+ #include "connection.h"
+ #include "cli_common.h"
++#include "runtime.h"
+ #include "util.h"
+ #include "mt19937-64.h"
+ #include "cli_commands.h"
+@@ -1683,7 +1684,7 @@
+          * in order to prevent timeouts caused by the execution of long
+          * commands. At the same time this improves the detection of real
+          * errors. */
+-        anetKeepAlive(NULL, context->fd, CLI_KEEPALIVE_INTERVAL);
++        valkeyEnableKeepAliveWithInterval(context, CLI_KEEPALIVE_INTERVAL);
+ 
+         /* State of the current connection. */
+         config.current_resp3 = 0;
+@@ -4095,7 +4096,7 @@
+      * in order to prevent timeouts caused by the execution of long
+      * commands. At the same time this improves the detection of real
+      * errors. */
+-    anetKeepAlive(NULL, node->context->fd, CLI_KEEPALIVE_INTERVAL);
++    valkeyEnableKeepAliveWithInterval(node->context, CLI_KEEPALIVE_INTERVAL);
+     if (config.conn_info.auth) {
+         valkeyReply *reply;
+         if (config.conn_info.user == NULL)
+@@ -10083,6 +10084,7 @@
+  *--------------------------------------------------------------------------- */
+ 
+ int main(int argc, char **argv) {
++    qdInitRuntime();
+     int firstarg;
+     struct timeval tv;
+ 
+@@ -10092,7 +10094,7 @@
+     memset(&config.sslconfig, 0, sizeof(config.sslconfig));
+     config.ct = VALKEY_CONN_TCP;
+     config.conn_info.hostip = sdsnew("127.0.0.1");
+-    config.conn_info.hostport = 6379;
++    config.conn_info.hostport = qdDefaultPort();
+     config.connect_timeout.tv_sec = 0;
+     config.connect_timeout.tv_usec = 0;
+     config.repeat = 1;
+--- a/src/config.c
++++ b/src/config.c
+@@ -2483,6 +2483,10 @@
+      embedCommonConfig(name, alias, modifiable) embedConfigInterface(NULL, setfn, getfn, rewritefn, applyfn)}
+ 
+ static int isValidForklessPolicy(int val, const char **err) {
++    if (val != FORKLESS_POLICY_PREFER_FORKLESS) {
++        *err = "Windows requires forkless snapshotting";
++        return 0;
++    }
+     /* During startup config parsing the directives are applied one by one, so
+      * forkless-infrastructure-enabled may not have been read yet when this
+      * value is set. We will check it when loading the config string */
+@@ -3458,7 +3462,7 @@
+     createBoolConfig("rdbchecksum", NULL, IMMUTABLE_CONFIG, server.rdb_checksum, 1, NULL, NULL),
+     createBoolConfig("daemonize", NULL, IMMUTABLE_CONFIG, server.daemonize, 0, NULL, NULL),
+     createBoolConfig("always-show-logo", NULL, IMMUTABLE_CONFIG, server.always_show_logo, 0, NULL, NULL),
+-    createBoolConfig("protected-mode", NULL, MODIFIABLE_CONFIG, server.protected_mode, 1, NULL, NULL),
++    createBoolConfig("protected-mode", NULL, IMMUTABLE_CONFIG, server.protected_mode, 1, NULL, NULL),
+     createBoolConfig("rdb-del-sync-files", NULL, MODIFIABLE_CONFIG, server.rdb_del_sync_files, 0, NULL, NULL),
+     createBoolConfig("activerehashing", NULL, MODIFIABLE_CONFIG, server.activerehashing, 1, NULL, NULL),
+     createBoolConfig("stop-writes-on-bgsave-error", NULL, MODIFIABLE_CONFIG, server.stop_writes_on_bgsave_err, 1, NULL, NULL),
+@@ -3486,10 +3490,10 @@
+     createBoolConfig("replica-ignore-maxmemory", "slave-ignore-maxmemory", MODIFIABLE_CONFIG, server.repl_replica_ignore_maxmemory, 1, NULL, NULL),
+     createBoolConfig("jemalloc-bg-thread", NULL, MODIFIABLE_CONFIG, server.jemalloc_bg_thread, 1, NULL, updateJemallocBgThread),
+     createBoolConfig("activedefrag", NULL, DEBUG_CONFIG | MODIFIABLE_CONFIG, server.active_defrag_enabled, CONFIG_ACTIVE_DEFRAG_DEFAULT, isValidActiveDefrag, NULL),
+-    createBoolConfig("forkless-infrastructure-enabled", NULL, IMMUTABLE_CONFIG, server.forkless_infrastructure_enabled, 0, NULL, NULL),
++    createBoolConfig("forkless-infrastructure-enabled", NULL, IMMUTABLE_CONFIG, server.forkless_infrastructure_enabled, 1, NULL, NULL),
+     createBoolConfig("syslog-enabled", NULL, IMMUTABLE_CONFIG, server.syslog_enabled, 0, NULL, NULL),
+     createBoolConfig("cluster-enabled", NULL, IMMUTABLE_CONFIG, server.cluster_enabled, 0, NULL, NULL),
+-    createBoolConfig("appendonly", NULL, MODIFIABLE_CONFIG | DENY_LOADING_CONFIG, server.aof_enabled, 0, NULL, updateAppendOnly),
++    createBoolConfig("appendonly", NULL, IMMUTABLE_CONFIG | DENY_LOADING_CONFIG, server.aof_enabled, 0, NULL, updateAppendOnly),
+     createBoolConfig("cluster-allow-reads-when-down", NULL, MODIFIABLE_CONFIG, server.cluster_allow_reads_when_down, 0, NULL, NULL),
+     createBoolConfig("cluster-allow-pubsubshard-when-down", NULL, MODIFIABLE_CONFIG, server.cluster_allow_pubsubshard_when_down, 1, NULL, NULL),
+     createBoolConfig("crash-log-enabled", NULL, MODIFIABLE_CONFIG, server.crashlog_enabled, 1, NULL, updateSighandlerEnabled),
+@@ -3571,18 +3575,18 @@
+     createEnumConfig("rdbcompression", NULL, MODIFIABLE_CONFIG, rdb_compression_enum, server.rdb_compression, RDB_COMPRESSION_YES, isValidRdbCompression, NULL),
+     createEnumConfig("cluster-replica-no-failover", "cluster-slave-no-failover", MODIFIABLE_CONFIG, cluster_replica_no_failover_enum, server.cluster_replica_no_failover, CLUSTER_REPLICA_NO_FAILOVER_NO, NULL, updateClusterFlags), /* Failover by default. */
+     createEnumConfig("repl-compression", NULL, MODIFIABLE_CONFIG, repl_compression_enum, server.repl_compression, REPL_COMPRESSION_NO, isValidReplCompression, NULL),
+-    createEnumConfig("forkless-policy", NULL, MODIFIABLE_CONFIG, forkless_policy_enum, server.forkless_policy, FORKLESS_POLICY_REQUIRE_FORK, isValidForklessPolicy, updateForklessPolicy),
++    createEnumConfig("forkless-policy", NULL, MODIFIABLE_CONFIG, forkless_policy_enum, server.forkless_policy, FORKLESS_POLICY_PREFER_FORKLESS, isValidForklessPolicy, updateForklessPolicy),
+ 
+     /* Integer configs */
+     createIntConfig("databases", NULL, IMMUTABLE_CONFIG, 1, INT_MAX, server.config_databases, 16, INTEGER_CONFIG, NULL, NULL),
+     createIntConfig("cluster-databases", NULL, IMMUTABLE_CONFIG, 1, INT_MAX, server.config_databases_cluster, 1, INTEGER_CONFIG, NULL, NULL),
+-    createIntConfig("port", NULL, MODIFIABLE_CONFIG, 0, 65535, server.port, 6379, INTEGER_CONFIG, NULL, updatePort),                                               /* TCP port. */
++    createIntConfig("port", NULL, IMMUTABLE_CONFIG, 0, 65535, server.port, 6379, INTEGER_CONFIG, NULL, updatePort),                                               /* TCP port. */
+     createIntConfig("io-threads", NULL, DEBUG_CONFIG | MODIFIABLE_CONFIG, 1, IO_THREADS_MAX_NUM, server.io_threads_num, 1, INTEGER_CONFIG, NULL, updateIOThreads), /* Single threaded by default */
+     createIntConfig("min-io-threads-avoid-copy-reply", NULL, MODIFIABLE_CONFIG | HIDDEN_CONFIG, 0, INT_MAX, server.min_io_threads_copy_avoid, 7, INTEGER_CONFIG, NULL, NULL),
+     createIntConfig("min-string-size-avoid-copy-reply", NULL, MODIFIABLE_CONFIG | HIDDEN_CONFIG, 0, INT_MAX, server.min_string_size_copy_avoid, 16384, INTEGER_CONFIG, NULL, NULL),
+     createIntConfig("min-string-size-avoid-copy-reply-threaded", NULL, MODIFIABLE_CONFIG | HIDDEN_CONFIG, 0, INT_MAX, server.min_string_size_copy_avoid_threaded, 65536, INTEGER_CONFIG, NULL, NULL),
+     createIntConfig("prefetch-batch-max-size", NULL, MODIFIABLE_CONFIG, 0, 128, server.prefetch_batch_max_size, 16, INTEGER_CONFIG, NULL, onMaxBatchSizeChange),
+-    createIntConfig("auto-aof-rewrite-percentage", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.aof_rewrite_perc, 100, INTEGER_CONFIG, NULL, NULL),
++    createIntConfig("auto-aof-rewrite-percentage", NULL, IMMUTABLE_CONFIG, 0, 0, server.aof_rewrite_perc, 0, INTEGER_CONFIG, NULL, NULL),
+     createIntConfig("cluster-replica-validity-factor", "cluster-slave-validity-factor", MODIFIABLE_CONFIG, 0, INT_MAX, server.cluster_replica_validity_factor, 10, INTEGER_CONFIG, NULL, NULL), /* replica max data age factor. */
+     createIntConfig("list-max-listpack-size", "list-max-ziplist-size", MODIFIABLE_CONFIG, INT_MIN, INT_MAX, server.list_max_listpack_size, -2, INTEGER_CONFIG, NULL, NULL),
+     createIntConfig("tcp-keepalive", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.tcpkeepalive, 300, INTEGER_CONFIG, NULL, NULL),
+@@ -3691,7 +3695,7 @@
+     createOffTConfig("loading-process-events-interval-bytes", NULL, MODIFIABLE_CONFIG | HIDDEN_CONFIG, 1024, INT_MAX, server.loading_process_events_interval_bytes, 1024 * 1024 * 2, INTEGER_CONFIG, NULL, NULL),
+ 
+     /* Tls configs */
+-    createIntConfig("tls-port", NULL, MODIFIABLE_CONFIG, 0, 65535, server.tls_port, 0, INTEGER_CONFIG, NULL, applyTLSPort), /* TCP port. */
++    createIntConfig("tls-port", NULL, IMMUTABLE_CONFIG, 0, 65535, server.tls_port, 0, INTEGER_CONFIG, NULL, applyTLSPort), /* TCP port. */
+     createIntConfig("tls-session-cache-size", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.tls_ctx_config.session_cache_size, 20 * 1024, INTEGER_CONFIG, NULL, applyTlsCfg),
+     createIntConfig("tls-session-cache-timeout", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.tls_ctx_config.session_cache_timeout, 300, INTEGER_CONFIG, NULL, applyTlsCfg),
+     createIntConfig("tls-auto-reload-interval", NULL, MODIFIABLE_CONFIG, 0, INT_MAX, server.tls_ctx_config.auto_reload_interval, 0, INTEGER_CONFIG, NULL, applyTlsCfg),
+@@ -3718,12 +3722,12 @@
+     createStringConfig("tls-ciphersuites", NULL, MODIFIABLE_CONFIG, EMPTY_STRING_IS_NULL, server.tls_ctx_config.ciphersuites, NULL, NULL, applyTlsCfg),
+ 
+     /* Special configs */
+-    createSpecialConfig("dir", NULL, MODIFIABLE_CONFIG | PROTECTED_CONFIG | DENY_LOADING_CONFIG, setConfigDirOption, getConfigDirOption, rewriteConfigDirOption, NULL),
++    createSpecialConfig("dir", NULL, IMMUTABLE_CONFIG | PROTECTED_CONFIG | DENY_LOADING_CONFIG, setConfigDirOption, getConfigDirOption, rewriteConfigDirOption, NULL),
+     createSpecialConfig("save", NULL, MODIFIABLE_CONFIG | MULTI_ARG_CONFIG, setConfigSaveOption, getConfigSaveOption, rewriteConfigSaveOption, NULL),
+     createSpecialConfig("client-output-buffer-limit", NULL, MODIFIABLE_CONFIG | MULTI_ARG_CONFIG, setConfigClientOutputBufferLimitOption, getConfigClientOutputBufferLimitOption, rewriteConfigClientOutputBufferLimitOption, NULL),
+     createSpecialConfig("oom-score-adj-values", NULL, MODIFIABLE_CONFIG | MULTI_ARG_CONFIG, setConfigOOMScoreAdjValuesOption, getConfigOOMScoreAdjValuesOption, rewriteConfigOOMScoreAdjValuesOption, updateOOMScoreAdj),
+     createSpecialConfig("notify-keyspace-events", NULL, MODIFIABLE_CONFIG, setConfigNotifyKeyspaceEventsOption, getConfigNotifyKeyspaceEventsOption, rewriteConfigNotifyKeyspaceEventsOption, NULL),
+-    createSpecialConfig("bind", NULL, MODIFIABLE_CONFIG | MULTI_ARG_CONFIG, setConfigSocketBindOption, getConfigBindOption, rewriteConfigSocketBindOption, applyBind),
++    createSpecialConfig("bind", NULL, IMMUTABLE_CONFIG | MULTI_ARG_CONFIG, setConfigSocketBindOption, getConfigBindOption, rewriteConfigSocketBindOption, applyBind),
+     createSpecialConfig("rdma-bind", NULL, MODIFIABLE_CONFIG | MULTI_ARG_CONFIG, setConfigRdmaBindOption, getConfigRdmaBindOption, rewriteConfigRdmaBindOption, applyRdmaBind),
+     createSpecialConfig("replicaof", "slaveof", IMMUTABLE_CONFIG | MULTI_ARG_CONFIG, setConfigReplicaOfOption, getConfigReplicaOfOption, rewriteConfigReplicaOfOption, NULL),
+     createSpecialConfig("latency-tracking-info-percentiles", NULL, MODIFIABLE_CONFIG | MULTI_ARG_CONFIG, setConfigLatencyTrackingInfoPercentilesOutputOption, getConfigLatencyTrackingInfoPercentilesOutputOption, rewriteConfigLatencyTrackingInfoPercentilesOutputOption, NULL),
+--- a/src/aof.c
++++ b/src/aof.c
+@@ -569,6 +569,14 @@
+         goto cleanup;
+     }
+ 
++    /* The Windows CRT opens this file without delete sharing. */
++    int close_result = close(fd);
++    fd = -1;
++    if (close_result != 0) {
++        serverLog(LL_WARNING, "Cannot close temporary AOF manifest: %s", strerror(errno));
++        ret = C_ERR;
++        goto cleanup;
++    }
+     if (rename(tmp_am_filepath, am_filepath) != 0) {
+         serverLog(LL_WARNING, "Error trying to rename the temporary AOF manifest file %s into %s: %s", tmp_am_name,
+                   am_name, strerror(errno));
+@@ -2828,6 +2836,8 @@
+ }
+ 
+ void bgrewriteaofCommand(client *c) {
++    addReplyError(c, "BGREWRITEAOF is unavailable on Windows");
++    return;
+     if (server.child_type == CHILD_TYPE_AOF) {
+         addReplyError(c, "Background append only file rewriting already in progress");
+     } else if (hasActiveSaveOrChild() || server.in_exec) {
+--- a/src/module.c
++++ b/src/module.c
+@@ -1042,7 +1042,7 @@
+  * (only the main thread uses propagatePendingCommands) */
+ void moduleCreateContext(ValkeyModuleCtx *out_ctx, ValkeyModule *module, int ctx_flags) {
+     memset(out_ctx, 0, sizeof(ValkeyModuleCtx));
+-    out_ctx->getapifuncptr = (void *)(unsigned long)&VM_GetApi;
++    out_ctx->getapifuncptr = (void *)(uintptr_t)&VM_GetApi;
+     out_ctx->module = module;
+     out_ctx->flags = ctx_flags;
+     if (ctx_flags & VALKEYMODULE_CTX_TEMP_CLIENT)
+@@ -13532,8 +13532,8 @@
+ /* Register Module APIs under both RedisModule_ and ValkeyModule_ namespaces
+  * so that legacy Redis module binaries can continue to function */
+ #define REGISTER_API(name)                                                      \
+-    moduleRegisterApi("ValkeyModule_" #name, (void *)(unsigned long)VM_##name); \
+-    moduleRegisterApi("RedisModule_" #name, (void *)(unsigned long)VM_##name);
++    moduleRegisterApi("ValkeyModule_" #name, (void *)(uintptr_t)VM_##name); \
++    moduleRegisterApi("RedisModule_" #name, (void *)(uintptr_t)VM_##name);
+ 
+ /* Global initialization at server startup. */
+ void moduleRegisterCoreAPI(void);
+@@ -14040,7 +14040,7 @@
+ 
+     const char *onLoadNames[] = {"ValkeyModule_OnLoad", "RedisModule_OnLoad"};
+     for (size_t i = 0; i < sizeof(onLoadNames) / sizeof(onLoadNames[0]); i++) {
+-        onload = (ModuleLoadFunc)(unsigned long)dlsym(handle, onLoadNames[i]);
++        onload = (ModuleLoadFunc)(uintptr_t)dlsym(handle, onLoadNames[i]);
+         if (onload != NULL) {
+             if (i != 0) {
+                 serverLog(LL_NOTICE, "Legacy Redis Module %s found", path);
+@@ -14066,7 +14066,20 @@
+  * in the current process via dlopen(NULL)/dlsym(). On success, '*out' is set
+  * to the symbol address, '*handle' is set to the dlopen handle, and C_OK is
+  * returned. On failure C_ERR is returned and an appropriate warning is logged. */
++extern int ValkeyModule_OnLoad_lua(ValkeyModuleCtx *, ValkeyModuleString **, int);
++extern int ValkeyModule_OnUnload_lua(ValkeyModuleCtx *);
++
+ static int moduleLoadStaticSymbol(void **out, void **handle, const char *symbol_name, const char *module_name) {
++    if (!strcmp(module_name, "lua")) {
++        if (!strcmp(symbol_name, "ValkeyModule_OnLoad"))
++            *out = (void *)(uintptr_t)ValkeyModule_OnLoad_lua;
++        else if (!strcmp(symbol_name, "ValkeyModule_OnUnload"))
++            *out = (void *)(uintptr_t)ValkeyModule_OnUnload_lua;
++        else
++            return C_ERR;
++        *handle = NULL;
++        return C_OK;
++    }
+     char symbol_full_name[128];
+     int n = snprintf(symbol_full_name, sizeof(symbol_full_name), "%s_%s", symbol_name, module_name);
+     if (n >= (int)sizeof(symbol_full_name)) {
+@@ -14169,7 +14182,7 @@
+     } else {
+         const char *onUnloadNames[] = {"ValkeyModule_OnUnload", "RedisModule_OnUnload"};
+         for (size_t i = 0; i < sizeof(onUnloadNames) / sizeof(onUnloadNames[0]); i++) {
+-            onunload = (int (*)(void *))(unsigned long)dlsym(module->handle, onUnloadNames[i]);
++            onunload = (int (*)(void *))(uintptr_t)dlsym(module->handle, onUnloadNames[i]);
+             if (onunload) {
+                 if (i != 0) {
+                     serverLog(LL_NOTICE, "Legacy Redis Module %s found", module->name);
+--- a/src/valkey-check-aof.c
++++ b/src/valkey-check-aof.c
+@@ -32,7 +32,6 @@
+ 
+ #include <sys/stat.h>
+ #include <sys/types.h>
+-#include <regex.h>
+ #include <libgen.h>
+ #include <stdint.h>
+ #define AOF_CHECK_OK 0
+--- a/deps/libvalkey/src/tls.c
++++ b/deps/libvalkey/src/tls.c
+@@ -288,7 +288,7 @@
+     if (capath || cacert_filename) {
+ #ifdef _WIN32
+         if (0 == strcmp(cacert_filename, "wincert")) {
+-            win_store = CertOpenSystemStore(NULL, "Root");
++            win_store = CertOpenSystemStore(0, "Root");
+             if (!win_store) {
+                 if (error)
+                     *error = VALKEY_TLS_CTX_OS_CERTSTORE_OPEN_FAILED;
+--- a/src/replication.c
++++ b/src/replication.c
+@@ -5284,6 +5284,8 @@
+ }
+ 
+ void replicaofCommand(client *c) {
++    addReplyError(c, "Replication is unavailable in this Windows build");
++    return;
+     /* REPLICAOF is not allowed in cluster mode as replication is automatically
+      * configured using the current address of the primary node. */
+     if (server.cluster_enabled) {
+--- a/src/hashtable.c
++++ b/src/hashtable.c
+@@ -475,7 +475,7 @@
+     size_t min_buckets = (min_capacity * BUCKET_FACTOR - 1) / BUCKET_DIVISOR + 1;
+     if (min_buckets >= SIZE_MAX / 2) return CHAR_BIT * sizeof(size_t) - 1;
+     if (min_buckets == 1) return 0;
+-    return CHAR_BIT * sizeof(size_t) - __builtin_clzl(min_buckets - 1);
++    return CHAR_BIT * sizeof(size_t) - __builtin_clzll(min_buckets - 1);
+ }
+ 
+ #define SWAP(a, b, type) \
+--- a/src/valkeymodule.h
++++ b/src/valkeymodule.h
+@@ -2364,7 +2364,7 @@
+ static int ValkeyModule_Init(ValkeyModuleCtx *ctx, const char *name, int ver, int apiver) VALKEYMODULE_ATTR_UNUSED;
+ static int ValkeyModule_Init(ValkeyModuleCtx *ctx, const char *name, int ver, int apiver) {
+     void *getapifuncptr = ((void **)ctx)[0];
+-    ValkeyModule_GetApi = (int (*)(const char *, void *))(unsigned long)getapifuncptr;
++    ValkeyModule_GetApi = (int (*)(const char *, void *))(uintptr_t)getapifuncptr;
+     VALKEYMODULE_GET_API(Alloc);
+     VALKEYMODULE_GET_API(TryAlloc);
+     VALKEYMODULE_GET_API(Calloc);
