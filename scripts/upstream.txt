@@ -304,6 +304,10 @@ postgresql page https://ftp.postgresql.org/pub/source/ href="v{version}/" series
   https://ftp.postgresql.org/pub/source/v{version}/postgresql-*.tar.gz
 mariadb git https://github.com/MariaDB/server mariadb-{version}
   https://archive.mariadb.org/mariadb-{version}/source/mariadb-*.tar.gz
+redis git https://github.com/redis/redis {version}
+  https://github.com/redis/redis/archive/refs/tags/{version}.tar.gz
+valkey git https://github.com/valkey-io/valkey {version}
+  https://github.com/valkey-io/valkey/archive/refs/tags/{version}.tar.gz
 fmt git https://github.com/fmtlib/fmt {version} series=1
   https://github.com/fmtlib/fmt/releases/download/{version}/fmt-*.zip
 gdal git https://github.com/OSGeo/gdal v{version}

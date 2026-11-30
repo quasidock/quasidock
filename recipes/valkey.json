@@ -1,0 +1,123 @@
+{
+  "id": "valkey",
+  "version": "9.2.1",
+  "name": "Valkey",
+  "summary": "Native Valkey standalone server and CLI with TLS and persistent storage",
+  "homepage": "https://valkey.io/",
+  "license": "BSD-3-Clause",
+  "entrypoint": "bin/valkey-server.exe",
+  "path": [
+    "bin"
+  ],
+  "env": {
+    "QD_KV_PORT": "${listen:valkey}",
+    "QD_KV_DATA": "${data}\\db",
+    "QD_KV_CONFIG": "${data}\\config\\valkey.conf"
+  },
+  "permissions": {
+    "sandbox": "appcontainer",
+    "services": [
+      {
+        "name": "valkey",
+        "port": 6379,
+        "command": "bin/valkey-server.exe"
+      }
+    ]
+  },
+  "sdk": {
+    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
+    "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",
+    "make": "make:4.4.1@sha256:006bae7035738763ef26e8d8f995567375c90f73ff1cac885036f4139af67b2b",
+    "perl": "perl:5.42.3.1@sha256:2854c34722b812ef3173f5d4ab6fb091ac45dc16d6079865a5024d6a6527dfd6",
+    "python": "python:3.14.10@sha256:3d18034b1becc9bb3b4a36fd212662db33015bbb510b3cf78fd3776d6e9fa274"
+  },
+  "cleanup": [
+    "/include",
+    "/lib"
+  ],
+  "stages": [
+    {
+      "name": "openssl",
+      "env": {
+        "CFLAGS": "-O2",
+        "PREFIX": "B:/prefix",
+        "PERL": "perl",
+        "PERL5OPT": "-IB:/src/openssl/quasidock -Munixspec"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+          "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+          "strip": 1
+        },
+        {
+          "path": "gtk4-sdk/openssl-unixspec.pm",
+          "dest": "quasidock/unixspec.pm"
+        },
+        {
+          "path": "redis-valkey/openssl.sh",
+          "dest": "quasidock/openssl.sh"
+        }
+      ],
+      "build": [
+        "sh quasidock/openssl.sh"
+      ]
+    },
+    {
+      "name": "valkey",
+      "sources": [
+        {
+          "url": "https://github.com/valkey-io/valkey/archive/refs/tags/9.2.1.tar.gz",
+          "sha256": "fec5d34ac6f5c7f35cddcaae368734d8a789f1af2f7c29853e790f093d848d71",
+          "strip": 1
+        },
+        {
+          "path": "redis-valkey/build.py",
+          "dest": "quasidock/build.py"
+        },
+        {
+          "path": "redis-valkey/win32.h",
+          "dest": "quasidock/win32.h"
+        },
+        {
+          "path": "redis-valkey/win32.c",
+          "dest": "quasidock/win32.c"
+        },
+        {
+          "path": "redis-valkey/posix.h",
+          "dest": "quasidock/posix.h"
+        },
+        {
+          "path": "redis-valkey/posix.c",
+          "dest": "quasidock/posix.c"
+        },
+        {
+          "path": "redis-valkey/ae-winsock.c",
+          "dest": "quasidock/ae-winsock.c"
+        },
+        {
+          "path": "redis-valkey/runtime.c",
+          "dest": "quasidock/runtime.c"
+        },
+        {
+          "path": "redis-valkey/runtime.h",
+          "dest": "quasidock/runtime.h"
+        },
+        {
+          "path": "redis-valkey/example.conf",
+          "dest": "quasidock/example.conf"
+        },
+        {
+          "path": "redis-valkey/valkey.patch",
+          "dest": "quasidock/windows.patch"
+        }
+      ],
+      "build": [
+        "patch -p1 < quasidock/windows.patch",
+        "python.exe quasidock/build.py valkey",
+        "mkdir -p \"$PREFIX/config\" && cp quasidock/example.conf \"$PREFIX/config/valkey.conf.example\"",
+        "cp COPYING \"$PREFIX/LICENSE.valkey\""
+      ]
+    }
+  ]
+}

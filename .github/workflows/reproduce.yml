@@ -38,6 +38,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  redis-valkey:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build Quasidock and the imports helper
+        run: |
+          go run ./scripts/build.go
+          go run ./scripts/build.go imports
+      - name: Rebuild Redis and Valkey in clean stores
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/images.sh
+          cli=./out/bin/quasidock.exe
+          for app in redis valkey; do
+            QUASIDOCK_HOME="$RUNNER_TEMP\keyvalue-first" "$cli" build --clean "recipes/$app.json"
+            QUASIDOCK_HOME="$RUNNER_TEMP\keyvalue-second" "$cli" build --clean "recipes/$app.json"
+            first=$(QUASIDOCK_HOME="$RUNNER_TEMP\keyvalue-first" qd_manifest "$cli" "$app")
+            second=$(QUASIDOCK_HOME="$RUNNER_TEMP\keyvalue-second" qd_manifest "$cli" "$app")
+            if [[ $first != "$second" ]]; then
+              echo "$app was not reproducible ($first and $second)" >&2
+              exit 1
+            fi
+          done
+      - name: Verify AppContainer networking, persistence, and TLS
+        shell: bash
+        env:
+          QUASIDOCK_HOME: ${{ runner.temp }}\keyvalue-first
+        run: bash tests/redis-valkey.sh
+
   image-cli:
     runs-on: windows-2025
     timeout-minutes: 10
