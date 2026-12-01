@@ -1,0 +1,544 @@
+package cli
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	stdcontext "context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/quasidock/quasidock/internal/appcontainer"
+	"github.com/quasidock/quasidock/internal/oci"
+	"github.com/quasidock/quasidock/internal/regkey"
+	"github.com/quasidock/quasidock/internal/store"
+	"github.com/quasidock/quasidock/internal/testregistry"
+	"github.com/quasidock/quasidock/internal/win32"
+)
+
+func TestResolveServeEndpoint(t *testing.T) {
+	p, u, err := resolveServeEndpoint(serveOptions{})
+	if err != nil || p != `\\.\pipe\docker_engine` || u != `npipe:////./pipe/docker_engine` {
+		t.Fatalf("default = (%q, %q, %v)", p, u, err)
+	}
+	p, u, err = resolveServeEndpoint(serveOptions{host: "npipe:////./pipe/custom"})
+	if err != nil || p != `\\.\pipe\custom` || u != `npipe:////./pipe/custom` {
+		t.Fatalf("-H = (%q, %q, %v)", p, u, err)
+	}
+	if _, _, err := resolveServeEndpoint(serveOptions{pipe: `\\.\pipe\a`, host: `\\.\pipe\b`}); err == nil {
+		t.Fatal("accepted conflicting --pipe and --host")
+	}
+	if _, _, err := resolveServeEndpoint(serveOptions{pipe: "http://127.0.0.1:2375"}); err == nil {
+		t.Fatal("accepted non-pipe endpoint")
+	}
+}
+
+func TestServeConflictErrorWhenPipeInUse(t *testing.T) {
+	ctx, _ := fixtureCLI(t)
+	pipeName := fmt.Sprintf(`\\.\pipe\quasidock-busy-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	existing, err := win32.ListenPipe(pipeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = existing.Close() }()
+
+	err = serveDockerPipe(stdcontext.Background(), ctx, pipeName, "npipe:////./pipe/busy", true, nil)
+	if err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+}
+
+func startQuasidockServeProcess(t *testing.T, binary, home, ledger, pipeName string, allowLow bool) (*exec.Cmd, *http.Client, func()) {
+	t.Helper()
+	args := []string{"serve", "--pipe", pipeName}
+	if !allowLow {
+		args = append(args, "--low-integrity=false")
+	}
+	cmd := exec.Command(binary, args...)
+	cmd.Env = append(os.Environ(), "QUASIDOCK_HOME="+home, "QUASIDOCK_GRANTS_KEY="+ledger)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	readyLine := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		readyLine <- strings.TrimSpace(line)
+	}()
+
+	select {
+	case line := <-readyLine:
+		if !strings.HasPrefix(line, "npipe:////./pipe/") {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("serve did not print npipe URL: %q (stderr: %s)", line, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("serve timed out waiting for readiness (stderr: %s)", stderr.String())
+	}
+
+	transport := &http.Transport{
+		DialContext: func(_ stdcontext.Context, _, _ string) (net.Conn, error) {
+			return win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+		},
+	}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	stop := func() {
+		transport.CloseIdleConnections()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}
+	t.Cleanup(stop)
+	return cmd, client, stop
+}
+
+func readDockerMultiplexed(r io.Reader) (stdout, stderr []byte, err error) {
+	var hdr [8]byte
+	for {
+		_, err := io.ReadFull(r, hdr[:])
+		if errors.Is(err, io.EOF) {
+			return stdout, stderr, nil
+		}
+		if err != nil {
+			return stdout, stderr, err
+		}
+		size := binary.BigEndian.Uint32(hdr[4:8])
+		payload := make([]byte, size)
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return stdout, stderr, err
+		}
+		switch hdr[0] {
+		case 1:
+			stdout = append(stdout, payload...)
+		case 2:
+			stderr = append(stderr, payload...)
+		}
+	}
+}
+
+// TestDockerNamedPipeEndToEnd exercises real live container lifecycle, logs,
+// pre-start attach with CloseWrite, exec (detached + hijacked stdout/stderr),
+// wait, top, stats, archive cp, and sandboxed container access (low & appcontainer)
+// against a real `quasidock serve` named pipe process.
+func TestDockerNamedPipeEndToEnd(t *testing.T) {
+	binary, payload, _ := buildContainerTestBinaries(t)
+	home := t.TempDir()
+	ledger := `Software\Quasidock\Tests\DockerPipe` + fmt.Sprint(time.Now().UnixNano())
+	t.Cleanup(func() {
+		k := regkey.Key{Handle: win32.HKEY_CURRENT_USER}
+		_ = k.DeleteTree(ledger)
+	})
+
+	reg := testregistry.New()
+	t.Cleanup(reg.Close)
+	appID := "pipe-fixture-" + fmt.Sprint(time.Now().UnixNano())
+	fixtureImage(t, reg, "1", payload, func(c *oci.AppConfig) {
+		c.ID = appID
+		c.Permissions.Sandbox = oci.SandboxLow
+	})
+	t.Cleanup(func() { _ = appcontainer.DeleteProfile(appID) })
+	imgRef := reg.Host() + "/app:1"
+
+	callCLI := func(args ...string) (string, int) {
+		t.Helper()
+		cctx, cancel := stdcontext.WithTimeout(stdcontext.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(cctx, binary, args...)
+		cmd.Env = append(os.Environ(), "QUASIDOCK_HOME="+home, "QUASIDOCK_GRANTS_KEY="+ledger)
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		err := cmd.Run()
+		if err == nil {
+			return out.String(), 0
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return out.String() + errOut.String(), ee.ExitCode()
+		}
+		t.Fatalf("CLI %v: %v (%s)", args, err, errOut.String())
+		return "", 1
+	}
+	t.Cleanup(func() {
+		st, err := store.Open(home, false, ledger)
+		if err == nil {
+			all, _ := st.ListContainers(true)
+			for _, c := range all {
+				_, _ = callCLI("rm", "-f", c.ID)
+			}
+			entries, _ := os.ReadDir(st.Path("deploy"))
+			for _, entry := range entries {
+				if entry.IsDir() {
+					_, _ = st.DeleteDeployment("sha256:" + entry.Name())
+				}
+			}
+		}
+		_, _ = callCLI("repair")
+	})
+
+	if out, code := callCLI("pull", imgRef); code != 0 {
+		t.Fatalf("pull: %d %s", code, out)
+	}
+
+	pipeName := fmt.Sprintf(`\\.\pipe\quasidock-e2e-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	_, client, stopServer := startQuasidockServeProcess(t, binary, home, ledger, pipeName, true)
+
+	type apiResponse struct {
+		StatusCode int
+		Header     http.Header
+	}
+	apiReq := func(method, path string, body any) (apiResponse, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, "http://docker"+path, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apiResponse{StatusCode: resp.StatusCode, Header: resp.Header}, data
+	}
+
+	// 1. Live container lifecycle: create -> start -> top -> stats -> pause -> unpause -> exec -> archive -> stop -> rm
+	resp, data := apiReq(http.MethodPost, "/v1.47/containers/create?name=live-ctr", map[string]any{
+		"Image": imgRef,
+		"Cmd":   []string{"hold-path", `$HOME\ready`},
+		"Labels": map[string]string{
+			"traefik.enable": "true",
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create live-ctr: %d %s", resp.StatusCode, data)
+	}
+	var created struct{ Id string }
+	_ = json.Unmarshal(data, &created)
+
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/start", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("start: %d %s", resp.StatusCode, data)
+	}
+	// Starting again returns 304 Not Modified.
+	resp, _ = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/start", nil)
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("second start = %d, want 304", resp.StatusCode)
+	}
+
+	// Top & one-shot stats
+	resp, data = apiReq(http.MethodGet, "/v1.47/containers/"+created.Id+"/top", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "fixture.exe") {
+		t.Fatalf("top = %d %s", resp.StatusCode, data)
+	}
+	resp, data = apiReq(http.MethodGet, "/v1.47/containers/"+created.Id+"/stats?stream=0", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"pids_stats"`) {
+		t.Fatalf("stats = %d %s", resp.StatusCode, data)
+	}
+
+	// Exec: hijacked stdout + stderr multiplexed frames + non-zero exit code inspection.
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/exec", map[string]any{
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Cmd":          []string{"fixture.exe", "stdio-split", "out-hello", "err-world", "7"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("exec create = %d %s", resp.StatusCode, data)
+	}
+	var execCreated struct{ Id string }
+	_ = json.Unmarshal(data, &execCreated)
+
+	hjConn, err := win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execBody := `{"Detach":false,"Tty":false}`
+	_, err = fmt.Fprintf(hjConn,
+		"POST /v1.47/exec/%s/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n%s",
+		execCreated.Id, len(execBody), execBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(hjConn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101 UPGRADED") {
+		t.Fatalf("exec start status = %q, %v", statusLine, err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	exOut, exErr, err := readDockerMultiplexed(br)
+	_ = hjConn.Close()
+	if err != nil {
+		t.Fatalf("read exec multiplexed: %v", err)
+	}
+	if string(exOut) != "out-hello" || string(exErr) != "err-world" {
+		t.Fatalf("exec output = (out:%q, err:%q)", exOut, exErr)
+	}
+	resp, data = apiReq(http.MethodGet, "/v1.47/exec/"+execCreated.Id+"/json", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("exec inspect = %d %s", resp.StatusCode, data)
+	}
+	var exInspect struct {
+		Running  bool `json:"Running"`
+		ExitCode *int `json:"ExitCode"`
+	}
+	_ = json.Unmarshal(data, &exInspect)
+	if exInspect.Running || exInspect.ExitCode == nil || *exInspect.ExitCode != 7 {
+		t.Fatalf("exec inspect = %+v, want Running=false ExitCode=7", exInspect)
+	}
+
+	// Interactive exec with stdin + CloseWrite() half-close
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/exec", map[string]any{
+		"AttachStdin":  true,
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Cmd":          []string{"fixture.exe", "stdin"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("exec stdin create = %d %s", resp.StatusCode, data)
+	}
+	var execStdin struct{ Id string }
+	_ = json.Unmarshal(data, &execStdin)
+	exConn, err := win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(exConn,
+		"POST /v1.47/exec/%s/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n%s",
+		execStdin.Id, len(execBody), execBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exBR := bufio.NewReader(exConn)
+	exStatus, err := exBR.ReadString('\n')
+	if err != nil || !strings.Contains(exStatus, "101 UPGRADED") {
+		t.Fatalf("exec stdin status = %q, %v", exStatus, err)
+	}
+	for {
+		line, err := exBR.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	if _, err := io.WriteString(exConn, "exec-stdin-ok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := exConn.CloseWrite(); err != nil {
+		t.Fatalf("exec CloseWrite: %v", err)
+	}
+	exInOut, _, err := readDockerMultiplexed(exBR)
+	_ = exConn.Close()
+	if err != nil || string(exInOut) != "exec-stdin-ok" {
+		t.Fatalf("exec stdin echo = %q, %v", exInOut, err)
+	}
+
+	// Archive PUT + GET (docker cp over API) + /changes diff
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	fileBytes := []byte("hello-archive")
+	_ = tw.WriteHeader(&tar.Header{Name: "copied.txt", Mode: 0o644, Size: int64(len(fileBytes)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(fileBytes)
+	_ = tw.Close()
+	putReq, _ := http.NewRequest(http.MethodPut, "http://docker/v1.47/containers/"+created.Id+"/archive?path=/", bytes.NewReader(tarBuf.Bytes()))
+	putResp, err := client.Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putData, _ := io.ReadAll(putResp.Body)
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("archive PUT = %d %s", putResp.StatusCode, putData)
+	}
+	getResp, err := client.Get("http://docker/v1.47/containers/" + created.Id + "/archive?path=/copied.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(getResp.Body)
+	hdr, err := tr.Next()
+	if err != nil {
+		t.Fatalf("archive GET tar: %v", err)
+	}
+	gotArchive, _ := io.ReadAll(tr)
+	_ = getResp.Body.Close()
+	if hdr.Name != "copied.txt" || string(gotArchive) != "hello-archive" {
+		t.Fatalf("archive GET = (%q, %q)", hdr.Name, gotArchive)
+	}
+	resp, data = apiReq(http.MethodGet, "/v1.47/containers/"+created.Id+"/changes", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "copied.txt") {
+		t.Fatalf("changes = %d %s", resp.StatusCode, data)
+	}
+
+	// Pause, unpause, stop, delete
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/pause", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("pause = %d %s", resp.StatusCode, data)
+	}
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/unpause", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("unpause = %d %s", resp.StatusCode, data)
+	}
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/stop?t=1", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("stop = %d %s", resp.StatusCode, data)
+	}
+	resp, _ = apiReq(http.MethodPost, "/v1.47/containers/"+created.Id+"/stop?t=1", nil)
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("second stop = %d, want 304", resp.StatusCode)
+	}
+	resp, data = apiReq(http.MethodDelete, "/v1.47/containers/"+created.Id, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", resp.StatusCode, data)
+	}
+
+	// 2. Pre-start attach + stdin CloseWrite + wait + logs (docker run -i flow).
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/create?name=stdin-ctr", map[string]any{
+		"Image":       imgRef,
+		"Cmd":         []string{"stdin"},
+		"OpenStdin":   true,
+		"AttachStdin": true,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create stdin-ctr: %d %s", resp.StatusCode, data)
+	}
+	var stdinCtr struct{ Id string }
+	_ = json.Unmarshal(data, &stdinCtr)
+
+	attConn, err := win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(attConn,
+		"POST /v1.47/containers/%s/attach?stream=1&stdin=1&stdout=1&stderr=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+		stdinCtr.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attBR := bufio.NewReader(attConn)
+	attStatus, err := attBR.ReadString('\n')
+	if err != nil || !strings.Contains(attStatus, "101 UPGRADED") {
+		t.Fatalf("attach status = %q, %v", attStatus, err)
+	}
+	for {
+		line, err := attBR.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	// Start after attach is registered, then send stdin + CloseWrite() half-close!
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+stdinCtr.Id+"/start", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("start stdin-ctr = %d %s", resp.StatusCode, data)
+	}
+	if _, err := io.WriteString(attConn, "from-docker-pipe"); err != nil {
+		t.Fatal(err)
+	}
+	if err := attConn.CloseWrite(); err != nil {
+		t.Fatalf("attach CloseWrite: %v", err)
+	}
+	attOut, _, err := readDockerMultiplexed(attBR)
+	_ = attConn.Close()
+	if err != nil {
+		t.Fatalf("read attach multiplexed: %v", err)
+	}
+	if !strings.Contains(string(attOut), "from-docker-pipe") {
+		_, inspData := apiReq(http.MethodGet, "/v1.47/containers/"+stdinCtr.Id+"/json", nil)
+		t.Fatalf("attach stdout = %q, want to contain from-docker-pipe; inspect=%s", attOut, inspData)
+	}
+
+	// Wait returns exit code 0, and GET /logs returns multiplexed frame with output.
+	resp, data = apiReq(http.MethodPost, "/v1.47/containers/"+stdinCtr.Id+"/wait?condition=not-running", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"StatusCode":0`) {
+		t.Fatalf("wait = %d %s", resp.StatusCode, data)
+	}
+	logsResp, err := client.Get("http://docker/v1.47/containers/" + stdinCtr.Id + "/logs?stdout=1&timestamps=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logOut, _, err := readDockerMultiplexed(logsResp.Body)
+	_ = logsResp.Body.Close()
+	if err != nil || !strings.Contains(string(logOut), "from-docker-pipe") {
+		t.Fatalf("logs = %q %v", logOut, err)
+	}
+	_, _ = apiReq(http.MethodDelete, "/v1.47/containers/"+stdinCtr.Id, nil)
+
+	// 3. Sandboxed container named-pipe access tests!
+	// 3a. --sandbox=low succeeds by default (--low-integrity=true).
+	if out, code := callCLI("run", "--rm", "--sandbox=low", imgRef, "fixture.exe", "pipe-ping", pipeName); code != 0 || !strings.Contains(out, "200 OK") {
+		t.Fatalf("low sandbox pipe-ping failed: code=%d out=%q", code, out)
+	}
+	// 3b. --sandbox=appcontainer WITHOUT npipe mount is DENIED access.
+	if out, code := callCLI("run", "--rm", "--sandbox=appcontainer", imgRef, "fixture.exe", "pipe-ping", pipeName); code == 0 {
+		t.Fatalf("appcontainer WITHOUT npipe mount unexpectedly succeeded: %q", out)
+	}
+	// 3c. --sandbox=appcontainer WITH -v npipe mount SUCCEEDS!
+	if out, code := callCLI("run", "--rm", "--sandbox=appcontainer", "-v", pipeName+":"+pipeName, imgRef, "fixture.exe", "pipe-ping", pipeName); code != 0 || !strings.Contains(out, "200 OK") {
+		t.Fatalf("appcontainer WITH -v npipe mount failed: code=%d out=%q", code, out)
+	}
+	// 3d. --sandbox=appcontainer WITH --mount type=npipe ALSO writes private data cleanly
+	//     and supports diff/cp/rm without treating npipe as a filesystem mount.
+	if out, code := callCLI("run", "--name", "npipe-private", "--sandbox=appcontainer", "--mount", "type=npipe,source="+pipeName+",target="+pipeName, imgRef, "fixture.exe", "write", "ac-private"); code != 0 {
+		t.Fatalf("appcontainer npipe-only write private data failed: code=%d out=%q", code, out)
+	}
+	if out, code := callCLI("diff", "npipe-private"); code != 0 || !strings.Contains(out, "saved.txt") {
+		t.Fatalf("diff on npipe-only container failed: code=%d out=%q", code, out)
+	}
+	if out, code := callCLI("rm", "npipe-private"); code != 0 {
+		t.Fatalf("rm on npipe-only container failed: code=%d out=%q", code, out)
+	}
+
+	// 4. Restart server with --low-integrity=false:
+	//    --sandbox=low must be REJECTED, while --sandbox=appcontainer with npipe mount STILL SUCCEEDS!
+	stopServer()
+	pipeRestricted := fmt.Sprintf(`\\.\pipe\quasidock-restricted-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	startQuasidockServeProcess(t, binary, home, ledger, pipeRestricted, false)
+
+	if out, code := callCLI("run", "--rm", "--sandbox=low", imgRef, "fixture.exe", "pipe-ping", pipeRestricted); code == 0 && strings.Contains(out, "200 OK") {
+		t.Fatalf("low sandbox unexpectedly succeeded with --low-integrity=false: %q", out)
+	}
+	if out, code := callCLI("run", "--rm", "--sandbox=appcontainer", "-v", pipeRestricted+":"+pipeRestricted, imgRef, "fixture.exe", "pipe-ping", pipeRestricted); code != 0 || !strings.Contains(out, "200 OK") {
+		t.Fatalf("appcontainer with npipe mount failed under --low-integrity=false: code=%d out=%q", code, out)
+	}
+}

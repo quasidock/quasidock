@@ -29,6 +29,22 @@ func validateMountSources(ctx *context.Context, specs []mounts.Spec, cwd string)
 		profile = p
 	}
 	for i, s := range specs {
+		if s.Type == "npipe" {
+			p, err := mounts.NormalizePipePath(s.Source)
+			if err != nil {
+				return err
+			}
+			dst, err := mounts.NormalizePipePath(s.Target)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(p, dst) {
+				return fmt.Errorf("named pipe mount source %q and target %q must match on Quasidock", p, dst)
+			}
+			specs[i].Source = p
+			specs[i].Target = p
+			continue
+		}
 		if s.Type == "volume" {
 			if s.Anonymous && s.Source == "" {
 				continue
@@ -58,7 +74,14 @@ func validateMountSources(ctx *context.Context, specs []mounts.Spec, cwd string)
 }
 
 func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sandbox oci.Sandbox, host []HostGrant, cwd string) (*grants.MountSession, error) {
+	var fsMounts []mounts.Mount
 	for _, m := range c.Mounts {
+		if m.Type == "npipe" {
+			continue
+		}
+		fsMounts = append(fsMounts, m)
+	}
+	for _, m := range fsMounts {
 		if err := mounts.Detach(c.DataDir, m); err != nil {
 			return nil, err
 		}
@@ -66,7 +89,7 @@ func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sand
 	if err := os.MkdirAll(c.DataDir, 0o755); err != nil {
 		return nil, err
 	}
-	if len(c.Mounts) > 0 {
+	if len(fsMounts) > 0 {
 		// Label/grant the empty private data tree before attaching external trees,
 		// so inherited ACL changes cannot propagate through their junctions.
 		switch sandbox {
@@ -87,7 +110,7 @@ func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sand
 		}
 	}
 	requests := []grants.MountRequest{}
-	for _, m := range c.Mounts {
+	for _, m := range fsMounts {
 		p, err := mounts.CanonicalDir(m.Source)
 		if err != nil {
 			return nil, err
@@ -125,7 +148,7 @@ func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sand
 	if err != nil {
 		return s, err
 	}
-	for _, m := range c.Mounts {
+	for _, m := range fsMounts {
 		if err := mounts.Attach(c.DataDir, m); err != nil {
 			return s, err
 		}

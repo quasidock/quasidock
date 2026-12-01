@@ -194,7 +194,7 @@ func bindContainerOptionsFlags(fs *pflag.FlagSet, ctx *context.Context, command 
 		}
 		state.opts.Mounts = append(state.opts.Mounts, m)
 		return nil
-	}), "volume", "v", "Mount a volume or host directory at ${data} or a data subpath")
+	}), "volume", "v", "Mount a volume, host directory (${data}[/PATH]), or named pipe (\\\\.\\pipe\\NAME)")
 	fs.Var(newFuncValue("SPEC", func(val string) error {
 		m, err := mounts.Parse(val, false)
 		if err != nil {
@@ -202,7 +202,7 @@ func bindContainerOptionsFlags(fs *pflag.FlagSet, ctx *context.Context, command 
 		}
 		state.opts.Mounts = append(state.opts.Mounts, m)
 		return nil
-	}), "mount", "Attach a filesystem mount to the container")
+	}), "mount", "Attach a filesystem or named pipe (type=volume|bind|npipe) mount to the container")
 	fs.Var(newFuncValue("TARGET[:ALIAS]", func(val string) error {
 		link, err := store.ParseLinkRequest(val)
 		if err != nil {
@@ -1011,6 +1011,7 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 	addGrouped("extensions",
 		newInspectCmd(ctx),
 		newEventsCmd(ctx),
+		newServeCmd(ctx),
 		newTraefikCmd(ctx),
 		newConvertCmd(ctx),
 		newBuildCmd(ctx),

@@ -85,16 +85,97 @@ func NormalizeTarget(target string) (string, error) {
 	return t, nil
 }
 
+// IsPipePath reports whether s looks like a local Windows named pipe path
+// (\\.\pipe\<name> or //./pipe/<name>).
+func IsPipePath(s string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(s, "/", `\`))
+	return strings.HasPrefix(norm, `\\.\pipe\`)
+}
+
+// NormalizePipePath validates and canonicalizes a local named pipe path to \\.\pipe\<name>.
+func NormalizePipePath(s string) (string, error) {
+	if !IsPipePath(s) {
+		return "", fmt.Errorf("named pipe path must start with \\\\.\\pipe\\ or //./pipe/: %q", s)
+	}
+	p, _, err := win32.NormalizePipeEndpoint(s)
+	return p, err
+}
+
+// HasFilesystem reports whether mounts includes any non-npipe filesystem mount.
+func HasFilesystem(ms []Mount) bool {
+	for _, m := range ms {
+		if m.Type != "npipe" {
+			return true
+		}
+	}
+	return false
+}
+
+// PipeSources returns deduplicated canonical pipe paths from npipe mount specs.
+func PipeSources(specs []Spec) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, s := range specs {
+		if s.Type != "npipe" {
+			continue
+		}
+		p, err := NormalizePipePath(s.Source)
+		if err != nil {
+			continue
+		}
+		key := strings.ToLower(p)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func parseShortPipeMount(value string) (Spec, bool, error) {
+	if !IsPipePath(value) {
+		return Spec{}, false, nil
+	}
+	parts := strings.Split(value, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return Spec{}, true, errors.New("named pipe volume syntax is \\\\.\\pipe\\NAME:\\\\.\\pipe\\NAME[:rw]")
+	}
+	if len(parts) == 3 {
+		switch parts[2] {
+		case "rw":
+		case "ro":
+			return Spec{}, true, errors.New("read-only mounts are not supported yet")
+		default:
+			return Spec{}, true, fmt.Errorf("unsupported mount mode %q", parts[2])
+		}
+	}
+	src, err := NormalizePipePath(parts[0])
+	if err != nil {
+		return Spec{}, true, err
+	}
+	dst, err := NormalizePipePath(parts[1])
+	if err != nil {
+		return Spec{}, true, err
+	}
+	if !strings.EqualFold(src, dst) {
+		return Spec{}, true, fmt.Errorf("named pipe mount source %q and target %q must match on Quasidock", src, dst)
+	}
+	return Spec{Type: "npipe", Source: src, Target: src}, true, nil
+}
+
 func Parse(value string, short bool) (Spec, error) {
 	var s Spec
 	if short {
+		if spec, isPipe, err := parseShortPipeMount(value); isPipe {
+			return spec, err
+		}
 		i := strings.Index(value, ":${data}")
 		if strings.HasPrefix(value, "${data}") {
 			s.Target = value
 		} else if i > 0 {
 			s.Source, s.Target = value[:i], value[i+1:]
 		} else {
-			return s, errors.New("volume syntax is [SOURCE:]${data}[/PATH][:rw]")
+			return s, errors.New("volume syntax is [SOURCE:]${data}[/PATH][:rw] or \\\\.\\pipe\\NAME:\\\\.\\pipe\\NAME[:rw]")
 		}
 		s.Target = strings.TrimSuffix(s.Target, ":rw")
 		if strings.HasSuffix(s.Target, ":ro") {
@@ -131,8 +212,23 @@ func Parse(value string, short bool) (Spec, error) {
 			}
 		}
 	}
-	if s.Type != "volume" && s.Type != "bind" {
-		return s, errors.New("mount type must be volume or bind")
+	if s.Type != "volume" && s.Type != "bind" && s.Type != "npipe" {
+		return s, errors.New("mount type must be volume, bind, or npipe")
+	}
+	if s.Type == "npipe" {
+		src, err := NormalizePipePath(s.Source)
+		if err != nil {
+			return s, err
+		}
+		dst, err := NormalizePipePath(s.Target)
+		if err != nil {
+			return s, err
+		}
+		if !strings.EqualFold(src, dst) {
+			return s, fmt.Errorf("named pipe mount source %q and target %q must match on Quasidock", src, dst)
+		}
+		s.Source, s.Target = src, src
+		return s, nil
 	}
 	if s.Type == "volume" && s.Source == "" {
 		s.Anonymous = true
@@ -154,16 +250,40 @@ func Within(path, dir string) bool {
 }
 
 func ValidateTargets(specs []Spec) error {
-	for i, s := range specs {
-		if _, err := NormalizeTarget(s.Target); err != nil {
+	var fsTargets []string
+	seenPipes := make(map[string]bool)
+	for _, s := range specs {
+		if s.Type == "npipe" {
+			src, err := NormalizePipePath(s.Source)
+			if err != nil {
+				return err
+			}
+			dst, err := NormalizePipePath(s.Target)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(src, dst) {
+				return fmt.Errorf("named pipe mount source %q and target %q must match on Quasidock", src, dst)
+			}
+			key := strings.ToLower(src)
+			if seenPipes[key] {
+				return fmt.Errorf("duplicate named pipe mount %q", src)
+			}
+			seenPipes[key] = true
+			continue
+		}
+		norm, err := NormalizeTarget(s.Target)
+		if err != nil {
 			return err
 		}
-		for _, other := range specs[:i] {
-			a, b := strings.ToLower(s.Target), strings.ToLower(other.Target)
+		a := strings.ToLower(norm)
+		for _, other := range fsTargets {
+			b := strings.ToLower(other)
 			if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
-				return fmt.Errorf("overlapping mount targets %q and %q", other.Target, s.Target)
+				return fmt.Errorf("overlapping mount targets %q and %q", other, norm)
 			}
 		}
+		fsTargets = append(fsTargets, norm)
 	}
 	return nil
 }

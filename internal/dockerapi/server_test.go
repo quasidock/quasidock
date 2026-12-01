@@ -1,0 +1,559 @@
+package dockerapi_test
+
+import (
+	"archive/tar"
+	"bytes"
+	stdcontext "context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/quasidock/quasidock/internal/context"
+	"github.com/quasidock/quasidock/internal/dockerapi"
+	"github.com/quasidock/quasidock/internal/oci"
+	"github.com/quasidock/quasidock/internal/store"
+	"github.com/quasidock/quasidock/internal/testregistry"
+	"github.com/quasidock/quasidock/internal/win32"
+)
+
+type testEnv struct {
+	t      *testing.T
+	store  *store.Store
+	reg    *testregistry.Registry
+	pipe   string
+	client *http.Client
+	cancel stdcontext.CancelFunc
+	done   chan error
+}
+
+func startTestServer(t *testing.T, netBackend *dockerapi.NetworkBackend) *testEnv {
+	t.Helper()
+	st, err := store.Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := testregistry.New()
+	t.Cleanup(reg.Close)
+
+	ctx := context.New()
+	ctx.Store = st
+	ctx.Env["QUASIDOCK_REGISTRY"] = reg.Host() + "/quasidock"
+	ctx.Stdout = io.Discard
+	ctx.Stderr = io.Discard
+
+	pipeName := fmt.Sprintf(`\\.\pipe\quasidock-dockerapi-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	ln, err := win32.ListenPipeWithConfig(pipeName, win32.PipeConfig{
+		AllowLowIntegrity: true,
+		MessageMode:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srvCtx, cancel := stdcontext.WithCancel(stdcontext.Background())
+	srv := dockerapi.NewServer(ctx, netBackend)
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.Serve(srvCtx, ln.NetListener())
+	}()
+
+	transport := &http.Transport{
+		DialContext: func(_ stdcontext.Context, _, _ string) (net.Conn, error) {
+			return win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+		},
+	}
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		cancel()
+		_ = ln.Close()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+		entries, _ := os.ReadDir(st.Path("deploy"))
+		for _, entry := range entries {
+			if entry.IsDir() {
+				_, _ = st.DeleteDeployment("sha256:" + entry.Name())
+			}
+		}
+	})
+
+	return &testEnv{
+		t:      t,
+		store:  st,
+		reg:    reg,
+		pipe:   pipeName,
+		client: &http.Client{Transport: transport, Timeout: 15 * time.Second},
+		cancel: cancel,
+		done:   done,
+	}
+}
+
+type apiResponse struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func (e *testEnv) doJSON(method, path string, body any) (apiResponse, []byte) {
+	e.t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "http://docker"+path, r)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		e.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		e.t.Fatalf("read %s %s: %v", method, path, err)
+	}
+	return apiResponse{StatusCode: resp.StatusCode, Header: resp.Header}, data
+}
+
+func publishDummyImage(t *testing.T, reg *testregistry.Registry, repo, tag, appID, ver string, customize ...func(*oci.AppConfig)) string {
+	t.Helper()
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	content := []byte("echo ok\r\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "app.cmd", Mode: 0o755, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	layer := oci.Descriptor{
+		MediaType: oci.MediaTypeLayerTar,
+		Digest:    reg.PutBlob(archive.Bytes()),
+		Size:      int64(archive.Len()),
+	}
+	cfg := oci.AppConfig{
+		ID:         appID,
+		Version:    ver,
+		Entrypoint: []string{"app.cmd"},
+		Path:       []string{"."},
+		Env:        map[string]string{"APP_ENV": "1"},
+		Labels:     map[string]string{"app.role": "test"},
+		Permissions: oci.Permissions{
+			Sandbox: oci.SandboxLow,
+			Services: []oci.Service{
+				{Name: "http", Port: 8080},
+			},
+		},
+	}
+	for _, fn := range customize {
+		fn(&cfg)
+	}
+	cfgBytes, err := oci.ToJSON(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDesc := oci.Descriptor{
+		MediaType: oci.MediaTypeConfigV4,
+		Digest:    reg.PutBlob(cfgBytes),
+		Size:      int64(len(cfgBytes)),
+	}
+	manifest := oci.Manifest{
+		SchemaVersion: 2,
+		MediaType:     oci.MediaTypeManifest,
+		Config:        cfgDesc,
+		Layers:        []oci.Descriptor{layer},
+		Annotations: map[string]string{
+			"org.opencontainers.image.created": time.Now().UTC().Format(time.RFC3339),
+		},
+	}
+	manifestBytes, err := oci.ToJSON(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.PutManifest(repo, tag, manifestBytes)
+	return reg.Host() + "/" + repo + ":" + tag
+}
+
+func TestSystemPingVersionInfoAndDF(t *testing.T) {
+	env := startTestServer(t, nil)
+
+	// Unversioned & versioned ping (GET + HEAD).
+	for _, p := range []string{"/_ping", "/v1.24/_ping", "/v1.47/_ping"} {
+		resp, data := env.doJSON(http.MethodGet, p, nil)
+		if resp.StatusCode != http.StatusOK || string(data) != "OK" {
+			t.Fatalf("GET %s = %d %q", p, resp.StatusCode, data)
+		}
+		if got := resp.Header.Get("Api-Version"); got != dockerapi.APIVersion {
+			t.Fatalf("Api-Version = %q, want %q", got, dockerapi.APIVersion)
+		}
+		if got := resp.Header.Get("Ostype"); got != "windows" {
+			t.Fatalf("Ostype = %q, want windows", got)
+		}
+	}
+	headResp, headBody := env.doJSON(http.MethodHead, "/_ping", nil)
+	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 {
+		t.Fatalf("HEAD /_ping = %d %q", headResp.StatusCode, headBody)
+	}
+
+	// Version
+	resp, data := env.doJSON(http.MethodGet, "/v1.47/version", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/version = %d %s", resp.StatusCode, data)
+	}
+	var ver map[string]any
+	if err := json.Unmarshal(data, &ver); err != nil {
+		t.Fatal(err)
+	}
+	if ver["ApiVersion"] != dockerapi.APIVersion || ver["Os"] != "windows" {
+		t.Fatalf("unexpected /version: %v", ver)
+	}
+
+	// Info
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/info", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/info = %d %s", resp.StatusCode, data)
+	}
+	var info map[string]any
+	if err := json.Unmarshal(data, &info); err != nil {
+		t.Fatal(err)
+	}
+	if info["Driver"] != "quasidock" || info["OSType"] != "windows" {
+		t.Fatalf("unexpected /info: %v", info)
+	}
+
+	// System DF
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/system/df", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/system/df = %d %s", resp.StatusCode, data)
+	}
+}
+
+func TestImagesPullListInspectHistoryTagDeletePrune(t *testing.T) {
+	env := startTestServer(t, nil)
+	imgRef := publishDummyImage(t, env.reg, "demo/web", "1.0", "demo-web", "1.0")
+
+	// Missing image returns 404 on container create.
+	resp, data := env.doJSON(http.MethodPost, "/v1.47/containers/create?name=missing-img", map[string]any{
+		"Image": imgRef,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("create with missing image = %d %s, want 404", resp.StatusCode, data)
+	}
+
+	// Pull via POST /images/create.
+	q := url.Values{}
+	q.Set("fromImage", env.reg.Host()+"/demo/web")
+	q.Set("tag", "1.0")
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/images/create?"+q.Encode(), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "Downloaded newer image") {
+		t.Fatalf("pull = %d %s", resp.StatusCode, data)
+	}
+
+	// List images with filter.
+	filters, _ := json.Marshal(map[string]map[string]bool{"label": {"app.role=test": true}})
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/images/json?filters="+url.QueryEscape(string(filters)), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("images/json = %d %s", resp.StatusCode, data)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(data, &list); err != nil || len(list) != 1 {
+		t.Fatalf("images list = %v %v", list, err)
+	}
+
+	// Inspect image with slashes and host:port in path.
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/images/"+imgRef+"/json", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("images inspect = %d %s", resp.StatusCode, data)
+	}
+	var inspected map[string]any
+	if err := json.Unmarshal(data, &inspected); err != nil || inspected["Os"] != "windows" {
+		t.Fatalf("inspected image = %v %v", inspected, err)
+	}
+
+	// Image history.
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/images/"+imgRef+"/history", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("images history = %d %s", resp.StatusCode, data)
+	}
+	var hist []map[string]any
+	if err := json.Unmarshal(data, &hist); err != nil || len(hist) == 0 {
+		t.Fatalf("history = %v %v", hist, err)
+	}
+
+	// Tag image.
+	tagQ := url.Values{}
+	tagQ.Set("repo", env.reg.Host()+"/demo/web")
+	tagQ.Set("tag", "alias")
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/images/"+imgRef+"/tag?"+tagQ.Encode(), nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("tag = %d %s", resp.StatusCode, data)
+	}
+
+	// Delete alias tag, then prune remaining unused image with dangling=false.
+	resp, data = env.doJSON(http.MethodDelete, "/v1.47/images/"+env.reg.Host()+"/demo/web:alias", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete alias = %d %s", resp.StatusCode, data)
+	}
+
+	pruneFilters, _ := json.Marshal(map[string]map[string]bool{"dangling": {"false": true}})
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/images/prune?filters="+url.QueryEscape(string(pruneFilters)), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("images prune = %d %s", resp.StatusCode, data)
+	}
+	var pruned map[string]any
+	if err := json.Unmarshal(data, &pruned); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, ok := pruned["ImagesDeleted"].([]any); !ok || len(deleted) == 0 {
+		t.Fatalf("expected pruned images, got %v", pruned)
+	}
+}
+
+func TestVolumesAndContainerCreateInspectMountsAndEvents(t *testing.T) {
+	env := startTestServer(t, nil)
+	imgRef := publishDummyImage(t, env.reg, "demo/app", "1", "demo-app", "1")
+	q := url.Values{"fromImage": {env.reg.Host() + "/demo/app"}, "tag": {"1"}}
+	resp, data := env.doJSON(http.MethodPost, "/v1.47/images/create?"+q.Encode(), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pull = %d %s", resp.StatusCode, data)
+	}
+
+	// Create named volume and inspect/list it.
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/volumes/create", map[string]any{
+		"Name":   "appdata",
+		"Labels": map[string]string{"tier": "db"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("volume create = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/volumes/appdata", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"tier":"db"`) {
+		t.Fatalf("volume inspect = %d %s", resp.StatusCode, data)
+	}
+
+	// Create container with volume mount, npipe mount, ports, and Traefik labels.
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/create?name=web1", map[string]any{
+		"Image": imgRef,
+		"Labels": map[string]string{
+			"traefik.enable": "true",
+			"com.test.key":   "val",
+		},
+		"HostConfig": map[string]any{
+			"Binds": []string{
+				"appdata:${data}/app",
+				`//./pipe/docker_engine://./pipe/docker_engine`,
+			},
+			"PortBindings": map[string]any{
+				"8080/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": "0"}},
+			},
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("container create = %d %s", resp.StatusCode, data)
+	}
+	var created struct {
+		Id string `json:"Id"`
+	}
+	if err := json.Unmarshal(data, &created); err != nil || created.Id == "" {
+		t.Fatalf("create response = %s %v", data, err)
+	}
+
+	// Volume cannot be deleted while referenced by container (409 Conflict).
+	resp, data = env.doJSON(http.MethodDelete, "/v1.47/volumes/appdata", nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("delete referenced volume = %d %s, want 409", resp.StatusCode, data)
+	}
+
+	// Inspect container: check synthetic bridge network, ExposedPorts, and npipe mount.
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/containers/"+created.Id+"/json", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("inspect = %d %s", resp.StatusCode, data)
+	}
+	var insp struct {
+		Name   string `json:"Name"`
+		Mounts []struct {
+			Type        string `json:"Type"`
+			Source      string `json:"Source"`
+			Destination string `json:"Destination"`
+		} `json:"Mounts"`
+		Config struct {
+			Labels       map[string]string   `json:"Labels"`
+			ExposedPorts map[string]struct{} `json:"ExposedPorts"`
+		} `json:"Config"`
+		NetworkSettings struct {
+			IPAddress string                    `json:"IPAddress"`
+			Networks  map[string]map[string]any `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if err := json.Unmarshal(data, &insp); err != nil {
+		t.Fatal(err)
+	}
+	if insp.Name != "/web1" || insp.NetworkSettings.IPAddress != "127.0.0.1" {
+		t.Fatalf("unexpected inspect name/ip: %+v", insp)
+	}
+	if _, ok := insp.NetworkSettings.Networks["bridge"]; !ok {
+		t.Fatalf("expected synthetic bridge network, got %+v", insp.NetworkSettings.Networks)
+	}
+	if _, ok := insp.Config.ExposedPorts["8080/tcp"]; !ok {
+		t.Fatalf("expected 8080/tcp in ExposedPorts, got %+v", insp.Config.ExposedPorts)
+	}
+	foundPipe := false
+	for _, m := range insp.Mounts {
+		if m.Type == "npipe" && m.Source == `\\.\pipe\docker_engine` && m.Destination == `\\.\pipe\docker_engine` {
+			foundPipe = true
+		}
+	}
+	if !foundPipe {
+		t.Fatalf("expected npipe mount in inspect, got %+v", insp.Mounts)
+	}
+
+	// List containers with label filter.
+	lblFilter, _ := json.Marshal(map[string][]string{"label": {"traefik.enable=true"}})
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/containers/json?all=1&filters="+url.QueryEscape(string(lblFilter)), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("containers/json = %d %s", resp.StatusCode, data)
+	}
+	var ctrs []map[string]any
+	if err := json.Unmarshal(data, &ctrs); err != nil || len(ctrs) != 1 {
+		t.Fatalf("filtered containers = %v %v", ctrs, err)
+	}
+
+	// Rename & update resources on created container.
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/"+created.Id+"/rename?name=web2", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("rename = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/"+created.Id+"/update", map[string]any{
+		"Memory":        int64(64 << 20),
+		"RestartPolicy": map[string]any{"Name": "on-failure", "MaximumRetryCount": 2},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update = %d %s", resp.StatusCode, data)
+	}
+
+	// Events replay with label filter includes create/rename/update events.
+	evFilter, _ := json.Marshal(map[string]map[string]bool{"label": {"traefik.enable=true": true}})
+	until := time.Now().Add(200 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	resp, data = env.doJSON(http.MethodGet, fmt.Sprintf("/v1.47/events?since=1&until=%s&filters=%s", url.QueryEscape(until), url.QueryEscape(string(evFilter))), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("events = %d %s", resp.StatusCode, data)
+	}
+	if !strings.Contains(string(data), `"Action":"create"`) || !strings.Contains(string(data), `"traefik.enable":"true"`) {
+		t.Fatalf("expected labeled create event, got: %s", data)
+	}
+
+	// Container prune removes created/stopped container, then volume delete succeeds.
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/prune", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), created.Id) {
+		t.Fatalf("containers/prune = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodDelete, "/v1.47/volumes/appdata", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete unreferenced volume = %d %s", resp.StatusCode, data)
+	}
+}
+
+func TestNetworksWithUnavailableAndMockHCN(t *testing.T) {
+	// 1. Even when HCN is unavailable, GET /networks and /networks/bridge succeed.
+	unavailable := &dockerapi.NetworkBackend{
+		List: func() ([]win32.HCNNetwork, error) { return nil, win32.ErrHCNUnavailable },
+	}
+	env1 := startTestServer(t, unavailable)
+	resp, data := env1.doJSON(http.MethodGet, "/v1.47/networks", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"Name":"bridge"`) {
+		t.Fatalf("GET /networks with HCN unavailable = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env1.doJSON(http.MethodGet, "/v1.47/networks/bridge", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"Id":"quasidock-default"`) {
+		t.Fatalf("GET /networks/bridge = %d %s", resp.StatusCode, data)
+	}
+
+	// 2. Mock HCN backend supports create, list, inspect, delete, and prune.
+	var mu sync.Mutex
+	nets := map[string]win32.HCNNetwork{}
+	mock := &dockerapi.NetworkBackend{
+		List: func() ([]win32.HCNNetwork, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			out := make([]win32.HCNNetwork, 0, len(nets))
+			for _, n := range nets {
+				out = append(out, n)
+			}
+			return out, nil
+		},
+		CreatePrivate: func(name string, track func(string) error) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			id := "11111111-2222-3333-4444-555555555555"
+			if err := track(id); err != nil {
+				return "", err
+			}
+			nets[id] = win32.HCNNetwork{ID: id, Name: name, Driver: "private"}
+			return id, nil
+		},
+		Inspect: func(id string) (win32.HCNNetworkDetails, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			n, ok := nets[id]
+			if !ok {
+				return win32.HCNNetworkDetails{}, win32.ErrHCNNetworkNotFound
+			}
+			return win32.HCNNetworkDetails{HCNNetwork: n}, nil
+		},
+		LockMutation: func() (func(), error) { return func() {}, nil },
+		HasEndpoints: func(string) (bool, error) { return false, nil },
+		DeleteNetwork: func(id string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if _, ok := nets[id]; !ok {
+				return errors.New("not found")
+			}
+			delete(nets, id)
+			return nil
+		},
+	}
+	env2 := startTestServer(t, mock)
+	resp, data = env2.doJSON(http.MethodPost, "/v1.47/networks/create", map[string]any{"Name": "appnet"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("networks/create = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env2.doJSON(http.MethodGet, "/v1.47/networks/appnet", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"Driver":"private"`) {
+		t.Fatalf("networks/inspect = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env2.doJSON(http.MethodPost, "/v1.47/networks/prune", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"appnet"`) {
+		t.Fatalf("networks/prune = %d %s", resp.StatusCode, data)
+	}
+	resp, _ = env2.doJSON(http.MethodGet, "/v1.47/networks/appnet", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after prune, got %d", resp.StatusCode)
+	}
+}
+
+// Keep unused imports check clean if helper builds are added later.
+var (
+	_ = exec.Command
+	_ = filepath.Join
+)

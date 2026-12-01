@@ -484,12 +484,6 @@ via [`internal/builder/project.go`](../internal/builder/project.go).
 
 ## GTK's extension point and Gaphor
 
-*(Feature update: Quasidock removed extension points (`--extension`) and GTK's
-extension joining in 0.3 ([iteration 3](iteration-3.md)), and later removed the
-standalone `gtk4-hunspell-fr` and `gtk4-hunspell-vi` recipes. The GLib,
-`enchant`, Gaphor, Python `tempfile`, `pip`, and Graphviz findings remain
-durable.)*
-
 - **GLib `XDG_DATA_DIRS` replacement semantics on Windows**: when unset, GLib
   searches `C:\ProgramData`, `C:\Users\Public\Documents`, the app's `share`,
   GLib's `share`, and the caller DLL's sibling `share`. When set explicitly, it
@@ -1144,12 +1138,3 @@ was removed):
   `Hydrate` on `estargz.Prioritized()` files (and the `QUASIDOCK_TEST_LAZY_*`
   gate/fail/refuse test hooks expected by [tests/lazy.sh](../tests/lazy.sh))
   are not yet wired into `helper.go` in the Go port.
-
-## Not yet tested
-
-- **Live Ctrl+C console testing:** [tests/ctrlc.sh](../tests/ctrlc.sh) builds
-  `node` and runs [tests/cmd/ctrlc/main.go](../tests/cmd/ctrlc/main.go), whose
-  `CreatePseudoConsole` helpers are implemented while `main()` currently only
-  initializes and exits `0` ([iteration 2](iteration-2.md)), leaving live
-  interactive Ctrl+C delivery untested end to end.
-- **Tools with fixed install paths or installers.**

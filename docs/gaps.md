@@ -185,13 +185,15 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   conflicts. Inside an AppContainer, creating multiple missing subkey levels in
   a single call from the `HKCU` root fails unless opened relative to the
   granted key handle.
-- **Mount restrictions.** `-v` / `--mount` targets must be `${data}` or
-  `${data}/<subpath>`, read-only (`:ro`) mounts and overlapping targets are
-  rejected as unsupported, and reparse points anywhere in a bind source or its
-  ancestors are refused. Quasidock does not create automatic junctions for
-  user shell folders (`Desktop`, `Documents`, `Downloads`), so apps whose
-  Save As dialogs open `Documents` without an explicit `-v` mount see the
-  container's `data\home` layout instead.
+- **Mount restrictions.** Filesystem `-v` / `--mount` targets must be `${data}` or
+  `${data}/<subpath>`, while named pipe (`type=npipe`) mounts require matching
+  local `\\.\pipe\<name>` source and target paths (Windows does not virtualize
+  `\Device\NamedPipe\` for unelevated processes). Read-only (`:ro`) mounts and
+  overlapping filesystem targets are rejected as unsupported, and reparse points
+  anywhere in a bind source or its ancestors are refused. Quasidock does not create
+  automatic junctions for user shell folders (`Desktop`, `Documents`, `Downloads`),
+  so apps whose Save As dialogs open `Documents` without an explicit `-v` mount see
+  the container's `data\home` layout instead.
 - **Services and port forwarding.** `-p` / `--publish` supports TCP, numeric
   ports or named services, fixed or automatic host ports, and explicit IP
   literals. The default is loopback; explicit broader binds remain subject to

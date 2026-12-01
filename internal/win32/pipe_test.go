@@ -1,11 +1,16 @@
 package win32_test
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,5 +245,183 @@ func TestPipeWriteDeadlineAndCloseCancellation(t *testing.T) {
 	}
 	if err := cli2.Close(); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("second Close = %v, want os.ErrClosed", err)
+	}
+}
+
+func TestNormalizePipeEndpoint(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantPath string
+		wantURL  string
+	}{
+		{`\\.\pipe\docker_engine`, `\\.\pipe\docker_engine`, `npipe:////./pipe/docker_engine`},
+		{`//./pipe/docker_engine`, `\\.\pipe\docker_engine`, `npipe:////./pipe/docker_engine`},
+		{`npipe:////./pipe/docker_engine`, `\\.\pipe\docker_engine`, `npipe:////./pipe/docker_engine`},
+		{`npipe://\\.\pipe\quasidock_custom`, `\\.\pipe\quasidock_custom`, `npipe:////./pipe/quasidock_custom`},
+		{`//./pipe/sub/name`, `\\.\pipe\sub\name`, `npipe:////./pipe/sub/name`},
+	}
+	for _, tc := range cases {
+		p, u, err := win32.NormalizePipeEndpoint(tc.raw)
+		if err != nil || p != tc.wantPath || u != tc.wantURL {
+			t.Fatalf("NormalizePipeEndpoint(%q) = (%q, %q, %v), want (%q, %q, nil)", tc.raw, p, u, err, tc.wantPath, tc.wantURL)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		`\\otherhost\pipe\docker_engine`,
+		`\\.\pipe\`,
+		`\\.\pipe\..\escape`,
+		`\\.\pipe\bad*name`,
+		`http://127.0.0.1:2375`,
+		"\\\\.\\pipe\\bad\x00name",
+	} {
+		if p, u, err := win32.NormalizePipeEndpoint(bad); err == nil {
+			t.Fatalf("NormalizePipeEndpoint(%q) unexpectedly succeeded: (%q, %q)", bad, p, u)
+		}
+	}
+}
+
+func TestPipeMessageModeCloseWriteAndHTTP(t *testing.T) {
+	name := fmt.Sprintf(`\\.\pipe\quasidock-msg-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	l, err := win32.ListenPipeWithConfig(name, win32.PipeConfig{
+		AllowLowIntegrity: true,
+		MessageMode:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+
+	// Verify large message partial reads (ERROR_MORE_DATA) and CloseWrite EOF half-close.
+	srvDone := make(chan error, 1)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			srvDone <- err
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var received bytes.Buffer
+		small := make([]byte, 137)
+		for {
+			n, err := conn.Read(small)
+			if n > 0 {
+				received.Write(small[:n])
+			}
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				srvDone <- err
+				return
+			}
+		}
+		if _, err := conn.Write(received.Bytes()); err != nil {
+			srvDone <- err
+			return
+		}
+		srvDone <- conn.CloseWrite()
+	}()
+
+	cli, err := win32.DialPipeMessage(name, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("abc123"), 4096)
+	if _, err := cli.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	echoed, err := io.ReadAll(cli)
+	_ = cli.Close()
+	if err != nil {
+		t.Fatalf("ReadAll after CloseWrite: %v", err)
+	}
+	if err := <-srvDone; err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	if !bytes.Equal(echoed, payload) {
+		t.Fatalf("echo length = %d, want %d", len(echoed), len(payload))
+	}
+
+	// Verify net/http.Server + http.Hijacker over PipeListener.NetListener().
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	})
+	mux.HandleFunc("POST /hijack", func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		_ = rw.Flush()
+		data, _ := io.ReadAll(rw)
+		_, _ = rw.WriteString("echo:" + string(data))
+		_ = rw.Flush()
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(l.NetListener()) }()
+	defer func() { _ = srv.Close() }()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				return win32.DialPipeMessage(name, time.Now().Add(5*time.Second))
+			},
+		},
+	}
+	resp, err := client.Get("http://docker/_ping")
+	if err != nil {
+		t.Fatalf("HTTP GET over pipe: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "OK" {
+		t.Fatalf("GET /_ping = %d %q", resp.StatusCode, body)
+	}
+
+	// Raw hijack test with CloseWrite() half-close.
+	hjConn, err := win32.DialPipeMessage(name, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hjConn.Close() }()
+	_, err = io.WriteString(hjConn, "POST /hijack HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\nhello-stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hjConn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(hjConn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101 UPGRADED") {
+		t.Fatalf("hijack status = %q, %v", statusLine, err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("hijack headers: %v", err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	got, err := io.ReadAll(br)
+	if err != nil || string(got) != "echo:hello-stdin" {
+		t.Fatalf("hijack body = %q, %v", got, err)
 	}
 }

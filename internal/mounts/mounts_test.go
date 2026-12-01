@@ -52,6 +52,66 @@ func TestParseAndTargets(t *testing.T) {
 	}
 }
 
+func TestParseAndValidatePipeMounts(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		short bool
+		want  string
+	}{
+		{`\\.\pipe\docker_engine:\\.\pipe\docker_engine`, true, `\\.\pipe\docker_engine`},
+		{`//./pipe/docker_engine://./pipe/docker_engine`, true, `\\.\pipe\docker_engine`},
+		{`//./pipe/docker_engine://./pipe/docker_engine:rw`, true, `\\.\pipe\docker_engine`},
+		{`type=npipe,source=\\.\pipe\docker_engine,target=\\.\pipe\docker_engine`, false, `\\.\pipe\docker_engine`},
+		{`type=npipe,source=//./pipe/custom_pipe,target=\\.\pipe\custom_pipe`, false, `\\.\pipe\custom_pipe`},
+	} {
+		s, err := Parse(tc.value, tc.short)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.value, err)
+		}
+		if s.Type != "npipe" || s.Source != tc.want || s.Target != tc.want {
+			t.Fatalf("%s: got %+v, want npipe %s", tc.value, s, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		value string
+		short bool
+	}{
+		{`\\.\pipe\a:\\.\pipe\b`, true},
+		{`\\.\pipe\docker_engine:\\.\pipe\docker_engine:ro`, true},
+		{`\\.\pipe\docker_engine`, true},
+		{`\\other\pipe\docker_engine:\\other\pipe\docker_engine`, true},
+		{`type=npipe,source=\\.\pipe\a,target=\\.\pipe\b`, false},
+		{`type=npipe,source=C:\temp,target=\\.\pipe\a`, false},
+		{`type=npipe,source=\\.\pipe\a,target=${data}/pipe`, false},
+	} {
+		if _, err := Parse(tc.value, tc.short); err == nil {
+			t.Errorf("accepted invalid pipe mount %q", tc.value)
+		}
+	}
+	if err := ValidateTargets([]Spec{
+		{Type: "npipe", Source: `\\.\pipe\docker_engine`, Target: `\\.\pipe\docker_engine`},
+		{Type: "npipe", Source: `//./pipe/DOCKER_ENGINE`, Target: `//./pipe/DOCKER_ENGINE`},
+	}); err == nil {
+		t.Fatal("accepted duplicate named pipe mount")
+	}
+	mixed := []Spec{
+		{Type: "volume", Source: "work", Target: "${data}/work"},
+		{Type: "npipe", Source: `\\.\pipe\docker_engine`, Target: `\\.\pipe\docker_engine`},
+	}
+	if err := ValidateTargets(mixed); err != nil {
+		t.Fatalf("mixed mounts rejected: %v", err)
+	}
+	if pipes := PipeSources(mixed); len(pipes) != 1 || pipes[0] != `\\.\pipe\docker_engine` {
+		t.Fatalf("PipeSources = %v", pipes)
+	}
+	if HasFilesystem([]Mount{{Type: "npipe", Source: `\\.\pipe\docker_engine`, Destination: `\\.\pipe\docker_engine`}}) {
+		t.Fatal("HasFilesystem returned true for npipe-only mounts")
+	}
+	if !HasFilesystem([]Mount{{Type: "npipe"}, {Type: "bind"}}) {
+		t.Fatal("HasFilesystem returned false when bind mount present")
+	}
+}
+
 func TestJunctionCleanupPreservesBackingData(t *testing.T) {
 	for _, target := range []string{"${data}", "${data}/workspace"} {
 		t.Run(target, func(t *testing.T) {

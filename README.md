@@ -1009,7 +1009,9 @@ TLS and HTTP/2, and keeps configuration, logs, and temporary files in container
 data. The recipe is registered for publication.
 
 [Traefik](docs/traefik.md) builds a native Windows reverse proxy and discovers
-HTTP and HTTPS routes from container labels with `quasidock traefik serve`.
+HTTP and HTTPS routes from container labels with `quasidock traefik serve` or
+directly over the [Docker Engine named pipe](docs/docker-api.md) served by
+`quasidock serve`.
 
 Convert a supported Linux Dockerfile before building:
 

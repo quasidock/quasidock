@@ -400,6 +400,22 @@ volumeLoop:
 func (s *Store) resolveContainerMountsNoLock(rec *ContainerRecord, created *[]string) error {
 	rec.HostConfig.Mounts = slices.Clone(rec.HostConfig.Mounts)
 	for i := range rec.HostConfig.Mounts {
+		if rec.HostConfig.Mounts[i].Type == "npipe" {
+			src, err := mounts.NormalizePipePath(rec.HostConfig.Mounts[i].Source)
+			if err != nil {
+				return err
+			}
+			dst, err := mounts.NormalizePipePath(rec.HostConfig.Mounts[i].Target)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(src, dst) {
+				return fmt.Errorf("named pipe mount source %q and target %q must match on Quasidock", src, dst)
+			}
+			rec.HostConfig.Mounts[i].Source = src
+			rec.HostConfig.Mounts[i].Target = src
+			continue
+		}
 		target, err := mounts.NormalizeTarget(rec.HostConfig.Mounts[i].Target)
 		if err != nil {
 			return err
@@ -410,6 +426,15 @@ func (s *Store) resolveContainerMountsNoLock(rec *ContainerRecord, created *[]st
 		return err
 	}
 	for i, spec := range rec.HostConfig.Mounts {
+		if spec.Type == "npipe" {
+			rec.Mounts = append(rec.Mounts, mounts.Mount{
+				Type:        "npipe",
+				Source:      spec.Source,
+				Destination: spec.Target,
+				RW:          true,
+			})
+			continue
+		}
 		m := mounts.Mount{Type: spec.Type, Destination: mounts.Destination(rec.DataDir, spec.Target), RW: true}
 		switch spec.Type {
 		case "volume":
