@@ -3,6 +3,7 @@ package appcontainer_test
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/quasidock/quasidock/internal/appcontainer"
@@ -71,5 +72,37 @@ func TestAppContainer(t *testing.T) {
 		if !unex {
 			t.Errorf("expected Unexempt to return true")
 		}
+	}
+}
+
+func TestPipeCapabilityDeterministic(t *testing.T) {
+	sidLower, err := appcontainer.PipeCapabilityString(`\\.\pipe\docker_engine`)
+	if err != nil {
+		t.Fatalf("PipeCapabilityString lower: %v", err)
+	}
+	sidUpper, err := appcontainer.PipeCapabilityString(`\\.\pipe\DOCKER_ENGINE`)
+	if err != nil {
+		t.Fatalf("PipeCapabilityString upper: %v", err)
+	}
+	if !strings.HasPrefix(sidLower, "S-1-15-3-") {
+		t.Fatalf("unexpected capability SID format: %q", sidLower)
+	}
+	if sidLower != sidUpper {
+		t.Fatalf("pipe capability SID not case-insensitive: %q != %q", sidLower, sidUpper)
+	}
+	sidOther, err := appcontainer.PipeCapabilityString(`\\.\pipe\other_pipe`)
+	if err != nil {
+		t.Fatalf("PipeCapabilityString other: %v", err)
+	}
+	if sidLower == sidOther {
+		t.Fatalf("distinct pipes produced identical capability SID %q", sidLower)
+	}
+	raw, err := appcontainer.PipeCapability(`\\.\pipe\docker_engine`)
+	if err != nil {
+		t.Fatalf("PipeCapability: %v", err)
+	}
+	defer win32.LocalFree(raw)
+	if got, err := win32.ConvertSidToStringSid(raw); err != nil || got != sidLower {
+		t.Fatalf("PipeCapability ConvertSidToStringSid = (%q, %v), want %q", got, err, sidLower)
 	}
 }

@@ -20,6 +20,9 @@ import (
 func DataExclusions(c *ContainerRecord) (map[string]bool, error) {
 	excluded := make(map[string]bool)
 	for _, m := range c.HostConfig.Mounts {
+		if m.Type == "npipe" {
+			continue
+		}
 		target, err := mounts.NormalizeTarget(m.Target)
 		if err != nil {
 			return nil, err

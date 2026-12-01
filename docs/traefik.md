@@ -98,3 +98,33 @@ For a development certificate, pass `--cacert` with the issuing CA PEM file.
 Upstream documentation covers additional provider and certificate options.
 [Traefik HTTP provider](https://doc.traefik.io/traefik/providers/http/)
 [Traefik TLS certificate configuration](https://doc.traefik.io/traefik/reference/routing-configuration/http/tls/tls-certificates/)
+
+## Native Docker provider via named pipe
+
+Traefik can also discover Quasidock containers directly through its built-in
+Docker provider by running `quasidock serve` (see [Docker Named Pipe & Engine API](docker-api.md)).
+Enable `useBindPortIP=true` so Traefik routes to each container's published
+loopback host port.
+
+```powershell
+# Terminal 1
+quasidock serve
+
+# Terminal 2 (default --sandbox=low, or add --sandbox=appcontainer --share=network -v \\.\pipe\docker_engine:\\.\pipe\docker_engine)
+quasidock run -d --name ingress -p 8080:http -p 8443:https `
+  -e TRAEFIK_PROVIDERS_DOCKER=true `
+  -e TRAEFIK_PROVIDERS_DOCKER_ENDPOINT=npipe:////./pipe/docker_engine `
+  -e TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT=false `
+  -e TRAEFIK_PROVIDERS_DOCKER_USEBINDPORTIP=true traefik
+
+quasidock run -d --name demo -p http -p https `
+  -e TRAEFIK_PING=true -e TRAEFIK_PING_ENTRYPOINT=web `
+  --label traefik.enable=true `
+  --label 'traefik.http.routers.demo.rule=Host(`demo.test`) && Path(`/ping`)' `
+  --label traefik.http.services.demo.loadbalancer.server.port=8080 traefik
+
+curl.exe --noproxy '*' -H 'Host: demo.test' http://127.0.0.1:8080/ping
+```
+
+Because `quasidock serve` streams container lifecycle events on `/events`,
+starting, stopping, or pausing `demo` updates Traefik's routing table immediately.

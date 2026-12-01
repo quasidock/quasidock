@@ -96,6 +96,9 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 	}
 	if overrideCwd != "" {
 		for _, mount := range c.Mounts {
+			if mount.Type == "npipe" {
+				continue
+			}
 			if mounts.Within(cmd.Exe, mount.Destination) {
 				return cfg, fmt.Errorf("cannot commit mounted executable %q; choose an image or private-data command with --change", cmd.Exe)
 			}

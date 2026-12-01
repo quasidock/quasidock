@@ -30,35 +30,57 @@ func CleanRemovedApp(ctx *context.Context, id string) error {
 	return errors.Join(failures...)
 }
 
-// PruneImages plans, reports, and collects only selected image content. The
-// caller holds an exclusive store operation lock, including for dry runs.
-func PruneImages(ctx *context.Context, opts store.ImagePruneOptions, dry bool) error {
+// ImagePruneResult reports the names and manifests collected by PruneImagesStructured.
+type ImagePruneResult struct {
+	Names     []string
+	Images    []store.Ref
+	Reclaimed uint64
+}
+
+// PruneImagesStructured plans and collects selected image content under the
+// caller's exclusive store lock and returns structured results for API callers.
+func PruneImagesStructured(ctx *context.Context, opts store.ImagePruneOptions, dry bool) (ImagePruneResult, error) {
 	plan, err := ctx.Store.PlanImagePrune(opts)
 	if err != nil {
-		return err
+		return ImagePruneResult{}, err
 	}
 	builds, err := ctx.Store.ListBuildImages()
 	if err != nil {
-		return err
+		return ImagePruneResult{}, err
 	}
 	content, err := planPruneContent(ctx.Store, plan, builds, nil)
 	if err != nil {
-		return err
+		return ImagePruneResult{}, err
 	}
 	if err := applyPruneCatalog(ctx.Store, plan, dry); err != nil {
-		return err
+		return ImagePruneResult{}, err
 	}
 	freed, err := content.collect(ctx.Store, dry)
 	if !dry {
 		err = errors.Join(err, cleanPrunedApps(ctx, plan))
 	}
+	return ImagePruneResult{
+		Names:     plan.Names,
+		Images:    plan.Images,
+		Reclaimed: freed,
+	}, err
+}
+
+// PruneImages plans, reports, and collects only selected image content. The
+// caller holds an exclusive store operation lock, including for dry runs.
+func PruneImages(ctx *context.Context, opts store.ImagePruneOptions, dry bool) error {
+	res, err := PruneImagesStructured(ctx, opts, dry)
+	if err != nil && len(res.Images) == 0 && len(res.Names) == 0 {
+		return err
+	}
+	plan := &store.ImagePrunePlan{Names: res.Names, Images: res.Images}
 	var report strings.Builder
 	ReportPrunedImages(&report, plan, dry)
 	total := "Total reclaimed space:"
 	if dry {
 		total = "Would reclaim:"
 	}
-	fmt.Fprintln(&report, total, FormatBytes(freed))
+	fmt.Fprintln(&report, total, FormatBytes(res.Reclaimed))
 	_, writeErr := fmt.Fprint(ctx.Stdout, report.String())
 	return errors.Join(err, writeErr)
 }
