@@ -95,11 +95,24 @@ func containerFilesystem(st *store.Store, c *store.ContainerRecord) (*filesystem
 	fs := &filesystem{}
 	data := st.ContainerDataDir(c.ID)
 	for _, spec := range c.HostConfig.Mounts {
+		if spec.Type == "npipe" {
+			var found bool
+			for _, m := range c.Mounts {
+				if m.Type == "npipe" && strings.EqualFold(m.Source, spec.Source) && strings.EqualFold(m.Destination, spec.Target) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, errors.New("container mount metadata is inconsistent")
+			}
+			continue
+		}
 		target, _ := mounts.NormalizeTarget(spec.Target)
 		dest := mounts.Destination(data, target)
 		var found bool
 		for _, m := range c.Mounts {
-			if !strings.EqualFold(m.Destination, dest) {
+			if m.Type == "npipe" || !strings.EqualFold(m.Destination, dest) {
 				continue
 			}
 			if m.Type != spec.Type || !filepath.IsAbs(m.Source) {

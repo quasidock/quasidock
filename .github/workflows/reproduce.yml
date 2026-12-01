@@ -229,8 +229,7 @@ jobs:
           bash tests/published.sh 2>&1 | tee "$(cygpath -u "$LOG_DIR")/published.txt"
 
       # On every run, not only a failed one: each build log says how long
-      # each of its commands took. Also when the job times out (iteration
-      # 48's apps job did, and left nothing to read).
+      # each of its commands took.
       - name: Upload the logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
@@ -340,8 +339,7 @@ jobs:
         run: bash tests/zot.sh bash tests/registry.sh 2>&1 | tee "$(cygpath -u "$LOG_DIR")/registry.txt"
 
       # Lazy pulls: Cloud Files placeholders, their helper, and the swap, against a
-      # registry. The runner's temporary directory is on NTFS, which can have them;
-      # its job lets nothing break away, so helpers stay in it (iteration 77's probe).
+      # registry. The runner's temporary directory is on NTFS (Cloud Files doesn't work on ReFS)
       - name: tests/lazy.sh, against a local zot registry
         if: ${{ !cancelled() }}
         shell: bash

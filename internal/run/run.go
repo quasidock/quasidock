@@ -590,7 +590,8 @@ func launchContainer(
 	}
 
 	dataDir := created.DataDir
-	if sandbox == oci.SandboxSoft && len(created.Mounts) == 0 {
+	hasFSMounts := mounts.HasFilesystem(created.Mounts)
+	if sandbox == oci.SandboxSoft && !hasFSMounts {
 		_ = unlabelData(ctx, cfg.ID, dataDir)
 	}
 	mountSession, err := prepareContainerMounts(ctx, created, sandbox, hostGrants, hostCwd)
@@ -866,7 +867,7 @@ func launchContainer(
 		}
 	case oci.SandboxLow:
 		t, err := setUpLow(ctx, cfg.ID, lowSetup{
-			dataPrepared: len(created.Mounts) > 0,
+			dataPrepared: hasFSMounts,
 			dataDir:      dataDir,
 			hostCwd:      hostCwd,
 			grants:       hostGrants,
@@ -890,7 +891,7 @@ func launchContainer(
 			rootsPath = *rootsFile
 		}
 		sec, err := setUpAppContainer(ctx, cfg.ID, appContainerSetup{
-			dataPrepared:   len(created.Mounts) > 0,
+			dataPrepared:   hasFSMounts,
 			deployDir:      img.DeployDir,
 			runtimeDirs:    img.RuntimeDirs,
 			relayDir:       relayDir,
@@ -899,6 +900,7 @@ func launchContainer(
 			localAppData:   profile.Local,
 			hostCwd:        hostCwd,
 			grants:         hostGrants,
+			pipes:          mounts.PipeSources(created.HostConfig.Mounts),
 			network:        network,
 			privateNetwork: managed,
 			own:            own,
@@ -1132,6 +1134,9 @@ func launchContainer(
 	watcherDirs := watchedDirs(sandbox, hostGrants, hostCwd, dataDir, ctx.Env["USERPROFILE"], own)
 	if sandbox == oci.SandboxLow {
 		for _, m := range created.Mounts {
+			if m.Type == "npipe" {
+				continue
+			}
 			watcherDirs = append(watcherDirs, m.Source)
 		}
 	}
@@ -1548,6 +1553,7 @@ type appContainerSetup struct {
 	localAppData   string
 	hostCwd        string
 	grants         []HostGrant
+	pipes          []string
 	network        bool
 	privateNetwork bool
 	own            grants.Own
@@ -1663,6 +1669,14 @@ func setUpAppContainer(ctx *context.Context, id string, setup appContainerSetup)
 				caps = append(caps, win32.SID_AND_ATTRIBUTES{Sid: sid, Attributes: win32.SE_GROUP_ENABLED})
 			}
 		}
+	}
+
+	for _, pipe := range setup.pipes {
+		sid, err := appcontainer.PipeCapability(pipe)
+		if err != nil {
+			return nil, fmt.Errorf("deriving named pipe capability for %s: %w", pipe, err)
+		}
+		caps = append(caps, win32.SID_AND_ATTRIBUTES{Sid: sid, Attributes: win32.SE_GROUP_ENABLED})
 	}
 
 	sec := &win32.SECURITY_CAPABILITIES{
