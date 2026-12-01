@@ -77,6 +77,23 @@ type Permissions struct {
 	Uses        []Use        `json:"uses,omitempty"`
 	Unsupported *Unsupported `json:"unsupported,omitempty"`
 	Host        *bool        `json:"host,omitempty"`
+	// ForceRelocate false keeps soft and low runs from forcing DLLs away from
+	// their preferred bases. Cygwin-style fork emulation needs that: the child
+	// starts without the parent's policy, so forced DLLs land elsewhere.
+	ForceRelocate *bool `json:"force_relocate,omitempty"`
+}
+
+// ForcesRelocation reports whether soft and low runs force-relocate images.
+func (p Permissions) ForcesRelocation() bool {
+	return p.ForceRelocate == nil || *p.ForceRelocate
+}
+
+// DescribeRelaxed names the process protections an image turns off, or "".
+func DescribeRelaxed(p Permissions) string {
+	if p.ForcesRelocation() {
+		return ""
+	}
+	return "forced relocation of DLLs under soft and low"
 }
 
 type Unsupported struct {
