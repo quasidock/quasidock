@@ -218,6 +218,13 @@ for run flags and examples.
   one-line reason (at most 256 bytes) why that sandbox mode cannot be used;
   cannot match the image's chosen `sandbox`.
 - `host`: optional boolean allowing `quasidock-host`.
+- `force_relocate`: optional boolean; `false` stops `soft` and `low` runs from
+  forcing DLLs away from their preferred base addresses (other process
+  mitigations stay on, and `appcontainer` keeps Windows' own setting). Cygwin
+  and MSYS2 runtimes need it: their `fork` emulation maps DLLs where the parent
+  had them, and the child starts without the parent's forced relocation, so
+  every `fork` fails otherwise. `pull`, `build`, and `image info` show it as
+  `relaxes`.
 
 Containers run at `low` integrity unless the recipe or `--sandbox` selects
 another mode ([sandboxes](../README.md#windows-sandbox-and-quasidock-extensions)).

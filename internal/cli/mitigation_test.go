@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
@@ -72,6 +74,39 @@ func assertBinaryMitigations(t *testing.T, handle win32.HANDLE, relay bool) {
 		flags, err := win32.ProcessMitigationFlags(handle, policy)
 		if err != nil || flags&want != want {
 			t.Errorf("policy %s = %#x, want %#x (%v)", policy, flags, want, err)
+		}
+	}
+}
+
+func TestForceRelocateOptOut(t *testing.T) {
+	own, err := win32.ProcessMitigationFlags(win32.GetCurrentProcess(), win32.ProcessASLRPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own&2 != 0 {
+		t.Skip("Windows forces relocation for every process on this machine")
+	}
+	st, call, reg, payload := mountCLI(t)
+	fixtureImage(t, reg, "1", payload, func(c *oci.AppConfig) {
+		c.ID = fmt.Sprintf("relocate-%d", time.Now().UnixNano())
+		forced := false
+		c.Permissions.ForceRelocate = &forced
+	})
+	app := reg.Host() + "/app:1"
+	if out, code := call(st.Root, "image", "info", app); code != 0 || !strings.Contains(out, "forced relocation of DLLs") {
+		t.Fatalf("image info: %d %q", code, out)
+	}
+	if out, code := call(st.Root, "pull", app); code != 0 {
+		t.Fatalf("pull: %d %q", code, out)
+	}
+	for _, sandbox := range []string{"soft", "low"} {
+		out, code := call(st.Root, "run", "--rm", "--sandbox="+sandbox, app, "fixture.exe", "mitigations")
+		var flags map[win32.ProcessMitigationPolicy]uint32
+		if code != 0 || json.Unmarshal([]byte(out), &flags) != nil {
+			t.Fatalf("%s: %d %q", sandbox, code, out)
+		}
+		if aslr := flags[win32.ProcessASLRPolicy]; aslr&2 != 0 || aslr&1 == 0 {
+			t.Fatalf("%s: ASLR policy %#x, want bottom-up without forced relocation", sandbox, aslr)
 		}
 	}
 }

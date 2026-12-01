@@ -82,6 +82,9 @@ func Install(ctx *context.Context, image *oci.Image) error {
 		if len(cfg.Registry) > 0 {
 			ctx.Note("  keeps    %s with its data", oci.DescribeRegistry(cfg.Registry))
 		}
+		if relaxed := oci.DescribeRelaxed(cfg.Permissions); relaxed != "" {
+			ctx.Note("  relaxes  %s", relaxed)
+		}
 	}
 
 	if _, err := grants.SettleUnlessRunning(ctx, cfg.ID); err != nil {

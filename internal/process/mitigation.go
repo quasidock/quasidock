@@ -8,19 +8,20 @@ import (
 )
 
 // ContainerMitigations returns the creation policy for a payload or exec.
-func ContainerMitigations(appContainer bool) (uint64, error) {
+// forceRelocate is the image's choice; AppContainers ignore it.
+func ContainerMitigations(appContainer, forceRelocate bool) (uint64, error) {
 	supported, err := win32.SupportedProcessMitigations()
 	if err != nil {
 		return 0, err
 	}
-	return containerMitigations(supported[0], appContainer), nil
+	return containerMitigations(supported[0], appContainer, forceRelocate), nil
 }
 
-func containerMitigations(supported uint64, appContainer bool) uint64 {
+func containerMitigations(supported uint64, appContainer, forceRelocate bool) uint64 {
 	mask := win32.MitigationDEP | win32.MitigationHeapTerminate |
 		win32.MitigationBottomUpASLR | win32.MitigationHighEntropyASLR |
 		win32.MitigationDisableExtensionPoints | win32.MitigationNoRemoteImages
-	if !appContainer {
+	if !appContainer && forceRelocate {
 		// Let Windows choose its stricter relocation setting for AppContainers.
 		mask |= win32.MitigationForceRelocate
 	}

@@ -144,6 +144,7 @@ func WriteContents(st *store.Store, w io.Writer, manifest oci.Manifest, cfg oci.
 	}
 
 	WriteAccess(w, oci.AccessInfoOf(cfg))
+	WriteLine(w, "relaxes", oci.DescribeRelaxed(cfg.Permissions))
 }
 
 func WriteAccess(w io.Writer, access oci.AccessInfo) {

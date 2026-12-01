@@ -549,7 +549,7 @@ func launchContainer(
 	settings := opts.Settings
 	sandbox := SandboxOf(settings, cfg.Permissions)
 	WarnUnsupported(cfg, sandbox, ctx.Note)
-	mitigations, err := process.ContainerMitigations(sandbox == oci.SandboxAppContainer)
+	mitigations, err := process.ContainerMitigations(sandbox == oci.SandboxAppContainer, cfg.Permissions.ForcesRelocation())
 	if err != nil {
 		return 1, false, err
 	}
