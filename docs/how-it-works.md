@@ -342,7 +342,9 @@ New container entrypoints and `quasidock exec` commands request DEP, heap
 termination on corruption, address-space randomization, extension-point
 blocking, CFG export suppression, and remote executable-image blocking
 where Windows supports them. AppContainers keep Windows' native forced
-relocation policy. The remote-image policy also applies to descendants, so
+relocation policy. Images with `"force_relocate": false` in `permissions` skip
+forced relocation under `soft` and `low`, for runtimes such as Cygwin and MSYS2
+whose `fork` emulation needs a child's DLLs at its parent's addresses. The remote-image policy also applies to descendants, so
 executables and DLLs loaded from UNC paths and mapped network drives can be
 blocked. Most of the other protections apply only to processes Quasidock
 launches directly. Upgrade the three Quasidock executables together and
