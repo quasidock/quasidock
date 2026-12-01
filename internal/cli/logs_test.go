@@ -155,8 +155,8 @@ func TestLogsFollowPartialLinesAndPublication(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "container.log")
 			writeTimedLog(t, path, "first-", []containerlog.Span{{Offset: 0, Length: 6, Time: time.Unix(10, 1)}})
 			var out, warnings bytes.Buffer
-			s := logStream{ctx: stdcontext.Background(), opts: logOptions{tail: tail, timestamps: true}, out: &out, warnings: &warnings, index: containerlog.NewIndexReader(path)}
-			if err := s.consume(path, false); err != nil {
+			s := containerlog.NewStream(stdcontext.Background(), path, containerlog.StreamOptions{Tail: tail, Timestamps: true}, &out, &warnings)
+			if err := s.Consume(path, false); err != nil {
 				t.Fatal(err)
 			}
 			prefix := "1970-01-01T00:00:10.000000001Z "
@@ -170,16 +170,16 @@ func TestLogsFollowPartialLinesAndPublication(t *testing.T) {
 			// A raw append must not advance the timed reader before its index is
 			// published. Complete the index record in two separate polls.
 			appendLogFile(t, path, []byte("end\nnext"))
-			if err := s.consume(path, false); err != nil || out.String() != want {
+			if err := s.Consume(path, false); err != nil || out.String() != want {
 				t.Fatalf("unpublished bytes: %q %v", &out, err)
 			}
 			record, _ := json.Marshal(containerlog.Span{Offset: 6, Length: 8, Time: time.Unix(20, 2)})
 			appendLogFile(t, containerlog.IndexPath(path), record[:len(record)/2])
-			if err := s.consume(path, false); err != nil || out.String() != want {
+			if err := s.Consume(path, false); err != nil || out.String() != want {
 				t.Fatalf("partial index: %q %v", &out, err)
 			}
 			appendLogFile(t, containerlog.IndexPath(path), append(record[len(record)/2:], '\n'))
-			if err := s.consume(path, false); err != nil {
+			if err := s.Consume(path, false); err != nil {
 				t.Fatal(err)
 			}
 			want = prefix + "first-end\n1970-01-01T00:00:20.000000002Z next"
@@ -216,12 +216,12 @@ func TestLogsUntimedFragmentAndInitiallyMissingFile(t *testing.T) {
 	out.Reset()
 	warnings.Reset()
 	missing := path + "-new"
-	s := logStream{ctx: stdcontext.Background(), opts: logOptions{tail: 0, timestamps: true}, out: &out, warnings: &warnings, index: containerlog.NewIndexReader(missing)}
-	if err := s.consume(missing, false); err != nil {
+	s := containerlog.NewStream(stdcontext.Background(), missing, containerlog.StreamOptions{Tail: 0, Timestamps: true}, &out, &warnings)
+	if err := s.Consume(missing, false); err != nil {
 		t.Fatal(err)
 	}
 	writeTimedLog(t, missing, "new\n", []containerlog.Span{{Offset: 0, Length: 4, Time: stamp}})
-	if err := s.consume(missing, false); err != nil || out.String() != "1970-01-01T00:00:10.000000000Z new\n" || warnings.Len() > 0 {
+	if err := s.Consume(missing, false); err != nil || out.String() != "1970-01-01T00:00:10.000000000Z new\n" || warnings.Len() > 0 {
 		t.Fatalf("tail=0 lost first live output: output=%q warning=%q err=%v", &out, &warnings, err)
 	}
 }

@@ -60,12 +60,44 @@ func main() {
 				panic(err)
 			}
 			return
+		case "pipe-ping":
+			conn, err := win32.DialPipeMessage(args[1], time.Now().Add(2*time.Second))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "dial pipe: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			req := "GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n"
+			if _, err := io.WriteString(conn, req); err != nil {
+				fmt.Fprintf(os.Stderr, "write pipe: %v\n", err)
+				os.Exit(1)
+			}
+			resp, err := io.ReadAll(conn)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read pipe: %v\n", err)
+				os.Exit(1)
+			}
+			_, _ = os.Stdout.Write(resp)
+			return
+		case "stdio-split":
+			if len(args) > 1 {
+				fmt.Fprint(os.Stdout, args[1])
+			}
+			if len(args) > 2 {
+				fmt.Fprint(os.Stderr, args[2])
+			}
+			if len(args) > 3 {
+				code, _ := strconv.Atoi(args[3])
+				os.Exit(code)
+			}
+			return
 		case "tcp-ping":
 			conn, err := net.DialTimeout("tcp4", os.ExpandEnv(args[1]), 2*time.Second)
 			if err != nil {
 				panic(err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 			const message = "quasidock"
 			if _, err := io.WriteString(conn, message); err != nil {

@@ -148,9 +148,13 @@ func (s *Store) AppendEvent(event Event) error {
 // RecordContainerEvent captures metadata before records can be removed and
 // never changes the outcome of the operation being observed.
 func (s *Store) RecordContainerEvent(rec *ContainerRecord, action string, attributes map[string]string) {
-	attrs := map[string]string{
-		"name": rec.BareName(), "image": rec.ImageRef, "imageID": rec.Image,
+	attrs := make(map[string]string, len(rec.Config.Labels)+len(attributes)+4)
+	for key, value := range rec.Config.Labels {
+		attrs[key] = value
 	}
+	attrs["name"] = rec.BareName()
+	attrs["image"] = rec.ImageRef
+	attrs["imageID"] = rec.Image
 	if rec.State.RunID != "" {
 		attrs["runID"] = rec.State.RunID
 	}

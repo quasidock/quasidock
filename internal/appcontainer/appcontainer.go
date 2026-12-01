@@ -1,8 +1,11 @@
 package appcontainer
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"runtime"
+	"strings"
 
 	"github.com/quasidock/quasidock/internal/win32"
 )
@@ -108,6 +111,29 @@ func DeleteProfile(id string) error {
 // AppCapability returns the capability SID derived from the app's name.
 func AppCapability(id string) (win32.PSID, error) {
 	return capabilitySid(ProfileName(id))
+}
+
+// PipeCapabilityName returns a deterministic capability name for a canonical
+// local named pipe path (e.g. \\.\pipe\docker_engine).
+func PipeCapabilityName(pipePath string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(pipePath)))
+	return "quasidock.pipe." + hex.EncodeToString(sum[:16])
+}
+
+// PipeCapability returns the Windows capability SID granting an AppContainer
+// access to the specified local named pipe. Caller frees it with win32.LocalFree.
+func PipeCapability(pipePath string) (win32.PSID, error) {
+	return capabilitySid(PipeCapabilityName(pipePath))
+}
+
+// PipeCapabilityString returns the SDDL string form of PipeCapability(pipePath).
+func PipeCapabilityString(pipePath string) (string, error) {
+	sid, err := PipeCapability(pipePath)
+	if err != nil {
+		return "", err
+	}
+	defer win32.LocalFree(sid)
+	return win32.ConvertSidToStringSid(sid)
 }
 
 func capabilitySid(name string) (win32.PSID, error) {
