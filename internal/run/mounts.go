@@ -82,6 +82,9 @@ func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sand
 		fsMounts = append(fsMounts, m)
 	}
 	for _, m := range fsMounts {
+		if m.POSIXTarget != "" {
+			continue
+		}
 		if err := mounts.Detach(c.DataDir, m); err != nil {
 			return nil, err
 		}
@@ -149,6 +152,9 @@ func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sand
 		return s, err
 	}
 	for _, m := range fsMounts {
+		if m.POSIXTarget != "" {
+			continue
+		}
 		if err := mounts.Attach(c.DataDir, m); err != nil {
 			return s, err
 		}

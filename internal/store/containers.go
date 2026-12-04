@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/acl"
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
 )
@@ -345,6 +347,10 @@ func (s *Store) deleteContainerDirNoLock(id string) error {
 		return nil
 	}
 	rec, err := s.readRawContainer(id)
+	rootUsrBin := filepath.Join(dir, "root", "usr", "bin")
+	if Exists(rootUsrBin) {
+		_ = acl.Unprotect(rootUsrBin)
+	}
 	trash := s.TmpPath("trash-container")
 	var removeErr error
 	if renameErr := RenameRetrying(dir, trash, 2000); renameErr == nil {
@@ -791,7 +797,12 @@ func (s *Store) ContainerUsingImage(manifest string) (*ContainerRecord, error) {
 }
 
 func containerDirSize(root string) uint64 {
-	return mounts.TreeSize(root)
+	// Exclude root/ so hardlinked MSYS2 usr/bin files aren't counted per container.
+	size, err := diskTreeSize(root, map[string]bool{"root": true})
+	if err != nil {
+		return 0
+	}
+	return size
 }
 
 // containerLaunchPending protects a launch while its supervisor initializes.

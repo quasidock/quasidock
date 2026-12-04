@@ -13,11 +13,12 @@ import (
 type Kind string
 
 const (
-	KindFile  Kind = "file"
-	KindZip   Kind = "zip"
-	KindTar   Kind = "tar"
-	KindTarGz Kind = "tar.gz"
-	KindTarXz Kind = "tar.xz"
+	KindFile   Kind = "file"
+	KindZip    Kind = "zip"
+	KindTar    Kind = "tar"
+	KindTarGz  Kind = "tar.gz"
+	KindTarXz  Kind = "tar.xz"
+	KindTarZst Kind = "tar.zst"
 )
 
 func (k Kind) IsArchive() bool {
@@ -97,6 +98,9 @@ func (s Source) SourceKind() Kind {
 		{".tgz", KindTarGz},
 		{".tar.xz", KindTarXz},
 		{".txz", KindTarXz},
+		{".pkg.tar.zst", KindTarZst},
+		{".tar.zst", KindTarZst},
+		{".tzst", KindTarZst},
 		{".crate", KindTarGz},
 	}
 	for _, entry := range suffixes {
@@ -110,8 +114,9 @@ func (s Source) SourceKind() Kind {
 type Shell string
 
 const (
-	ShellSh  Shell = "sh"
-	ShellCmd Shell = "cmd"
+	ShellSh    Shell = "sh"
+	ShellCmd   Shell = "cmd"
+	ShellMSYS2 Shell = "msys2"
 )
 
 type Vendor struct {
@@ -145,6 +150,7 @@ type Stage struct {
 	Sources []Source          `json:"sources,omitempty"`
 	Build   []string          `json:"build,omitempty"`
 	Shell   Shell             `json:"shell,omitempty"`
+	Workdir string            `json:"workdir,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Network bool              `json:"network,omitempty"`
 	Vendor  *Vendor           `json:"vendor,omitempty"`
@@ -154,6 +160,7 @@ type Stage struct {
 // files for build sources; it does not define a runnable application.
 type BuildUnit struct {
 	Name        string            `json:"name"`
+	Rootfs      oci.Rootfs        `json:"rootfs,omitempty"`
 	Executables []string          `json:"executables,omitempty"`
 	SDK         map[string]string `json:"sdk,omitempty"`
 	From        map[string]string `json:"from,omitempty"`
@@ -177,6 +184,7 @@ func (l LayerKind) Format() format.Format {
 }
 
 type Recipe struct {
+	Rootfs        oci.Rootfs        `json:"rootfs,omitempty"`
 	Workdir       string            `json:"workdir,omitempty"`
 	ID            string            `json:"id"`
 	Version       string            `json:"version"`
@@ -222,9 +230,15 @@ func (r Recipe) AppConfig(from map[string]oci.Runtime, build *oci.Build) (*oci.A
 		b = build
 	}
 
+	formatVersion := 0
+	if r.Rootfs != "" {
+		formatVersion = 5
+	}
 	return &oci.AppConfig{
-		Workdir:     r.Workdir,
-		ID:          r.ID,
+		FormatVersion: formatVersion,
+		Rootfs:        r.Rootfs,
+		Workdir:       r.Workdir,
+		ID:            r.ID,
 		Version:     r.Version,
 		Name:        r.Name,
 		Summary:     r.Summary,
@@ -371,8 +385,14 @@ func validateStages(fileName string, stages []Stage) error {
 		if len(m.Sources) == 0 && len(m.Build) == 0 {
 			return fmt.Errorf("%s: stage %s has neither sources nor build commands", fileName, m.Name)
 		}
-		if len(m.Build) == 0 && (m.Network || len(m.Env) > 0) {
-			return fmt.Errorf("%s: stage %s sets \"network\" or \"env\", which only apply to build commands", fileName, m.Name)
+		if len(m.Build) == 0 && (m.Network || len(m.Env) > 0 || m.Workdir != "") {
+			return fmt.Errorf("%s: stage %s sets \"network\", \"env\" or \"workdir\", which only apply to build commands", fileName, m.Name)
+		}
+		if m.Shell != "" && m.Shell != ShellSh && m.Shell != ShellCmd && m.Shell != ShellMSYS2 {
+			return fmt.Errorf("%s: stage %s has unknown shell %q", fileName, m.Name, m.Shell)
+		}
+		if m.Workdir != "" && !oci.IsSafePOSIXPath(m.Workdir) && !oci.IsSafeRelPath(m.Workdir) {
+			return fmt.Errorf("%s: stage %s workdir %q must be a safe POSIX or relative path", fileName, m.Name, m.Workdir)
 		}
 		if m.Vendor != nil {
 			if err := validateVendor(fileName, m, *m.Vendor); err != nil {

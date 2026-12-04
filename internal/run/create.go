@@ -10,6 +10,7 @@ import (
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
+	"github.com/quasidock/quasidock/internal/rootfs"
 	"github.com/quasidock/quasidock/internal/services"
 	"github.com/quasidock/quasidock/internal/store"
 )
@@ -61,6 +62,9 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			return nil, err
 		}
 	}
+	if cfg.Rootfs == oci.RootfsMSYS2 && SandboxOf(opts.Settings, cfg.Permissions) == oci.SandboxAppContainer {
+		return nil, errors.New("AppContainer sandbox is not supported for MSYS2 rootfs images (Cygwin/MSYS2 runtime fails to initialize inside AppContainer); use --sandbox=low or --sandbox=soft")
+	}
 	if len(opts.Links) != 0 && (SandboxOf(opts.Settings, cfg.Permissions) != oci.SandboxAppContainer || !effectiveNetworkGrant(opts.Settings, cfg.Permissions)) {
 		return nil, errors.New("--link requires an AppContainer source with image network permission or --share=network")
 	}
@@ -86,6 +90,13 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 	hostCwd, err := os.Getwd()
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Rootfs == oci.RootfsMSYS2 {
+		normalized, err := rootfs.NormalizeCreateMounts(opts.Mounts)
+		if err != nil {
+			return nil, err
+		}
+		opts.Mounts = normalized
 	}
 	if err := validateMountSources(ctx, opts.Mounts, hostCwd); err != nil {
 		return nil, err

@@ -32,6 +32,7 @@ const (
 	ContentFile
 	ContentZip
 	ContentTar
+	ContentBytes
 )
 
 type Content struct {
@@ -48,6 +49,9 @@ type Content struct {
 	TarFile   io.ReaderAt
 	TarOffset int64
 	TarSize   int64
+
+	// For ContentBytes:
+	Data []byte
 }
 
 type Node struct {
@@ -56,11 +60,20 @@ type Node struct {
 	Content Content
 }
 
+// TarLink describes a symlink or hardlink entry preserved for deferred resolution
+// across multiple archives in the same image tree.
+type TarLink struct {
+	Name   string
+	Target string
+	Hard   bool
+}
+
 // Tree represents an in-memory virtual filesystem tree of layer contents.
 type Tree struct {
 	// nodes is keyed by lowercased path for Windows case-insensitivity.
-	nodes    map[string]Node
-	conflict string
+	nodes        map[string]Node
+	pendingLinks map[string]TarLink
+	conflict     string
 }
 
 func New() *Tree {
@@ -135,6 +148,9 @@ func (t *Tree) AddFile(path string, content Content) error {
 	}
 
 	key := strings.ToLower(full)
+	if t.pendingLinks != nil {
+		delete(t.pendingLinks, key)
+	}
 	existing, ok := t.nodes[key]
 	if !ok {
 		t.nodes[key] = Node{Path: full, Content: content}
@@ -167,7 +183,278 @@ func (t *Tree) AddTree(other *Tree, base string) error {
 			}
 		}
 	}
+	for _, link := range other.pendingLinks {
+		p := link.Name
+		if normBase != "" {
+			p = normBase + "/" + p
+		}
+		target := link.Target
+		if link.Hard && normBase != "" {
+			target = normBase + "/" + target
+		}
+		t.AddPendingLink(TarLink{Name: p, Target: target, Hard: link.Hard})
+	}
 	return nil
+}
+
+// AddPendingLink records a symlink or hardlink to be resolved after all sources are merged.
+func (t *Tree) AddPendingLink(link TarLink) {
+	norm := NormalizePath(link.Name)
+	if norm == "" {
+		return
+	}
+	if t.pendingLinks == nil {
+		t.pendingLinks = make(map[string]TarLink)
+	}
+	key := strings.ToLower(norm)
+	// If a later source overwrites this path with a concrete file/dir, clear any stale node.
+	delete(t.nodes, key)
+	t.pendingLinks[key] = TarLink{Name: norm, Target: link.Target, Hard: link.Hard}
+}
+
+// HasPendingLinks reports whether any deferred links remain unresolved.
+func (t *Tree) HasPendingLinks() bool {
+	return len(t.pendingLinks) > 0
+}
+
+// ReadBytes reads a file node's bytes out of the tree.
+func (t *Tree) ReadBytes(path string) ([]byte, bool, error) {
+	key := strings.ToLower(NormalizePath(path))
+	node, ok := t.nodes[key]
+	if !ok || node.Content.Kind == ContentDir {
+		return nil, false, nil
+	}
+	r, _, closer, err := openContent(node.Content)
+	if err != nil {
+		return nil, true, err
+	}
+	if closer != nil {
+		defer func() { _ = closer.Close() }()
+	}
+	data, err := io.ReadAll(r)
+	return data, true, err
+}
+
+// IsDir returns true if path exists and is a directory.
+func (t *Tree) IsDir(path string) bool {
+	norm := NormalizePath(path)
+	if norm == "" {
+		return true
+	}
+	node, ok := t.nodes[strings.ToLower(norm)]
+	return ok && node.Content.Kind == ContentDir
+}
+
+// Delete removes path and all descendants (or a pending link at path) from the tree.
+func (t *Tree) Delete(path string) {
+	norm := NormalizePath(path)
+	if norm == "" {
+		return
+	}
+	lower := strings.ToLower(norm)
+	prefix := lower + "/"
+	for key := range t.nodes {
+		if key == lower || strings.HasPrefix(key, prefix) {
+			delete(t.nodes, key)
+		}
+	}
+	for key := range t.pendingLinks {
+		if key == lower || strings.HasPrefix(key, prefix) {
+			delete(t.pendingLinks, key)
+		}
+	}
+}
+
+// ExtractSubtree moves nodes under srcPrefix out of t into a new tree under dstPrefix.
+func (t *Tree) ExtractSubtree(srcPrefix, dstPrefix string) (*Tree, error) {
+	out := New()
+	srcNorm := NormalizePath(srcPrefix)
+	dstNorm := NormalizePath(dstPrefix)
+	if srcNorm == "" {
+		return out, nil
+	}
+	srcLower := strings.ToLower(srcNorm)
+	matchPrefix := srcLower + "/"
+
+	var movedKeys []string
+	var movedNodes []Node
+	for key, node := range t.nodes {
+		if key == srcLower || strings.HasPrefix(key, matchPrefix) {
+			movedKeys = append(movedKeys, key)
+			movedNodes = append(movedNodes, node)
+		}
+	}
+	sort.Slice(movedNodes, func(i, j int) bool {
+		return movedNodes[i].Path < movedNodes[j].Path
+	})
+	for _, node := range movedNodes {
+		rel := ""
+		if len(node.Path) > len(srcNorm) {
+			rel = strings.TrimPrefix(node.Path[len(srcNorm):], "/")
+		}
+		dest := dstNorm
+		if rel != "" {
+			if dest == "" {
+				dest = rel
+			} else {
+				dest = dest + "/" + rel
+			}
+		}
+		if dest == "" {
+			continue
+		}
+		if node.Content.Kind == ContentDir {
+			if err := out.AddDir(dest); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := out.AddFile(dest, node.Content); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, key := range movedKeys {
+		delete(t.nodes, key)
+	}
+	return out, nil
+}
+
+// ResolveLinks resolves all pending symlinks and hardlinks against the merged tree,
+// replacing file and directory links with copies and failing on unresolved links.
+func (t *Tree) ResolveLinks() error {
+	if len(t.pendingLinks) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(t.pendingLinks))
+	for k := range t.pendingLinks {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		link, exists := t.pendingLinks[key]
+		if !exists {
+			continue
+		}
+		// If a concrete file/dir already replaced this link in a later stage, skip.
+		if _, hasConcrete := t.nodes[key]; hasConcrete {
+			delete(t.pendingLinks, key)
+			continue
+		}
+		targetKey, err := t.resolvePendingTarget(link)
+		if err != nil {
+			return fmt.Errorf("unresolved link %s -> %s: %w", link.Name, link.Target, err)
+		}
+		targetNode := t.nodes[targetKey]
+		if targetNode.Content.Kind != ContentDir {
+			if err := t.AddFile(link.Name, targetNode.Content); err != nil {
+				return err
+			}
+			delete(t.pendingLinks, key)
+			continue
+		}
+		// Copy directory subtree (without following loops into link.Name itself).
+		if err := t.AddDir(link.Name); err != nil {
+			return err
+		}
+		targetPrefix := targetKey + "/"
+		linkPrefix := strings.ToLower(link.Name) + "/"
+		if strings.HasPrefix(linkPrefix, targetPrefix) || targetKey == strings.ToLower(link.Name) {
+			return fmt.Errorf("recursive directory link %s -> %s", link.Name, link.Target)
+		}
+		var subNodes []Node
+		for nk, nn := range t.nodes {
+			if strings.HasPrefix(nk, targetPrefix) {
+				subNodes = append(subNodes, nn)
+			}
+		}
+		sort.Slice(subNodes, func(i, j int) bool { return subNodes[i].Path < subNodes[j].Path })
+		for _, nn := range subNodes {
+			rel := nn.Path[len(targetNode.Path)+1:]
+			dest := link.Name + "/" + rel
+			if nn.Content.Kind == ContentDir {
+				if err := t.AddDir(dest); err != nil {
+					return err
+				}
+			} else {
+				if err := t.AddFile(dest, nn.Content); err != nil {
+					return err
+				}
+			}
+		}
+		delete(t.pendingLinks, key)
+	}
+	return nil
+}
+
+func (t *Tree) resolvePendingTarget(link TarLink) (string, error) {
+	curr := link
+	for hop := 0; hop < 64; hop++ {
+		var resolvedPath string
+		var ok bool
+		if curr.Hard {
+			resolvedPath = NormalizePath(curr.Target)
+			ok = resolvedPath != "" && oci.IsSafeRelPath(resolvedPath)
+		} else {
+			resolvedPath, ok = rootfsLinkTargetPath(curr.Name, curr.Target)
+		}
+		if !ok {
+			return "", ErrTarLinkNotToAFile
+		}
+		key := strings.ToLower(resolvedPath)
+		if _, found := t.nodes[key]; found {
+			return key, nil
+		}
+		if next, isLink := t.pendingLinks[key]; isLink {
+			curr = next
+			continue
+		}
+		// MSYS2/Cygwin symlinks often omit .exe (e.g. awk -> gawk when gawk.exe exists).
+		if !strings.HasSuffix(key, ".exe") {
+			if _, found := t.nodes[key+".exe"]; found {
+				return key + ".exe", nil
+			}
+			if next, isLink := t.pendingLinks[key+".exe"]; isLink {
+				curr = next
+				continue
+			}
+		}
+		return "", ErrTarLinkNotToAFile
+	}
+	return "", ErrTarLinkNotToAFile
+}
+
+func rootfsLinkTargetPath(linkName, target string) (string, bool) {
+	if target == "" || strings.Contains(target, ":") || strings.ContainsRune(target, '\\') {
+		return "", false
+	}
+	var parts []string
+	if target[0] == '/' {
+		// Root-relative symlink inside rootfs image (e.g. /usr/bin/gawk.exe).
+		parts = nil
+	} else {
+		parts = strings.Split(NormalizePath(linkName), "/")
+		if len(parts) > 0 {
+			parts = parts[:len(parts)-1]
+		}
+	}
+	for _, part := range strings.Split(target, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if len(parts) == 0 {
+				return "", false
+			}
+			parts = parts[:len(parts)-1]
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "/"), true
 }
 
 // IsFile returns true if path exists and is a file.
@@ -194,6 +481,11 @@ func (t *Tree) Cleanup(patterns []string) {
 	for key, node := range t.nodes {
 		if CleanupMatches(patterns, node.Path) {
 			delete(t.nodes, key)
+		}
+	}
+	for key, link := range t.pendingLinks {
+		if CleanupMatches(patterns, link.Name) {
+			delete(t.pendingLinks, key)
 		}
 	}
 }
@@ -482,6 +774,8 @@ func openContent(c Content) (io.Reader, int64, io.Closer, error) {
 	case ContentTar:
 		sr := io.NewSectionReader(c.TarFile, c.TarOffset, c.TarSize)
 		return sr, c.TarSize, nil, nil
+	case ContentBytes:
+		return bytes.NewReader(c.Data), int64(len(c.Data)), nil, nil
 	default:
 		return nil, 0, nil, ErrUnsupportedContent
 	}
@@ -620,6 +914,7 @@ type TarEntry struct {
 type tarLink struct {
 	name   string
 	target string
+	hard   bool
 }
 
 type resolvedType int
@@ -636,8 +931,27 @@ type resolved struct {
 	target tarLink
 }
 
-// ListTar lists entries in a plain tar archive, resolving symlinks to other files in the tar.
+// ListTar lists entries in a plain tar archive, resolving hardlinks and symlinks
+// to other files in the tar.
 func ListTar(r io.ReaderAt, size int64) ([]TarEntry, error) {
+	entries, unresolved, err := listTar(r, size, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(unresolved) > 0 {
+		return nil, ErrTarLinkNotToAFile
+	}
+	return entries, nil
+}
+
+// ListTarAllowUnresolved resolves intra-archive hardlinks and file symlinks and
+// returns any remaining links (such as cross-package or root-relative symlinks)
+// for deferred resolution once all archives in a rootfs image are merged.
+func ListTarAllowUnresolved(r io.ReaderAt, size int64) ([]TarEntry, []TarLink, error) {
+	return listTar(r, size, true)
+}
+
+func listTar(r io.ReaderAt, size int64, allowUnresolved bool) ([]TarEntry, []TarLink, error) {
 	sr := io.NewSectionReader(r, 0, size)
 	cr := &countingReader{r: sr}
 	tr := tar.NewReader(cr)
@@ -651,18 +965,22 @@ func ListTar(r io.ReaderAt, size int64) ([]TarEntry, error) {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return nil, err
+			return nil, nil, err
 		}
 
 		name := strings.Trim(hdr.Name, "/")
+		if name == "" || name == "." {
+			continue
+		}
 		if !oci.IsSafeRelPath(name) {
-			return nil, ErrTarBadPath
+			return nil, nil, ErrTarBadPath
 		}
 
-		if hdr.Typeflag == tar.TypeSymlink {
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
 			links = append(links, tarLink{
 				name:   name,
 				target: hdr.Linkname,
+				hard:   hdr.Typeflag == tar.TypeLink,
 			})
 			continue
 		}
@@ -676,27 +994,36 @@ func ListTar(r io.ReaderAt, size int64) ([]TarEntry, error) {
 	}
 
 	if len(links) == 0 {
-		return entries, nil
+		return entries, nil, nil
 	}
 
 	byName := make(map[string]resolved)
 	for _, e := range entries {
 		norm := NormalizePath(e.Name)
 		if e.IsDir {
-			byName[norm] = resolved{kind: resDir}
+			byName[strings.ToLower(norm)] = resolved{kind: resDir}
 		} else {
-			byName[norm] = resolved{kind: resFile, entry: e}
+			byName[strings.ToLower(norm)] = resolved{kind: resFile, entry: e}
 		}
 	}
 	for _, l := range links {
 		norm := NormalizePath(l.name)
-		byName[norm] = resolved{kind: resLink, target: l}
+		byName[strings.ToLower(norm)] = resolved{kind: resLink, target: l}
 	}
 
+	var unresolved []TarLink
 	for _, l := range links {
 		target, ok := resolveLink(byName, l)
 		if !ok {
-			return nil, ErrTarLinkNotToAFile
+			if !allowUnresolved {
+				return nil, nil, ErrTarLinkNotToAFile
+			}
+			unresolved = append(unresolved, TarLink{
+				Name:   l.name,
+				Target: l.target,
+				Hard:   l.hard,
+			})
+			continue
 		}
 		entries = append(entries, TarEntry{
 			Name:   l.name,
@@ -706,17 +1033,27 @@ func ListTar(r io.ReaderAt, size int64) ([]TarEntry, error) {
 		})
 	}
 
-	return entries, nil
+	return entries, unresolved, nil
 }
 
 func resolveLink(byName map[string]resolved, link tarLink) (TarEntry, bool) {
 	curr := link
 	for hop := 0; hop < 64; hop++ {
-		path, ok := linkTargetPath(curr.name, curr.target)
+		var p string
+		var ok bool
+		if curr.hard {
+			clean := strings.Trim(curr.target, "/")
+			if oci.IsSafeRelPath(clean) {
+				p = NormalizePath(clean)
+				ok = p != ""
+			}
+		} else {
+			p, ok = linkTargetPath(curr.name, curr.target)
+		}
 		if !ok {
 			return TarEntry{}, false
 		}
-		res, ok := byName[path]
+		res, ok := byName[strings.ToLower(p)]
 		if !ok {
 			return TarEntry{}, false
 		}
@@ -783,6 +1120,26 @@ func (t *Tree) AddTarEntries(archive io.ReaderAt, entries []TarEntry, dest strin
 		}
 	}
 	return nil
+}
+
+// AddTarLinks records unresolved tar links under dest after stripping components.
+func (t *Tree) AddTarLinks(links []TarLink, dest string, strip int) {
+	base := NormalizePath(dest)
+	for _, l := range links {
+		p, ok := entryPath(base, l.Name, strip)
+		if !ok {
+			continue
+		}
+		target := l.Target
+		if l.Hard {
+			tp, ok := entryPath(base, l.Target, strip)
+			if !ok {
+				continue
+			}
+			target = tp
+		}
+		t.AddPendingLink(TarLink{Name: p, Target: target, Hard: l.Hard})
+	}
 }
 
 func entryPath(base, name string, strip int) (string, bool) {
