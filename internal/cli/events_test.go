@@ -220,9 +220,19 @@ func TestEventsHistoryDeadlineAndErrors(t *testing.T) {
 	if err := ctx.Store.RemoveContainer(rec.ID); err != nil {
 		t.Fatal(err)
 	}
+	snapshot, err := ctx.Store.ReadEventSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// --until is exclusive. The clock can still show the destroy event's timestamp.
+	var lastNano int64
+	for _, entry := range snapshot.Events {
+		lastNano = max(lastNano, entry.Event.TimeNano)
+	}
+	until := time.Unix(0, lastNano+1).Format(time.RFC3339Nano)
 	for _, args := range [][]string{
-		{"events", "--since=0", "--until", time.Now().Format(time.RFC3339Nano), "-f", "container=/GONE", "--format={{.Action}}"},
-		{"system", "events", "--since=0", "--until", time.Now().Format(time.RFC3339Nano), "-f", "container=" + rec.ID[:12], "--format={{.Action}}"},
+		{"events", "--since=0", "--until", until, "-f", "container=/GONE", "--format={{.Action}}"},
+		{"system", "events", "--since=0", "--until", until, "-f", "container=" + rec.ID[:12], "--format={{.Action}}"},
 	} {
 		out.Reset()
 		code, err := Dispatch(ctx, args)
@@ -243,7 +253,7 @@ func TestEventsHistoryDeadlineAndErrors(t *testing.T) {
 	if err := streamEvents(stdcontext.Background(), ctx.Store, opts, out, io.Discard, time.Millisecond); err == nil {
 		t.Fatal("invalid template followed forever")
 	}
-	opts, _ = parseEventOptions([]string{"--since=0", "--until", time.Now().Format(time.RFC3339Nano)}, time.Now())
+	opts, _ = parseEventOptions([]string{"--since=0", "--until", until}, time.Now())
 	if err := streamEvents(stdcontext.Background(), ctx.Store, opts, failedEventWriter{}, io.Discard, time.Millisecond); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("stream output error: %v", err)
 	}

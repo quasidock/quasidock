@@ -162,13 +162,14 @@ func (s *Store) MakeTmpDir(prefix string) (string, error) {
 	return dir, nil
 }
 
-// Discard moves p to tmp/trash-* and deletes it.
+// Discard moves p to tmp/trash-* and deletes it without clearing FILE_ATTRIBUTE_READONLY
+// on shared hardlinked files.
 func (s *Store) Discard(p string) error {
 	trash := s.TmpPath("trash")
 	if err := os.Rename(p, trash); err != nil {
 		return err
 	}
-	return os.RemoveAll(trash)
+	return mounts.RemoveTree(trash)
 }
 
 // DeleteTree deletes an entire directory tree.

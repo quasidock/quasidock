@@ -13,6 +13,7 @@ import (
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/format"
+	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
 	"github.com/quasidock/quasidock/internal/recipe"
@@ -42,14 +43,18 @@ func RecipePath(ctx *context.Context, arg string) (string, error) {
 		dir = "."
 	}
 	manifest := filepath.Join(dir, ManifestName)
-	if !store.Exists(manifest) {
-		shown, err := filepath.Abs(dir)
-		if err != nil {
-			shown = dir
-		}
-		return "", fmt.Errorf("%s has no %s; give a recipe, or a project directory with one", shown, ManifestName)
+	if store.Exists(manifest) {
+		return manifest, nil
 	}
-	return manifest, nil
+	dockerfilePath := filepath.Join(dir, "Dockerfile")
+	if store.Exists(dockerfilePath) {
+		return dockerfilePath, nil
+	}
+	shown, err := filepath.Abs(dir)
+	if err != nil {
+		shown = dir
+	}
+	return "", fmt.Errorf("%s has no %s or Dockerfile; give a recipe, a Dockerfile, or a project directory with one", shown, ManifestName)
 }
 
 func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, error) {
@@ -57,9 +62,21 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", recipePath, err)
 	}
-	r, err := recipe.Parse(recipePath, bytesRead)
-	if err != nil {
-		return nil, err
+	var r *recipe.Recipe
+	hashBytes := bytesRead
+	if IsDockerfile(recipePath) {
+		r, err = compileDockerfileForBuild(ctx, recipePath, bytesRead)
+		if err != nil {
+			return nil, err
+		}
+		if encoded, encErr := json.Marshal(r); encErr == nil {
+			hashBytes = append(append([]byte(nil), bytesRead...), encoded...)
+		}
+	} else {
+		r, err = recipe.Parse(recipePath, bytesRead)
+		if err != nil {
+			return nil, err
+		}
 	}
 	source, err := filepath.Abs(recipePath)
 	if err != nil {
@@ -73,7 +90,7 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 
 	var inputs *string
 	if len(r.Host) == 0 {
-		h, err := inputHash(ctx, r, bytesRead, recipePath, projects, true)
+		h, err := inputHash(ctx, r, hashBytes, recipePath, projects, true)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +99,7 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 
 	var work *Work
 	if len(r.Host) == 0 && wantedWork(r, projects) {
-		w, err := initWork(ctx, r, bytesRead, recipePath, source, projects)
+		w, err := initWork(ctx, r, hashBytes, recipePath, source, projects)
 		if err != nil {
 			return nil, err
 		}
@@ -269,10 +286,25 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 	if err != nil {
 		return nil, err
 	}
+	var dataTree *tree.Tree
+	if config.Rootfs == oci.RootfsMSYS2 {
+		dt, dataDesc, err := prepareMSYS2DataLayer(ctx, recipePath, appTree)
+		if err != nil {
+			return nil, err
+		}
+		dataTree = dt
+		config.DataLayer = dataDesc.Digest
+		layers = append(layers, dataDesc)
+	}
+
 	if err := oci.ValidateConfig(recipePath, config); err != nil {
 		return nil, err
 	}
-	if config.Workdir != "" && config.Workdir != "." {
+	if config.Rootfs == oci.RootfsMSYS2 {
+		if err := checkMSYS2Workdir(recipePath, appTree, dataTree, config.Workdir); err != nil {
+			return nil, err
+		}
+	} else if config.Workdir != "" && config.Workdir != "." {
 		found := false
 		for _, node := range appTree.Sorted() {
 			if node.Content.Kind == tree.ContentDir && strings.EqualFold(node.Path, config.Workdir) {
@@ -290,12 +322,26 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 		Data:     "",
 		Runtimes: runtimeDirsList,
 	}
-	if err := checkCommand(ctx, appTree, placeholders, "entrypoint runs", config.Entrypoint[0]); err != nil {
+	if config.Rootfs == oci.RootfsMSYS2 {
+		defaultCmd := ""
+		if len(config.Entrypoint) > 0 {
+			defaultCmd = config.Entrypoint[0]
+		} else if len(config.Cmd) > 0 {
+			defaultCmd = config.Cmd[0]
+		}
+		if err := checkMSYS2Command(appTree, dataTree, placeholders, "entrypoint runs", defaultCmd); err != nil {
+			return nil, err
+		}
+	} else if err := checkCommand(ctx, appTree, placeholders, "entrypoint runs", config.Entrypoint[0]); err != nil {
 		return nil, err
 	}
 	for _, s := range config.Permissions.Services {
 		if s.Command != "" {
-			if err := checkCommand(ctx, appTree, placeholders, fmt.Sprintf("service %s runs", s.Name), s.Command); err != nil {
+			if config.Rootfs == oci.RootfsMSYS2 {
+				if err := checkMSYS2Command(appTree, dataTree, placeholders, fmt.Sprintf("service %s runs", s.Name), s.Command); err != nil {
+					return nil, err
+				}
+			} else if err := checkCommand(ctx, appTree, placeholders, fmt.Sprintf("service %s runs", s.Name), s.Command); err != nil {
 				return nil, err
 			}
 		}
@@ -340,7 +386,9 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 		return nil, err
 	}
 	configType := oci.MediaTypeConfig
-	if config.Workdir != "" {
+	if config.Rootfs != "" {
+		configType = oci.MediaTypeConfigV5
+	} else if config.Workdir != "" {
 		configType = oci.MediaTypeConfigV3
 	}
 	cfgDesc, err := ctx.Store.PutBlob(configJSON, configType)
@@ -579,7 +627,7 @@ func (b *BuildRoot) Finish(ctx *context.Context, keep bool) {
 			ctx.Note("its work directories stay there; the project's next build starts afresh")
 		}
 	} else {
-		_ = os.RemoveAll(b.path)
+		_ = mounts.RemoveTree(b.path)
 	}
 }
 
@@ -593,13 +641,19 @@ func (b *BuildRoot) keepCache(ctx *context.Context, id string) {
 func (b *BuildRoot) buildStages(ctx *context.Context, sources *Sources, r *recipe.Recipe, recipePath string) (*tree.Tree, error) {
 	prefix := filepath.Join(b.path, "prefix")
 	for _, m := range r.Stages {
+		msys2Stage := m.Shell == recipe.ShellMSYS2 || r.Rootfs == oci.RootfsMSYS2
 		sources.prefix = prefix
-		if len(m.Build) > 0 {
+		if len(m.Build) > 0 && !msys2Stage {
 			sources.prefix = filepath.Join(b.path, "src", m.Name)
 		}
 		t := tree.New()
 		if err := sources.Add(t, m, recipePath); err != nil {
 			return nil, err
+		}
+		if t.HasPendingLinks() {
+			if err := t.ResolveLinks(); err != nil {
+				return nil, fmt.Errorf("stage %s: %w", m.Name, err)
+			}
 		}
 		if m.Vendor == nil {
 			if b.work != nil && keepsWork(m, sources.projects) {
@@ -608,7 +662,7 @@ func (b *BuildRoot) buildStages(ctx *context.Context, sources *Sources, r *recip
 				}
 			} else {
 				dest := prefix
-				if len(m.Build) > 0 {
+				if len(m.Build) > 0 && !msys2Stage {
 					dest = filepath.Join(b.path, "src", m.Name)
 				}
 				if err := writeSourcesToDisk(t, dest); err != nil {
@@ -620,9 +674,14 @@ func (b *BuildRoot) buildStages(ctx *context.Context, sources *Sources, r *recip
 			}
 		}
 		if len(m.Build) > 0 {
-			if err := b.runCommands(ctx, m, stepBuild, false); err != nil {
+			if err := b.runCommands(ctx, m, stepBuild, false, r.Path); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if r.Rootfs == oci.RootfsMSYS2 {
+		if err := cleanMSYS2BuildPrefix(prefix); err != nil {
+			return nil, err
 		}
 	}
 	return buildcontext.ReadOutput(prefix)
@@ -657,7 +716,7 @@ func (b *BuildRoot) vendor(ctx *context.Context, m recipe.Stage, recipePath stri
 	}
 
 	if cached == "" {
-		err := b.runCommands(ctx, m, stepVendor, v.Sha256 != nil)
+		err := b.runCommands(ctx, m, stepVendor, v.Sha256 != nil, nil)
 		if err == nil {
 			made := filepath.Join(dest, v.Dir)
 			if !store.Exists(made) {
@@ -766,7 +825,7 @@ func makeScratchDirs(path string, fresh bool) error {
 	return nil
 }
 
-func (b *BuildRoot) runCommands(ctx *context.Context, m recipe.Stage, step string, warnOnly bool) error {
+func (b *BuildRoot) runCommands(ctx *context.Context, m recipe.Stage, step string, warnOnly bool, recipePaths []string) error {
 	systemRoot := ""
 	if ctx != nil && ctx.Env != nil {
 		systemRoot = ctx.Env["SystemRoot"]
@@ -776,6 +835,10 @@ func (b *BuildRoot) runCommands(ctx *context.Context, m recipe.Stage, step strin
 	}
 	if systemRoot == "" {
 		systemRoot = `C:\Windows`
+	}
+
+	if m.Shell == recipe.ShellMSYS2 {
+		return b.runMSYS2Commands(ctx, m, step, warnOnly, systemRoot, recipePaths)
 	}
 
 	commands := m.Build
@@ -931,7 +994,7 @@ func wantedWork(r *recipe.Recipe, projects *Snapshots) bool {
 }
 
 func keepsWork(m recipe.Stage, projects *Snapshots) bool {
-	if len(m.Build) == 0 || m.Vendor != nil {
+	if len(m.Build) == 0 || m.Vendor != nil || m.Shell == recipe.ShellMSYS2 {
 		return false
 	}
 	for i := range m.Sources {

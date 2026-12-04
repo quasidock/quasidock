@@ -16,6 +16,7 @@ const (
 	MediaTypeConfig        = "application/vnd.quasidock.app.config.v2+json"
 	MediaTypeConfigV3      = "application/vnd.quasidock.app.config.v3+json"
 	MediaTypeConfigV4      = "application/vnd.quasidock.app.config.v4+json"
+	MediaTypeConfigV5      = "application/vnd.quasidock.app.config.v5+json"
 	MediaTypeConfigV1      = "application/vnd.quasidock.app.config.v1+json"
 	MediaTypeLayerTar      = "application/vnd.oci.image.layer.v1.tar"
 	MediaTypeLayerTarGzip  = "application/vnd.oci.image.layer.v1.tar+gzip"
@@ -96,6 +97,23 @@ func DescribeRelaxed(p Permissions) string {
 	return "forced relocation of DLLs under soft and low"
 }
 
+// DescribeRelaxedConfig names the process protections an image config turns off, or "".
+func DescribeRelaxedConfig(c AppConfig) string {
+	if c.Rootfs == RootfsMSYS2 {
+		return "forced relocation of DLLs and high-entropy ASLR under soft and low"
+	}
+	if c.ForcesRelocation() {
+		return ""
+	}
+	return "forced relocation of DLLs under soft and low"
+}
+
+type Rootfs string
+
+const (
+	RootfsMSYS2 Rootfs = "msys2"
+)
+
 type Unsupported struct {
 	Soft         *string `json:"soft,omitempty"`
 	Low          *string `json:"low,omitempty"`
@@ -150,6 +168,7 @@ type Build struct {
 
 type AppConfig struct {
 	FormatVersion int                `json:"-"`
+	Rootfs        Rootfs             `json:"rootfs,omitempty"`
 	DataLayer     string             `json:"dataLayer,omitempty"`
 	Labels        map[string]string  `json:"labels,omitempty"`
 	UnsetEnv      []string           `json:"unsetEnv,omitempty"`
@@ -170,6 +189,24 @@ type AppConfig struct {
 	Build         *Build             `json:"build,omitempty"`
 }
 
+// ForcesRelocation reports whether soft and low runs force-relocate images.
+// MSYS2 rootfs images imply force_relocate=false for fork emulation.
+func (c AppConfig) ForcesRelocation() bool {
+	if c.Rootfs == RootfsMSYS2 {
+		return false
+	}
+	return c.Permissions.ForcesRelocation()
+}
+
+// IsCommitted distinguishes a committed container snapshot from a built
+// rootfs image that carries a DataLayer seed for /etc and /var.
+func (c AppConfig) IsCommitted(m *Manifest) bool {
+	if m != nil && m.Annotations["io.quasidock.commit.parent"] != "" {
+		return true
+	}
+	return c.DataLayer != "" && c.Rootfs == ""
+}
+
 func ToJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -183,7 +220,7 @@ func ToJSON(v any) ([]byte, error) {
 }
 
 func IsConfigType(t string) bool {
-	return t == MediaTypeConfigV4 || t == MediaTypeConfigV3 || t == MediaTypeConfig || t == MediaTypeConfigV1
+	return t == MediaTypeConfigV5 || t == MediaTypeConfigV4 || t == MediaTypeConfigV3 || t == MediaTypeConfig || t == MediaTypeConfigV1
 }
 
 func ParseConfig(what, configType string, data []byte) (*AppConfig, error) {
@@ -194,12 +231,25 @@ func ParseConfig(what, configType string, data []byte) (*AppConfig, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("%s: its app config can't be read: %w", what, err)
 	}
-	if configType == MediaTypeConfigV4 {
+	switch configType {
+	case MediaTypeConfigV5:
+		cfg.FormatVersion = 5
+	case MediaTypeConfigV4:
 		cfg.FormatVersion = 4
-	} else if cfg.DataLayer != "" || len(cfg.Labels) != 0 || len(cfg.UnsetEnv) != 0 {
+	case MediaTypeConfigV3:
+		cfg.FormatVersion = 3
+	case MediaTypeConfig:
+		cfg.FormatVersion = 2
+	case MediaTypeConfigV1:
+		cfg.FormatVersion = 1
+	}
+	if cfg.Rootfs != "" && cfg.FormatVersion < 5 {
+		return nil, fmt.Errorf("%s: rootfs requires a v5 app config", what)
+	}
+	if cfg.FormatVersion < 4 && (cfg.DataLayer != "" || len(cfg.Labels) != 0 || len(cfg.UnsetEnv) != 0) {
 		return nil, fmt.Errorf("%s: dataLayer, labels and unsetEnv require a v4 app config", what)
 	}
-	if cfg.Workdir != "" && configType != MediaTypeConfigV3 && configType != MediaTypeConfigV4 {
+	if cfg.Workdir != "" && cfg.FormatVersion < 3 {
 		return nil, fmt.Errorf("%s: workdir requires a v3 app config", what)
 	}
 	if configType == MediaTypeConfigV1 && len(cfg.From) > 0 {
@@ -606,7 +656,21 @@ func UsesRoots(env map[string]string, args []string) bool {
 }
 
 func ValidateConfig(what string, c *AppConfig) error {
-	if c.DataLayer != "" && (c.FormatVersion != 4 || DigestHex(c.DataLayer) == "") {
+	if c.Rootfs != "" {
+		if c.Rootfs != RootfsMSYS2 {
+			return fmt.Errorf("%s: unknown rootfs %q; only %q is supported", what, c.Rootfs, RootfsMSYS2)
+		}
+		if c.FormatVersion != 0 && c.FormatVersion < 5 {
+			return fmt.Errorf("%s: rootfs requires a v5 config", what)
+		}
+		if c.Permissions.ForceRelocate != nil && *c.Permissions.ForceRelocate {
+			return fmt.Errorf("%s: \"force_relocate\": true is incompatible with rootfs %q", what, c.Rootfs)
+		}
+		if c.Permissions.Sandbox == SandboxAppContainer {
+			return fmt.Errorf("%s: appcontainer sandbox is unsupported with rootfs %q", what, c.Rootfs)
+		}
+	}
+	if c.DataLayer != "" && (c.FormatVersion < 4 || DigestHex(c.DataLayer) == "") {
 		return fmt.Errorf("%s: dataLayer requires a v4 config and a sha256 digest", what)
 	}
 	for _, name := range c.UnsetEnv {
@@ -667,8 +731,20 @@ func ValidateConfig(what string, c *AppConfig) error {
 }
 
 func ValidateEntryPoints(what string, c *AppConfig, aliases []string) error {
-	dataWorkdir := c.FormatVersion == 4 && isValidAnchoredPath(c.Workdir, Anchors{App: true, Data: true}, true) && !strings.ContainsRune(c.Workdir, 0)
-	if c.Workdir != "" && !dataWorkdir && (!IsSafeRelPath(c.Workdir) || strings.ContainsAny(c.Workdir, "$\\\x00")) {
+	if c.Rootfs != "" {
+		if c.Rootfs != RootfsMSYS2 {
+			return fmt.Errorf("%s: unknown rootfs %q; only %q is supported", what, c.Rootfs, RootfsMSYS2)
+		}
+		if c.Permissions.ForceRelocate != nil && *c.Permissions.ForceRelocate {
+			return fmt.Errorf("%s: \"force_relocate\": true is incompatible with rootfs %q", what, c.Rootfs)
+		}
+		if c.Permissions.Sandbox == SandboxAppContainer {
+			return fmt.Errorf("%s: appcontainer sandbox is unsupported with rootfs %q", what, c.Rootfs)
+		}
+	}
+	dataWorkdir := c.FormatVersion >= 4 && isValidAnchoredPath(c.Workdir, Anchors{App: true, Data: true}, true) && !strings.ContainsRune(c.Workdir, 0)
+	posixWorkdir := c.Rootfs == RootfsMSYS2 && IsSafePOSIXPath(c.Workdir)
+	if c.Workdir != "" && !dataWorkdir && !posixWorkdir && (!IsSafeRelPath(c.Workdir) || strings.ContainsAny(c.Workdir, "$\\\x00")) {
 		return fmt.Errorf("%s: workdir must be a '/'-separated relative directory inside the app", what)
 	}
 	if !IsValidID(c.ID) {
@@ -692,7 +768,7 @@ func ValidateEntryPoints(what string, c *AppConfig, aliases []string) error {
 	if c.License != nil && !isValidLicense(*c.License) {
 		return fmt.Errorf("%s: license %q must be an SPDX expression, such as \"GPL-2.0-or-later\" or \"MIT OR Apache-2.0\"", what, *c.License)
 	}
-	if len(c.Entrypoint) == 0 && (c.FormatVersion != 4 || len(c.Cmd) == 0) {
+	if len(c.Entrypoint) == 0 && (c.FormatVersion < 4 || len(c.Cmd) == 0) {
 		return fmt.Errorf("%s: entrypoint must not be empty", what)
 	}
 	command := c.Entrypoint
@@ -700,8 +776,11 @@ func ValidateEntryPoints(what string, c *AppConfig, aliases []string) error {
 		command = c.Cmd
 	}
 	validCommand := IsValidCommand(command[0], aliases)
-	if c.FormatVersion == 4 {
+	if c.FormatVersion >= 4 {
 		validCommand = isValidAnchoredPath(command[0], Anchors{App: true, Data: true, Aliases: aliases}, false)
+	}
+	if !validCommand && c.Rootfs == RootfsMSYS2 && IsSafePOSIXCommand(command[0]) {
+		validCommand = true
 	}
 	if !validCommand {
 		return fmt.Errorf("%s: entrypoint %q must be a relative app command or an allowed placeholder path", what, command[0])
@@ -916,6 +995,29 @@ func IsSafeRelPath(p string) bool {
 		}
 	}
 	return true
+}
+
+// IsSafePOSIXPath reports whether p is a '/'-rooted POSIX path without NUL,
+// backslashes, or '..' segments. "/" itself is accepted.
+func IsSafePOSIXPath(p string) bool {
+	if len(p) == 0 || p[0] != '/' || strings.ContainsAny(p, "\\\x00") {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSafePOSIXCommand reports whether p is an absolute POSIX command path
+// (not "/" and not ending with "/").
+func IsSafePOSIXCommand(p string) bool {
+	if !IsSafePOSIXPath(p) || p == "/" || strings.HasSuffix(p, "/") {
+		return false
+	}
+	return strings.Trim(p, "/") != ""
 }
 
 func isOneLine(s string, maxLen int) bool {

@@ -16,10 +16,11 @@ import (
 )
 
 type Spec struct {
-	Type      string `json:"Type"`
-	Source    string `json:"Source"`
-	Target    string `json:"Target"`
-	Anonymous bool   `json:"Anonymous,omitempty"`
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Target      string `json:"Target"`
+	POSIXTarget string `json:"POSIXTarget,omitempty"`
+	Anonymous   bool   `json:"Anonymous,omitempty"`
 }
 
 type Mount struct {
@@ -27,6 +28,7 @@ type Mount struct {
 	Name        string `json:"Name,omitempty"`
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
+	POSIXTarget string `json:"POSIXTarget,omitempty"`
 	RW          bool   `json:"RW"`
 }
 
@@ -163,6 +165,49 @@ func parseShortPipeMount(value string) (Spec, bool, error) {
 	return Spec{Type: "npipe", Source: src, Target: src}, true, nil
 }
 
+func isDrivePrefix(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	return (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')
+}
+
+func parseShortPOSIXMount(value string) (Spec, bool, error) {
+	raw := value
+	if strings.HasSuffix(raw, ":ro") {
+		if strings.HasPrefix(raw, "/") || strings.Contains(raw, ":/") {
+			return Spec{}, true, errors.New("read-only mounts are not supported yet")
+		}
+		return Spec{}, false, nil
+	}
+	raw = strings.TrimSuffix(raw, ":rw")
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+		return Spec{Type: "volume", Target: raw, POSIXTarget: raw, Anonymous: true}, true, nil
+	}
+	start := 0
+	if isDrivePrefix(raw) {
+		start = 2
+	}
+	idx := strings.Index(raw[start:], ":/")
+	if idx < 0 {
+		return Spec{}, false, nil
+	}
+	splitAt := start + idx
+	if splitAt == 0 {
+		return Spec{}, true, errors.New("mount source is required before ':/'")
+	}
+	src := raw[:splitAt]
+	dst := raw[splitAt+1:]
+	if strings.HasPrefix(dst, "//") {
+		return Spec{}, false, nil
+	}
+	s := Spec{Type: "volume", Source: src, Target: dst, POSIXTarget: dst}
+	if filepath.IsAbs(src) || strings.HasPrefix(src, ".") || strings.ContainsAny(src, `\/:`) {
+		s.Type = "bind"
+	}
+	return s, true, nil
+}
+
 func Parse(value string, short bool) (Spec, error) {
 	var s Spec
 	if short {
@@ -174,16 +219,23 @@ func Parse(value string, short bool) (Spec, error) {
 			s.Target = value
 		} else if i > 0 {
 			s.Source, s.Target = value[:i], value[i+1:]
+		} else if spec, isPOSIX, err := parseShortPOSIXMount(value); isPOSIX {
+			if err != nil {
+				return s, err
+			}
+			s = spec
 		} else {
-			return s, errors.New("volume syntax is [SOURCE:]${data}[/PATH][:rw] or \\\\.\\pipe\\NAME:\\\\.\\pipe\\NAME[:rw]")
+			return s, errors.New("volume syntax is [SOURCE:]${data}[/PATH][:rw], [SOURCE:]/POSIX/PATH[:rw], or \\\\.\\pipe\\NAME:\\\\.\\pipe\\NAME[:rw]")
 		}
-		s.Target = strings.TrimSuffix(s.Target, ":rw")
-		if strings.HasSuffix(s.Target, ":ro") {
-			return s, errors.New("read-only mounts are not supported yet")
-		}
-		s.Type = "volume"
-		if filepath.IsAbs(s.Source) || strings.HasPrefix(s.Source, ".") || strings.ContainsAny(s.Source, `\/:`) {
-			s.Type = "bind"
+		if s.POSIXTarget == "" {
+			s.Target = strings.TrimSuffix(s.Target, ":rw")
+			if strings.HasSuffix(s.Target, ":ro") {
+				return s, errors.New("read-only mounts are not supported yet")
+			}
+			s.Type = "volume"
+			if filepath.IsAbs(s.Source) || strings.HasPrefix(s.Source, ".") || strings.ContainsAny(s.Source, `\/:`) {
+				s.Type = "bind"
+			}
 		}
 	} else {
 		fields, err := csv.NewReader(strings.NewReader(value)).Read()
@@ -239,6 +291,13 @@ func Parse(value string, short bool) (Spec, error) {
 			return s, err
 		}
 	}
+	if strings.HasPrefix(s.Target, "/") && !strings.HasPrefix(s.Target, "//") {
+		if strings.ContainsAny(s.Target, "\\\x00") {
+			return s, fmt.Errorf("invalid POSIX mount target %q", s.Target)
+		}
+		s.POSIXTarget = s.Target
+		return s, nil
+	}
 	var err error
 	s.Target, err = NormalizeTarget(s.Target)
 	return s, err
@@ -247,6 +306,26 @@ func Parse(value string, short bool) (Spec, error) {
 func Within(path, dir string) bool {
 	p, d := strings.ToLower(filepath.Clean(path)), strings.ToLower(filepath.Clean(dir))
 	return p == d || strings.HasPrefix(p, strings.TrimRight(d, `\`)+`\`)
+}
+
+// ValidateParsedTargets checks mount syntax and overlaps at CLI parse time
+// before the image config is loaded, permitting absolute POSIX targets so
+// createContainer can accept them on rootfs images and reject them on others.
+func ValidateParsedTargets(specs []Spec) error {
+	var nonPOSIX []Spec
+	seenPOSIX := make(map[string]bool)
+	for _, s := range specs {
+		if s.Type != "npipe" && strings.HasPrefix(s.Target, "/") {
+			key := strings.ToLower(strings.TrimRight(s.Target, "/"))
+			if seenPOSIX[key] {
+				return fmt.Errorf("duplicate mount target %q", s.Target)
+			}
+			seenPOSIX[key] = true
+			continue
+		}
+		nonPOSIX = append(nonPOSIX, s)
+	}
+	return ValidateTargets(nonPOSIX)
 }
 
 func ValidateTargets(specs []Spec) error {
@@ -453,7 +532,7 @@ func RemoveTree(path string) error {
 		return err
 	}
 	if attrs&win32.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return os.Remove(path)
+		return win32.UnlinkFile(path)
 	}
 	if attrs&win32.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return win32.RemoveDirectory(path)
@@ -467,7 +546,7 @@ func RemoveTree(path string) error {
 			return err
 		}
 	}
-	return os.Remove(path)
+	return win32.RemoveDirectory(path)
 }
 
 func TreeSize(path string) uint64 {
