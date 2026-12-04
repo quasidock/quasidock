@@ -17,7 +17,7 @@ import (
 )
 
 func unitRecipe(r *recipe.Recipe, unit recipe.BuildUnit) *recipe.Recipe {
-	return &recipe.Recipe{ID: r.ID, Version: r.Version, From: unit.From, SDK: unit.SDK, Stages: unit.Stages, SourceMirrors: r.SourceMirrors, Executables: unit.Executables}
+	return &recipe.Recipe{ID: r.ID, Version: r.Version, Rootfs: unit.Rootfs, From: unit.From, SDK: unit.SDK, Stages: unit.Stages, SourceMirrors: r.SourceMirrors, Executables: unit.Executables}
 }
 
 type unitResults struct {

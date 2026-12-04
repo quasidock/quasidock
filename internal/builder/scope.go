@@ -157,6 +157,7 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 	}
 
 	sources := NewSources(ctx, filepath.Dir(recipePath), r.ID+":"+r.Version, projects, r.SourceMirrors...)
+	sources.allowUnresolvedLinks = r.Rootfs == oci.RootfsMSYS2
 	result.sources = sources
 
 	var appTree *tree.Tree
@@ -226,7 +227,15 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 	if len(sources.images) > 0 {
 		buildInfo.Images = sources.images
 	}
+	if r.Rootfs == oci.RootfsMSYS2 {
+		stripMSYS2HostFiles(appTree)
+	}
 	appTree.Cleanup(r.Cleanup)
+	if appTree.HasPendingLinks() {
+		if err := appTree.ResolveLinks(); err != nil {
+			return nil, fmt.Errorf("%s: %w", recipePath, err)
+		}
+	}
 	if err := projects.Recheck(ctx, ""); err != nil {
 		return nil, err
 	}

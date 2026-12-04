@@ -311,7 +311,7 @@ func finalizeContainerOptions(fs *pflag.FlagSet, ctx *context.Context, state *co
 	if opts.AutoRemove && opts.RestartPolicy.Enabled() {
 		return opts, errors.New("--rm and a non-no --restart policy cannot be combined")
 	}
-	if err := mounts.ValidateTargets(opts.Mounts); err != nil {
+	if err := mounts.ValidateParsedTargets(opts.Mounts); err != nil {
 		return opts, err
 	}
 	fileEnv, err := readContainerOptionFiles("env-file", state.envFiles)

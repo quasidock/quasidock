@@ -658,7 +658,9 @@ func FetchPrepared(st *store.Store, envRegistry, imageText string, verbose bool,
 
 	layers := make([]oci.Descriptor, 0, len(info.Manifest.Layers))
 	for _, layer := range info.Manifest.Layers {
-		if prepare != nil && !st.HasBlob(layer.Digest) {
+		// rootfs layers are always downloaded whole: hardlinks cannot safely
+		// target Cloud Files placeholders and helper swaps replace deploy/<hex>.
+		if prepare != nil && info.Config.Rootfs == "" && !st.HasBlob(layer.Digest) {
 			prepared, err := prepare(reg, layer)
 			if err != nil {
 				return nil, err
@@ -1103,6 +1105,10 @@ func WriteContents(st *store.Store, w io.Writer, manifest oci.Manifest, cfg oci.
 		}
 	}
 
+	if cfg.Rootfs != "" {
+		WriteLine(w, "rootfs", string(cfg.Rootfs))
+	}
+
 	if len(cfg.Entrypoint) > 0 {
 		WriteLine(w, "entrypoint", strings.Join(cfg.Entrypoint, " "))
 	}
@@ -1123,7 +1129,7 @@ func WriteContents(st *store.Store, w io.Writer, manifest oci.Manifest, cfg oci.
 	}
 
 	WriteAccess(w, oci.AccessInfoOf(cfg))
-	WriteLine(w, "relaxes", oci.DescribeRelaxed(cfg.Permissions))
+	WriteLine(w, "relaxes", oci.DescribeRelaxedConfig(cfg))
 }
 
 func WriteAccess(w io.Writer, access oci.AccessInfo) {
@@ -1315,7 +1321,7 @@ func Push(ctx *context.Context, imageText string, opts PushOptions) error {
 	if err != nil || image == nil {
 		return fmt.Errorf("reading image for %s: %w", id, err)
 	}
-	if opts.Sources && image.Config.DataLayer != "" {
+	if opts.Sources && image.Config.IsCommitted(&image.Manifest) {
 		return errors.New("push --sources is unsupported for committed images: private state has no reproducible recipe")
 	}
 

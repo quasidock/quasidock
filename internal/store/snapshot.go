@@ -1,14 +1,17 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/quasidock/quasidock/internal/format"
 	"github.com/quasidock/quasidock/internal/mounts"
@@ -131,11 +134,15 @@ func CopyData(ctx context.Context, source, dest string, excluded map[string]bool
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("cannot capture nonregular file %s", rel)
 		}
+		src, err := checkCygwinSpecialFile(rel, info, f)
+		if err != nil {
+			return err
+		}
 		out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(out, &cancelReader{ctx: ctx, r: f})
+		_, copyErr := io.Copy(out, &cancelReader{ctx: ctx, r: src})
 		closeErr := out.Close()
 		if copyErr != nil {
 			return copyErr
@@ -166,6 +173,31 @@ func (r *cancelReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+var (
+	cygwinSymlinkMarker = []byte("!<symlink>")
+	cygwinSocketMarker  = []byte("!<socket >")
+)
+
+// checkCygwinSpecialFile rejects system-attribute files starting with Cygwin's
+// !<symlink> or !<socket > markers so commit and export don't flatten them into
+// plain files.
+func checkCygwinSpecialFile(rel string, info os.FileInfo, f *os.File) (io.Reader, error) {
+	attrs, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok || attrs.FileAttributes&win32.FILE_ATTRIBUTE_SYSTEM == 0 {
+		return f, nil
+	}
+	var head [10]byte
+	n, err := io.ReadFull(f, head[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	prefix := head[:n]
+	if bytes.HasPrefix(prefix, cygwinSymlinkMarker) || bytes.HasPrefix(prefix, cygwinSocketMarker) {
+		return nil, fmt.Errorf("cannot capture Cygwin symlink or socket %s", rel)
+	}
+	return io.MultiReader(bytes.NewReader(prefix), f), nil
+}
+
 // WriteDataLayer writes a staged snapshot with canonical ordering and metadata.
 func (s *Store) WriteDataLayer(ctx context.Context, root string) (oci.Descriptor, error) {
 	tmp := s.TmpPath("commit-layer")
@@ -182,7 +214,11 @@ func (s *Store) WriteDataLayer(ctx context.Context, root string) (oci.Descriptor
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("cannot capture nonregular file %s", rel)
 			}
-			return lw.AddFile(rel, info.Size(), &cancelReader{ctx: ctx, r: f})
+			src, err := checkCygwinSpecialFile(rel, info, f)
+			if err != nil {
+				return err
+			}
+			return lw.AddFile(rel, info.Size(), &cancelReader{ctx: ctx, r: src})
 		})
 		if err != nil {
 			return err
