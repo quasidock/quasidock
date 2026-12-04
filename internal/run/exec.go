@@ -19,6 +19,7 @@ import (
 	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
+	"github.com/quasidock/quasidock/internal/rootfs"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/win32"
 )
@@ -337,6 +338,7 @@ type execRuntime struct {
 	env                 []environment.Var
 	cwd, systemRoot     string
 	placeholders        oci.Placeholders
+	rootfsTable         *rootfs.MountTable
 	connections         map[*execStream]struct{}
 	children            map[*process.Child]struct{}
 }
@@ -434,7 +436,7 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	cwd := r.cwd
 	if req.Workdir != "" {
 		var err error
-		cwd, err = resolveWorkdir(r.placeholders, r.cwd, req.Workdir)
+		cwd, err = resolveWorkdirWithRootfs(r.placeholders, r.rootfsTable, r.cwd, req.Workdir)
 		if err != nil {
 			return process.SpawnSpec{}, fmt.Errorf("exec workdir: %w", err)
 		}
@@ -461,16 +463,31 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 		}
 	}
 	// System32 is already part of the effective PATH; an override may remove it.
-	executable, ok := findExecCommand(cwd, name, search)
+	var executable string
+	var ok bool
+	if r.rootfsTable != nil && strings.HasPrefix(name, "/") {
+		executable, ok = findPOSIXCommand(r.rootfsTable, name)
+	} else {
+		executable, ok = findExecCommand(cwd, name, search)
+		if ok && r.rootfsTable != nil {
+			executable = r.rootfsTable.RewriteUsrBin(executable)
+		}
+	}
 	if !ok {
 		return process.SpawnSpec{}, fmt.Errorf("exec command %q was not found", req.Args[0])
 	}
 	cmd := newCommand(executable, req.Args[1:])
-	line := process.BuildCommandLine(executable, cmd.Args)
+	args := cmd.Args
 	if cmd.Batch {
 		executable = filepath.Join(r.systemRoot, "System32", "cmd.exe")
+	} else if interp, newArgs, ok := resolveShebang(r.rootfsTable, executable, args); ok {
+		executable = interp
+		args = newArgs
+	}
+	line := process.BuildCommandLine(executable, args)
+	if cmd.Batch {
 		var err error
-		line, err = process.BuildBatchCommandLine(executable, cmd.Exe, cmd.Args)
+		line, err = process.BuildBatchCommandLine(executable, cmd.Exe, args)
 		if err != nil {
 			return process.SpawnSpec{}, err
 		}

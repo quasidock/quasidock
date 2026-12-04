@@ -1,0 +1,26 @@
+{
+  "id": "msys2-base",
+  "version": "20261120",
+  "rootfs": "msys2",
+  "name": "MSYS2 Base",
+  "summary": "Experimental MSYS2 base rootfs with bash, coreutils, curl, and pacman",
+  "homepage": "https://www.msys2.org/",
+  "license": "BSD-3-Clause",
+  "entrypoint": ["/usr/bin/bash"],
+  "path": ["usr/bin"],
+  "permissions": {
+    "sandbox": "low"
+  },
+  "stages": [
+    {
+      "name": "msys2-base",
+      "sources": [
+        {
+          "url": "https://github.com/msys2/msys2-installer/releases/download/2026-11-20/msys2-base-x86_64-20261120.tar.zst",
+          "sha256": "adde59fcb53760bd0fd2aa3c3e8da516f03159b771dc62b77c340e4ac187fcdd",
+          "strip": 1
+        }
+      ]
+    }
+  ]
+}

@@ -10,6 +10,21 @@ import (
 )
 
 var procCopySid = modAdvapi32.NewProc("CopySid")
+var procGetSecurityDescriptorControl = modAdvapi32.NewProc("GetSecurityDescriptorControl")
+
+func GetSecurityDescriptorControl(secDesc uintptr) (uint16, DWORD, error) {
+	var control uint16
+	var revision DWORD
+	r, _, err := procGetSecurityDescriptorControl.Call(
+		secDesc,
+		uintptr(unsafe.Pointer(&control)),
+		uintptr(unsafe.Pointer(&revision)),
+	)
+	if r == 0 {
+		return 0, 0, err
+	}
+	return control, revision, nil
+}
 
 func OpenProcessToken(process HANDLE, access DWORD) (HANDLE, error) {
 	var token HANDLE

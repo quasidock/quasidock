@@ -3,6 +3,8 @@ package acl
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 
@@ -373,6 +375,198 @@ func Unprotect(path string) error {
 		return fmt.Errorf("DeleteAce: %w", err)
 	}
 	return dacl.write(dacl.acl)
+}
+
+func buildPinnedAcl() (*win32.ACL, error) {
+	user, err := CurrentUserSid()
+	if err != nil {
+		return nil, err
+	}
+	systemSid, err := win32.ConvertStringSidToSid("S-1-5-18")
+	if err != nil {
+		return nil, fmt.Errorf("ConvertStringSidToSid(SYSTEM): %w", err)
+	}
+	defer win32.LocalFree(systemSid)
+	adminsSid, err := win32.ConvertStringSidToSid("S-1-5-32-544")
+	if err != nil {
+		return nil, fmt.Errorf("ConvertStringSidToSid(Administrators): %w", err)
+	}
+	defer win32.LocalFree(adminsSid)
+
+	// Protected non-inheriting DACL:
+	// D:P(D;;0x10056;;;<user>)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<user>)
+	entries := []win32.EXPLICIT_ACCESS_W{
+		{
+			GrfAccessPermissions: win32.FILE_MODIFY_NO_WRITE_ATTR,
+			GrfAccessMode:        win32.DENY_ACCESS,
+			GrfInheritance:       win32.NO_INHERITANCE,
+			Trustee: win32.TRUSTEE_W{
+				TrusteeForm: win32.TRUSTEE_IS_SID,
+				PtstrName:   user,
+			},
+		},
+		{
+			GrfAccessPermissions: win32.FILE_ALL_ACCESS,
+			GrfAccessMode:        win32.GRANT_ACCESS,
+			GrfInheritance:       win32.NO_INHERITANCE,
+			Trustee: win32.TRUSTEE_W{
+				TrusteeForm: win32.TRUSTEE_IS_SID,
+				PtstrName:   systemSid,
+			},
+		},
+		{
+			GrfAccessPermissions: win32.FILE_ALL_ACCESS,
+			GrfAccessMode:        win32.GRANT_ACCESS,
+			GrfInheritance:       win32.NO_INHERITANCE,
+			Trustee: win32.TRUSTEE_W{
+				TrusteeForm: win32.TRUSTEE_IS_SID,
+				PtstrName:   adminsSid,
+			},
+		},
+		{
+			GrfAccessPermissions: win32.FILE_ALL_ACCESS,
+			GrfAccessMode:        win32.GRANT_ACCESS,
+			GrfInheritance:       win32.NO_INHERITANCE,
+			Trustee: win32.TRUSTEE_W{
+				TrusteeForm: win32.TRUSTEE_IS_SID,
+				PtstrName:   user,
+			},
+		},
+	}
+	pinned, err := win32.SetEntriesInAcl(entries, nil)
+	if err != nil {
+		return nil, fmt.Errorf("building pinned DACL: %w", err)
+	}
+	return pinned, nil
+}
+
+// PinFile replaces path's DACL with a protected (non-inheriting) DACL that denies
+// FILE_MODIFY without FILE_WRITE_ATTRIBUTES, so hardlinks can be created while
+// keeping the shared file write-protected against parent ACL propagation.
+func PinFile(path string) error {
+	pinned, err := buildPinnedAcl()
+	if err != nil {
+		return err
+	}
+	defer win32.FreeAcl(pinned)
+	if err := win32.SetNamedSecurityInfo(
+		path,
+		win32.SE_FILE_OBJECT,
+		win32.DACL_SECURITY_INFORMATION|win32.PROTECTED_DACL_SECURITY_INFORMATION,
+		0, 0, pinned, nil,
+	); err != nil {
+		return fmt.Errorf("pinning DACL on %s: %w", path, err)
+	}
+	ok, err := IsPinned(path)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("verifying pinned DACL on %s failed", path)
+	}
+	return nil
+}
+
+// IsPinned verifies that path has a protected (non-inheriting) DACL with an explicit
+// deny of FILE_MODIFY_NO_WRITE_ATTR (without FILE_WRITE_ATTRIBUTES) for the current user.
+func IsPinned(path string) (bool, error) {
+	user, err := CurrentUserSid()
+	if err != nil {
+		return false, err
+	}
+	dacl, err := readDacl(path)
+	if err != nil {
+		return false, err
+	}
+	defer dacl.Close()
+
+	control, _, err := win32.GetSecurityDescriptorControl(dacl.securityDescriptor)
+	if err != nil {
+		return false, fmt.Errorf("reading security descriptor control of %s: %w", path, err)
+	}
+	if control&win32.SE_DACL_PROTECTED == 0 {
+		return false, nil
+	}
+	if dacl.acl == nil {
+		return false, nil
+	}
+	hasDeny := false
+	hasAllow := false
+	count := uint32(dacl.acl.AceCount)
+	for i := uint32(0); i < count; i++ {
+		ace, err := win32.GetAce(dacl.acl, win32.DWORD(i))
+		if err != nil {
+			return false, err
+		}
+		if ace.Header.AceFlags&uint8(win32.INHERITED_ACE) != 0 {
+			return false, nil
+		}
+		if !win32.EqualSid(ace.Sid, user) {
+			continue
+		}
+		if ace.Header.AceType == uint8(win32.ACCESS_DENIED_ACE_TYPE) {
+			if (ace.Mask&win32.FILE_MODIFY_NO_WRITE_ATTR) == win32.FILE_MODIFY_NO_WRITE_ATTR &&
+				(ace.Mask&win32.FILE_WRITE_ATTRIBUTES) == 0 {
+				hasDeny = true
+			}
+		} else if ace.Header.AceType == uint8(win32.ACCESS_ALLOWED_ACE_TYPE) {
+			if (ace.Mask & win32.FILE_ALL_ACCESS) == win32.FILE_ALL_ACCESS {
+				hasAllow = true
+			}
+		}
+	}
+	return hasDeny && hasAllow, nil
+}
+
+// PinTree pins and verifies every regular file recursively under dir without
+// following reparse points.
+func PinTree(dir string) error {
+	pinned, err := buildPinnedAcl()
+	if err != nil {
+		return err
+	}
+	defer win32.FreeAcl(pinned)
+
+	var walk func(string) error
+	walk = func(current string) error {
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			p := filepath.Join(current, entry.Name())
+			attrs, err := win32.GetFileAttributes(p)
+			if err != nil {
+				return fmt.Errorf("reading attributes of %s: %w", p, err)
+			}
+			if attrs&win32.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				return fmt.Errorf("refusing to pin reparse point %s", p)
+			}
+			if attrs&win32.FILE_ATTRIBUTE_DIRECTORY != 0 {
+				if err := walk(p); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := win32.SetNamedSecurityInfo(
+				p,
+				win32.SE_FILE_OBJECT,
+				win32.DACL_SECURITY_INFORMATION|win32.PROTECTED_DACL_SECURITY_INFORMATION,
+				0, 0, pinned, nil,
+			); err != nil {
+				return fmt.Errorf("pinning DACL on %s: %w", p, err)
+			}
+			ok, err := IsPinned(p)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("verifying pinned DACL on %s failed", p)
+			}
+		}
+		return nil
+	}
+	return walk(dir)
 }
 
 var (

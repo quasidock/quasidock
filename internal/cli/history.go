@@ -95,16 +95,23 @@ func imageHistoryRows(img *store.LoadedImage, digest string, opts historyOptions
 
 	appID := digest
 	if cfg.DataLayer != "" {
-		description := "DATA snapshot"
-		if parent := m.Annotations["io.quasidock.commit.parent"]; parent != "" {
-			description = "COMMIT " + parent
+		if cfg.IsCommitted(m) {
+			description := "DATA snapshot"
+			if parent := m.Annotations["io.quasidock.commit.parent"]; parent != "" {
+				description = "COMMIT " + parent
+			}
+			if err := add(oci.DataDescriptor(m, cfg), digest, description); err != nil {
+				return nil, err
+			}
+			// The parent may itself be a commit, so its digest does not identify
+			// the image that originally produced the reused app layer.
+			appID = "<missing>"
+		} else {
+			if err := add(oci.DataDescriptor(m, cfg), digest, "ROOTFS seed"); err != nil {
+				return nil, err
+			}
+			appID = "<missing>"
 		}
-		if err := add(oci.DataDescriptor(m, cfg), digest, description); err != nil {
-			return nil, err
-		}
-		// The parent may itself be a commit, so its digest does not identify
-		// the image that originally produced the reused app layer.
-		appID = "<missing>"
 	}
 	if err := add(oci.OwnLayer(m), appID, "APP "+cfg.ID+":"+cfg.Version); err != nil {
 		return nil, err

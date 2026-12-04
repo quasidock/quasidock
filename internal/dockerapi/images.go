@@ -404,7 +404,9 @@ func (s *Server) handleImageHistory(w http.ResponseWriter, _ *http.Request, name
 	appID := ref.Manifest
 	if cfg.DataLayer != "" {
 		desc := "DATA snapshot"
-		if parent := m.Annotations["io.quasidock.commit.parent"]; parent != "" {
+		if !cfg.IsCommitted(m) {
+			desc = "ROOTFS seed"
+		} else if parent := m.Annotations["io.quasidock.commit.parent"]; parent != "" {
 			desc = "COMMIT " + parent
 		}
 		items = append(items, historyItem{

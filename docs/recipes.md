@@ -821,10 +821,10 @@ rebuilding their consumers.
 ## Projects
 
 A recipe can live at the root of the project it builds as `quasidock.json`.
-Running `quasidock build` with no argument builds `quasidock.json` in the
-current directory; `quasidock build <dir>` builds `<dir>\quasidock.json`. Parent
-directories are not searched, and a directory without `quasidock.json` fails
-with `has no quasidock.json; give a recipe`.
+`quasidock build` looks in the current directory, and `quasidock build <dir>`
+looks in the specified directory. Both check that directory alone, first for
+`quasidock.json` and then for `Dockerfile`. If both are missing, the build fails
+with `has no quasidock.json or Dockerfile`.
 
 Project recipes use a directory `path` source (for example `"path": "."`, with
 or without `build` commands):

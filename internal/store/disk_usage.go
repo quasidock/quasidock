@@ -107,7 +107,7 @@ func (s *Store) containerDiskUsage(c ContainerRecord) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	excluded := map[string]bool{"run.lock": true}
+	excluded := map[string]bool{"run.lock": true, "root": true}
 	for mount := range mounts {
 		path := "data"
 		if mount != "" {

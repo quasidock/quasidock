@@ -386,8 +386,15 @@ records_files() {
 check "the image's record of the build has the hash of its files" records_files
 echo again >"$proj\\src\\main.txt"
 check "rebuilding from the directory picks up the change" sh -c "\"\$0\" build '$proj' >/dev/null 2>&1" "$quasidock"
-no_manifest() { (cd "$work" && z build 2>&1) | grep -q "has no quasidock.json; give a recipe"; }
-check "a directory without one fails, saying so" no_manifest
+no_manifest() {
+    local message
+    if message=$(cd "$work" && z build 2>&1); then
+        echo "build succeeded without a recipe or Dockerfile"
+        return 1
+    fi
+    grep -Fq 'has no quasidock.json or Dockerfile' <<<"$message" || { echo "$message"; return 1; }
+}
+check "a directory without a recipe or Dockerfile reports both missing" no_manifest
 
 # Without build commands, a directory's files go into the image as they are.
 printf '{ "id": "test.project.lib", "version": "1", "entrypoint": "lib/main.txt",\n  "stages": [{ "name": "lib", "sources": [{ "path": "src", "dest": "lib" }] }] }\n' >"$proj\\lib.json"

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
 
 	"github.com/quasidock/quasidock/internal/context"
@@ -19,8 +20,9 @@ import (
 )
 
 type Sources struct {
-	prefix    string
-	outputs   map[string]*tree.Tree
+	prefix               string
+	allowUnresolvedLinks bool
+	outputs              map[string]*tree.Tree
 	ctx       *context.Context
 	fetcher   *Fetcher
 	projects  *Snapshots
@@ -134,6 +136,32 @@ func (s *Sources) addSource(t, current *tree.Tree, m recipe.Stage, i int, src re
 		if err := t.AddDirFiles(dirs[0], normDest); err != nil {
 			return fmt.Errorf("%s: %s is a file in one source and a directory in another: %w", recipePath, t.Conflict(), err)
 		}
+		// When copying from a built rootfs image, also bring along its etc/ and var/
+		// seed from DataLayer so derived rootfs images inherit /etc and /var.
+		if dep.Config.Rootfs == oci.RootfsMSYS2 && dep.Config.DataLayer != "" {
+			dataDesc := oci.DataDescriptor(&dep.Manifest, &dep.Config)
+			dataDirs, dataLocks, err := s.ctx.Store.UseLayers([]oci.Descriptor{dataDesc})
+			if err != nil {
+				return err
+			}
+			s.releases = append(s.releases, func() {
+				for _, lock := range dataLocks {
+					lock.Release()
+				}
+			})
+			for _, sub := range []string{"etc", "var"} {
+				srcSub := filepath.Join(dataDirs[0], "posix", sub)
+				if store.Exists(srcSub) {
+					dstSub := sub
+					if normDest != "" {
+						dstSub = normDest + "/" + sub
+					}
+					if err := t.AddDirFiles(srcSub, dstSub); err != nil {
+						return fmt.Errorf("%s: %s is a file in one source and a directory in another: %w", recipePath, t.Conflict(), err)
+					}
+				}
+			}
+		}
 		return nil
 	}
 
@@ -194,7 +222,7 @@ func (s *Sources) addSource(t, current *tree.Tree, m recipe.Stage, i int, src re
 			return fmt.Errorf("%s: %s is a file in one source and a directory in another: %w", recipePath, t.Conflict(), err)
 		}
 
-	case recipe.KindTar, recipe.KindTarGz, recipe.KindTarXz:
+	case recipe.KindTar, recipe.KindTarGz, recipe.KindTarXz, recipe.KindTarZst:
 		plainTarPath, err := s.plainTar(file, kind, hash)
 		if err != nil {
 			return fmt.Errorf("module %s: reading %s: %w", m.Name, src.FileName(), err)
@@ -208,12 +236,21 @@ func (s *Sources) addSource(t, current *tree.Tree, m recipe.Stage, i int, src re
 		if err != nil {
 			return err
 		}
-		entries, err := tree.ListTar(f, fi.Size())
+		var entries []tree.TarEntry
+		var unresolved []tree.TarLink
+		if s.allowUnresolvedLinks {
+			entries, unresolved, err = tree.ListTarAllowUnresolved(f, fi.Size())
+		} else {
+			entries, err = tree.ListTar(f, fi.Size())
+		}
 		if err != nil {
 			return fmt.Errorf("module %s: reading %s: %w", m.Name, src.FileName(), err)
 		}
 		if err := t.AddTarEntries(f, entries, normDest, int(src.Strip)); err != nil {
 			return fmt.Errorf("%s: %s is a file in one source and a directory in another: %w", recipePath, t.Conflict(), err)
+		}
+		if len(unresolved) > 0 {
+			t.AddTarLinks(unresolved, normDest, int(src.Strip))
 		}
 	}
 	s.ctx.Timed(start, "index %s", src.FileName())
@@ -257,6 +294,8 @@ func (s *Sources) plainTar(file string, kind recipe.Kind, hash string) (string, 
 		err = format.Inflate(file, tmp)
 	case recipe.KindTarXz:
 		err = inflateXZ(file, tmp)
+	case recipe.KindTarZst:
+		err = inflateZst(file, tmp)
 	default:
 		return "", fmt.Errorf("unsupported tar compression: %s", kind)
 	}
@@ -280,6 +319,29 @@ func inflateXZ(file, dest string) error {
 	if err != nil {
 		return err
 	}
+	out, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, reader)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+func inflateZst(file, dest string) error {
+	in, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	reader, err := zstd.NewReader(in)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
 	out, err := os.Create(dest)
 	if err != nil {
 		return err

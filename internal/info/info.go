@@ -124,6 +124,10 @@ func WriteContents(st *store.Store, w io.Writer, manifest oci.Manifest, cfg oci.
 		}
 	}
 
+	if cfg.Rootfs != "" {
+		WriteLine(w, "rootfs", string(cfg.Rootfs))
+	}
+
 	if len(cfg.Entrypoint) > 0 {
 		WriteLine(w, "entrypoint", strings.Join(cfg.Entrypoint, " "))
 	}
@@ -144,7 +148,7 @@ func WriteContents(st *store.Store, w io.Writer, manifest oci.Manifest, cfg oci.
 	}
 
 	WriteAccess(w, oci.AccessInfoOf(cfg))
-	WriteLine(w, "relaxes", oci.DescribeRelaxed(cfg.Permissions))
+	WriteLine(w, "relaxes", oci.DescribeRelaxedConfig(cfg))
 }
 
 func WriteAccess(w io.Writer, access oci.AccessInfo) {

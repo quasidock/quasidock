@@ -1,0 +1,126 @@
+{
+  "id": "msys2-minimal",
+  "version": "3.6.12-1",
+  "rootfs": "msys2",
+  "name": "MSYS2 Minimal",
+  "summary": "Experimental minimal MSYS2 rootfs with bash, dash, coreutils, grep, sed, gawk, findutils, tar, gzip, and getent",
+  "homepage": "https://www.msys2.org/",
+  "license": "BSD-3-Clause",
+  "entrypoint": ["/usr/bin/bash"],
+  "path": ["usr/bin"],
+  "permissions": {
+    "sandbox": "low"
+  },
+  "cleanup": [
+    "/.BUILDINFO",
+    "/.INSTALL",
+    "/.MTREE",
+    "/.PKGINFO",
+    "/usr/share/doc",
+    "/usr/share/man",
+    "/usr/share/info",
+    "/usr/share/locale",
+    "/usr/share/licenses",
+    "/usr/include",
+    "/usr/lib/pkgconfig"
+  ],
+  "stages": [
+    {
+      "name": "msys2-minimal",
+      "sources": [
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/msys2-runtime-3.6.12-1-x86_64.pkg.tar.zst",
+          "sha256": "c0dbaa624e29be6d08cf5c65609dca6c749431109e4572bf446a3ca9b4c4fd7c"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/filesystem-2026.10.18-3-x86_64.pkg.tar.zst",
+          "sha256": "27da790f9be3ccbbdb7695f3322bb332ab1041b549aad5161e58e41276295ef4"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/gcc-libs-16.2.0-1-x86_64.pkg.tar.zst",
+          "sha256": "50e1bbbb1b4186ba1ed8c08cdbb5c0a8c2343e4b5747bace24273e26fb148471"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libiconv-1.19.1-1-x86_64.pkg.tar.zst",
+          "sha256": "74efd2897aab2c68e465c6554e615d40c3c83d2e0a51a87309851030ca794cb9"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libintl-0.22.5-1-x86_64.pkg.tar.zst",
+          "sha256": "336d66b9d95cf9c1804958f8e260762a3e83bf158ed5981f783bc772a31073cf"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libargp-20260115-1-x86_64.pkg.tar.zst",
+          "sha256": "34ff307975c269d552045bab47019551d0e643d5c129e6080d1e26140d35735d"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libpcre2_8-10.49-1-x86_64.pkg.tar.zst",
+          "sha256": "2de42bf4656e3952a72809663e85899be76c7020e016687055ac0acd05145a3b"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/ncurses-6.6-2-x86_64.pkg.tar.zst",
+          "sha256": "828c92f09b17f00d3b49362fcfa4affa58e5e50e238f290ea36eb7a690da3acb"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libreadline-8.3.006-2-x86_64.pkg.tar.zst",
+          "sha256": "e6c44cca4dcfd3821a4bcfca36bfef244af184e6963076bfcb15727001bfe8d2"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/gmp-6.3.0-2-x86_64.pkg.tar.zst",
+          "sha256": "f84536138e618d47a1df2da83916cfebbd449f159ffad52f994a71060a41cf34"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/mpfr-4.2.2-1-x86_64.pkg.tar.zst",
+          "sha256": "8f1b6c17c53e00494a488e03dfdf8fc742027ed03a5bd7b1b3a6a33f595a7498"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/bash-5.3.20-3-x86_64.pkg.tar.zst",
+          "sha256": "e7045fbbf82deb2551acd8386e1163236107c35952f0659bdbe4f5222269cd83"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/dash-0.5.13.6-1-x86_64.pkg.tar.zst",
+          "sha256": "19bb0d0a57ddb237b29602f879a02da8aa05236dc4efc83b357e77e5a26d66b4"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/coreutils-9.0-1-x86_64.pkg.tar.zst",
+          "sha256": "5f7a90dcd42b9c01f254c87312e731344d84c46be495ac0432d674dab3ba2442"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/findutils-4.11.0-2-x86_64.pkg.tar.zst",
+          "sha256": "f19d3c6b1b073d4c5759ae83f5639d11a5f0227b772f7d86d600db573d9d5d32"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/grep-1~3.12-1-x86_64.pkg.tar.zst",
+          "sha256": "f7e7967b01b283a394834b10e8bb52b04b0839bc38ae7b4e908a1617cbe25bc7"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/sed-4.10-1-x86_64.pkg.tar.zst",
+          "sha256": "8f3403c0e52dd8deb91ef0700075e190cfcd020d25913f7bffc36b61ad53da33"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/gawk-5.4.2-1-x86_64.pkg.tar.zst",
+          "sha256": "50d9bac1ff74bdbe2449006f38b6e06a211007287104cf18133394510b0341ee"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/tar-1.35-3-x86_64.pkg.tar.zst",
+          "sha256": "71983bed200c4026cdec157837d989728d3de65e8cf644e03876df41a0f1b7c4"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/gzip-1.15-1-x86_64.pkg.tar.zst",
+          "sha256": "3f967c87cf041391d0d43819c91174742917ccc2d1bb9419050df29ef22f4bfd"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/getent-2.18.90-6-x86_64.pkg.tar.zst",
+          "sha256": "d6bcece7733d5080c6125aedf7996bbbfd33067f432dd659447f34d8136d97ca"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/which-2.25-1-x86_64.pkg.tar.zst",
+          "sha256": "a299e7b9076e5d9381e59fd67538aa39346eb36bb16a93834fb99cccc3f2055b"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/less-710-1-x86_64.pkg.tar.zst",
+          "sha256": "894a643ecd01861490e5767873d67b55cd5a2faf2c77b0b24a62dbba7bd038fd"
+        }
+      ]
+    }
+  ]
+}

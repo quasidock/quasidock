@@ -86,7 +86,12 @@ func applyChange(cfg *oci.AppConfig, change string) error {
 			return err
 		}
 		workdir := strings.ReplaceAll(value, "\\", "/")
-		if !oci.IsPlaceholderPath(workdir) {
+		if cfg.Rootfs == oci.RootfsMSYS2 && strings.HasPrefix(workdir, "/") {
+			if !oci.IsSafePOSIXPath(workdir) {
+				return fmt.Errorf("WORKDIR must be a safe POSIX path")
+			}
+			workdir = path.Clean(workdir)
+		} else if !oci.IsPlaceholderPath(workdir) {
 			if !oci.IsSafeRelPath(workdir) {
 				return fmt.Errorf("WORKDIR must be app-relative or start with ${data}")
 			}

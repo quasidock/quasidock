@@ -435,7 +435,7 @@ func (s *Store) resolveContainerMountsNoLock(rec *ContainerRecord, created *[]st
 			})
 			continue
 		}
-		m := mounts.Mount{Type: spec.Type, Destination: mounts.Destination(rec.DataDir, spec.Target), RW: true}
+		m := mounts.Mount{Type: spec.Type, Destination: mounts.Destination(rec.DataDir, spec.Target), POSIXTarget: spec.POSIXTarget, RW: true}
 		switch spec.Type {
 		case "volume":
 			if spec.Anonymous {

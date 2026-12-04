@@ -16,6 +16,7 @@ import (
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
+	"github.com/quasidock/quasidock/internal/rootfs"
 	"github.com/quasidock/quasidock/internal/run"
 	"github.com/quasidock/quasidock/internal/store"
 )
@@ -98,7 +99,7 @@ func Commit(cancel stdcontext.Context, ctx *context.Context, opts Options) (stri
 	if err := run.CaptureData(cancel, ctx, c, cfg.Registry, stage, opts.Pause); err != nil {
 		return "", err
 	}
-	if err := validateWorkdir(img.DeployDir, stage, cfg.Workdir); err != nil {
+	if err := validateWorkdir(img.DeployDir, stage, cfg.Workdir, cfg.Rootfs); err != nil {
 		return "", err
 	}
 	op.Release()
@@ -111,7 +112,11 @@ func Commit(cancel stdcontext.Context, ctx *context.Context, opts Options) (stri
 	if err != nil {
 		return "", err
 	}
-	config, err := ctx.Store.PutBlob(configBytes, oci.MediaTypeConfigV4)
+	configType := oci.MediaTypeConfigV4
+	if cfg.Rootfs != "" {
+		configType = oci.MediaTypeConfigV5
+	}
+	config, err := ctx.Store.PutBlob(configBytes, configType)
 	if err != nil {
 		return "", err
 	}
@@ -146,8 +151,31 @@ func Commit(cancel stdcontext.Context, ctx *context.Context, opts Options) (stri
 	return manifest.Digest, nil
 }
 
-func validateWorkdir(app, data, workdir string) error {
+func validateWorkdir(app, data, workdir string, rootfsKind oci.Rootfs) error {
 	if workdir == "" {
+		return nil
+	}
+	if rootfsKind == oci.RootfsMSYS2 && strings.HasPrefix(workdir, "/") {
+		clean := path.Clean(workdir)
+		switch clean {
+		case "/", "/etc", "/var", "/tmp", "/home", "/home/user", "/dev/shm", "/dev/mqueue":
+			return nil
+		}
+		table, err := rootfs.BuildMountTable(app, app, data, nil)
+		if err != nil {
+			return fmt.Errorf("committed WORKDIR: %w", err)
+		}
+		dir, ok := table.TranslatePOSIX(clean)
+		if !ok {
+			return fmt.Errorf("committed WORKDIR %q cannot be resolved", workdir)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("committed WORKDIR: %w", err)
+		}
+		if !info.IsDir() {
+			return errors.New("committed WORKDIR is not a directory")
+		}
 		return nil
 	}
 	p := oci.Placeholders{App: app, Data: data, Cache: filepath.Join(data, "cache")}

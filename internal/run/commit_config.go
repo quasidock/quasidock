@@ -10,6 +10,7 @@ import (
 	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
+	"github.com/quasidock/quasidock/internal/rootfs"
 	"github.com/quasidock/quasidock/internal/store"
 )
 
@@ -25,6 +26,9 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 		return cfg, err
 	}
 	cfg.FormatVersion, cfg.Build = 4, nil
+	if cfg.Rootfs != "" {
+		cfg.FormatVersion = 5
+	}
 	if cfg.Env == nil {
 		cfg.Env = map[string]string{}
 	}
@@ -70,10 +74,26 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 	if systemRoot == "" {
 		systemRoot = `C:\Windows`
 	}
+	var rootfsTable *rootfs.MountTable
+	var containerRootTable *rootfs.MountTable
+	if img.Config.Rootfs == oci.RootfsMSYS2 {
+		rootfsTable, err = buildRootfsMountTableWithRoot(img.DeployDir, img.DeployDir, c.DataDir, c.Mounts)
+		if err != nil {
+			return cfg, err
+		}
+		containerRootTable = &rootfs.MountTable{
+			DeployDir: img.DeployDir,
+			RootDir:   filepath.Join(ctx.Store.ContainerDir(c.ID), "root"),
+		}
+		paths = msys2AppPath(rootfsTable, paths)
+	}
 	var overrideCwd string
 	if c.RunSpec.Workdir != "" {
 		if c.State.Launched && c.Config.WorkingDir != "" {
 			overrideCwd = c.Config.WorkingDir
+			if containerRootTable != nil {
+				overrideCwd = containerRootTable.UnrewriteUsrBin(overrideCwd)
+			}
 		} else {
 			settings := Settings{Filesystem: c.HostConfig.Filesystem, NoFilesystem: c.HostConfig.NoFilesystem}
 			cwdGranted := false
@@ -83,23 +103,26 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 					break
 				}
 			}
-			base := defaultWorkdir(p, img.Config.Workdir, c.RunSpec.HostCwd, cwdGranted)
-			overrideCwd, err = resolveWorkdir(p, base, c.RunSpec.Workdir)
+			base := defaultWorkdirWithRootfs(p, rootfsTable, img.Config.Workdir, c.RunSpec.HostCwd, cwdGranted)
+			overrideCwd, err = resolveWorkdirWithRootfs(p, rootfsTable, base, c.RunSpec.Workdir)
 			if err != nil {
 				return cfg, fmt.Errorf("--workdir: %w", err)
 			}
 		}
 	}
-	cmd, err := commandForRun(p, img.Config, opts, paths, systemRoot, overrideCwd)
+	cmd, err := commandForRunWithRootfs(p, rootfsTable, img.Config, opts, paths, systemRoot, overrideCwd)
 	if err != nil {
 		return cfg, err
+	}
+	if containerRootTable != nil {
+		cmd.Exe = containerRootTable.UnrewriteUsrBin(cmd.Exe)
 	}
 	if overrideCwd != "" {
 		for _, mount := range c.Mounts {
 			if mount.Type == "npipe" {
 				continue
 			}
-			if mounts.Within(cmd.Exe, mount.Destination) {
+			if mounts.Within(cmd.Exe, mount.Destination) || (mount.POSIXTarget != "" && mounts.Within(cmd.Exe, mount.Source)) {
 				return cfg, fmt.Errorf("cannot commit mounted executable %q; choose an image or private-data command with --change", cmd.Exe)
 			}
 		}

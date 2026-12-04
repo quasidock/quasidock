@@ -22,6 +22,7 @@ import (
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
+	"github.com/quasidock/quasidock/internal/rootfs"
 	"github.com/quasidock/quasidock/internal/roots"
 	"github.com/quasidock/quasidock/internal/services"
 	"github.com/quasidock/quasidock/internal/store"
@@ -548,10 +549,20 @@ func launchContainer(
 
 	settings := opts.Settings
 	sandbox := SandboxOf(settings, cfg.Permissions)
+	if cfg.Rootfs == oci.RootfsMSYS2 && sandbox == oci.SandboxAppContainer {
+		return 1, false, errors.New("AppContainer sandbox is not supported for MSYS2 rootfs images (Cygwin/MSYS2 runtime fails to initialize inside AppContainer); use --sandbox=low or --sandbox=soft")
+	}
 	WarnUnsupported(cfg, sandbox, ctx.Note)
-	mitigations, err := process.ContainerMitigations(sandbox == oci.SandboxAppContainer, cfg.Permissions.ForcesRelocation())
+	mitigations, err := process.ContainerMitigations(sandbox == oci.SandboxAppContainer, cfg.ForcesRelocation())
 	if err != nil {
 		return 1, false, err
+	}
+	if cfg.Rootfs == oci.RootfsMSYS2 {
+		// High-entropy 64-bit ASLR collides intermittently (~1-3%) with
+		// msys-2.0.dll's fixed heap/VA layout, causing STATUS_DLL_INIT_FAILED
+		// (0xC0000142) before main(). Bottom-up ASLR, DEP, CFG, heap
+		// terminate, no-remote-images, and extension-point disable remain on.
+		mitigations &^= win32.MitigationHighEntropyASLR
 	}
 
 	network := effectiveNetworkGrant(settings, cfg.Permissions)
@@ -590,6 +601,21 @@ func launchContainer(
 	}
 
 	dataDir := created.DataDir
+	var rootfsTable *rootfs.MountTable
+	if cfg.Rootfs == oci.RootfsMSYS2 {
+		rootfsTable, err = buildRootfsMountTable(ctx.Store.ContainerDir(created.ID), img.DeployDir, dataDir, created.Mounts)
+		if err != nil {
+			return 1, false, err
+		}
+		if err := rootfs.EnsureRoot(rootfs.PrepareOptions{
+			DeployDir:    img.DeployDir,
+			ContainerDir: ctx.Store.ContainerDir(created.ID),
+			DataDir:      dataDir,
+			Table:        rootfsTable,
+		}); err != nil {
+			return 1, false, err
+		}
+	}
 	hasFSMounts := mounts.HasFilesystem(created.Mounts)
 	if sandbox == oci.SandboxSoft && !hasFSMounts {
 		_ = unlabelData(ctx, cfg.ID, dataDir)
@@ -605,7 +631,20 @@ func launchContainer(
 	if err != nil {
 		return 1, false, err
 	}
+	if rootfsTable != nil {
+		if err := rootfs.FinalizeStart(rootfs.PrepareOptions{
+			DeployDir:    img.DeployDir,
+			ContainerDir: ctx.Store.ContainerDir(created.ID),
+			DataDir:      dataDir,
+			Table:        rootfsTable,
+		}); err != nil {
+			return 1, false, err
+		}
+	}
 	profile := environment.NewProfile(dataDir)
+	if rootfsTable != nil {
+		profile.Temp = filepath.Join(dataDir, "posix", "tmp")
+	}
 
 	quickAccess := filepath.Join(profile.Roaming, "Microsoft", "Windows", "Recent", "AutomaticDestinations")
 	_ = os.MkdirAll(quickAccess, 0o755)
@@ -613,7 +652,7 @@ func launchContainer(
 
 	cacheDir := filepath.Join(dataDir, "cache")
 	placeholders := oci.Placeholders{App: img.DeployDir, Data: dataDir, Cache: cacheDir}
-	cwd := defaultWorkdir(placeholders, cfg.Workdir, hostCwd, cwdGranted)
+	cwd := defaultWorkdirWithRootfs(placeholders, rootfsTable, cfg.Workdir, hostCwd, cwdGranted)
 	if created.RunSpec.Workdir == "" && cfg.Workdir != "" {
 		if err := checkWorkdir(cwd); err != nil {
 			return 1, false, fmt.Errorf("image workdir: %w", err)
@@ -698,7 +737,7 @@ func launchContainer(
 
 	var overrideCwd string
 	if created.RunSpec.Workdir != "" {
-		overrideCwd, err = resolveWorkdir(placeholders, cwd, created.RunSpec.Workdir)
+		overrideCwd, err = resolveWorkdirWithRootfs(placeholders, rootfsTable, cwd, created.RunSpec.Workdir)
 		if err != nil {
 			return 1, false, fmt.Errorf("--workdir: %w", err)
 		}
@@ -717,8 +756,11 @@ func launchContainer(
 		pDirs, _ := environment.PathDirs(r, rCfg.Path)
 		appPath = append(appPath, pDirs...)
 	}
+	if rootfsTable != nil {
+		appPath = msys2AppPath(rootfsTable, appPath)
+	}
 
-	cmd, err := commandForRun(placeholders, cfg, opts, appPath, systemRoot, overrideCwd)
+	cmd, err := commandForRunWithRootfs(placeholders, rootfsTable, cfg, opts, appPath, systemRoot, overrideCwd)
 	if err != nil {
 		return 1, false, err
 	}
@@ -728,6 +770,9 @@ func launchContainer(
 	exe := cmd.Exe
 	if cmd.Batch {
 		exe = filepath.Join(systemRoot, "System32", "cmd.exe")
+	} else if interp, newArgs, ok := resolveShebang(rootfsTable, cmd.Exe, allArgs); ok {
+		exe = interp
+		allArgs = newArgs
 	}
 
 	var commandLine string
@@ -744,6 +789,10 @@ func launchContainer(
 	}
 
 	var appEnv []environment.Var
+	if rootfsTable != nil {
+		environment.Set(&appEnv, "MSYS2_PATH_TYPE", "inherit")
+		environment.Set(&appEnv, "CHERE_INVOKING", "1")
+	}
 	for i, r := range rt.own {
 		alias := rt.aliases[i]
 		rCfg := cfg.From[alias]
@@ -1220,6 +1269,7 @@ func launchContainer(
 	live := &execRuntime{
 		primary: hProcess, job: job, token: token, security: security, mitigations: mitigations,
 		env: envVars, cwd: cwd, systemRoot: systemRoot, placeholders: placeholders,
+		rootfsTable: rootfsTable,
 		links: links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
 		terminal: terminal,
 	}
@@ -1995,6 +2045,10 @@ func newCommand(exe string, args []string) Command {
 }
 
 func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []string, systemRoot, overrideCwd string) (Command, error) {
+	return commandForRunWithRootfs(p, nil, cfg, opts, path, systemRoot, overrideCwd)
+}
+
+func commandForRunWithRootfs(p oci.Placeholders, table *rootfs.MountTable, cfg oci.AppConfig, opts Options, path []string, systemRoot, overrideCwd string) (Command, error) {
 	var requested *string
 	args := opts.Args
 	explicitEntrypoint := opts.Entrypoint != nil
@@ -2006,7 +2060,7 @@ func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []s
 	} else if opts.Entrypoint != nil {
 		return Command{}, errors.New("empty --entrypoint needs a command after IMAGE")
 	}
-	cmd, err := resolveCommand(p, cfg, requested, explicitEntrypoint, path, systemRoot, overrideCwd)
+	cmd, err := resolveCommandWithRootfs(p, table, cfg, requested, explicitEntrypoint, path, systemRoot, overrideCwd)
 	if err != nil {
 		return Command{}, err
 	}
@@ -2015,8 +2069,12 @@ func commandForRun(p oci.Placeholders, cfg oci.AppConfig, opts Options, path []s
 }
 
 func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, requested *string, explicitEntrypoint bool, appPath []string, systemRoot, overrideCwd string) (Command, error) {
+	return resolveCommandWithRootfs(placeholders, nil, config, requested, explicitEntrypoint, appPath, systemRoot, overrideCwd)
+}
+
+func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.MountTable, config oci.AppConfig, requested *string, explicitEntrypoint bool, appPath []string, systemRoot, overrideCwd string) (Command, error) {
 	if requested == nil {
-		if config.FormatVersion == 4 {
+		if config.FormatVersion >= 4 {
 			command := config.Entrypoint
 			args := config.Cmd
 			if len(command) == 0 {
@@ -2026,9 +2084,18 @@ func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, request
 				return Command{}, errors.New("image has no command")
 			}
 			name := placeholders.Expand(command[0])
-			cwd := imageWorkdir(placeholders, config.Workdir)
-			search := append([]string{placeholders.App}, appPath...)
-			exe, ok := findCommand(cwd, name, search, systemRoot)
+			var exe string
+			var ok bool
+			if table != nil && strings.HasPrefix(name, "/") {
+				exe, ok = findPOSIXCommand(table, name)
+			} else {
+				cwd := imageWorkdirWithRootfs(placeholders, table, config.Workdir)
+				search := append([]string{placeholders.App}, appPath...)
+				exe, ok = findCommand(cwd, name, search, systemRoot)
+				if ok && table != nil {
+					exe = table.RewriteUsrBin(exe)
+				}
+			}
 			if !ok {
 				return Command{}, fmt.Errorf("image command %q is not an executable in the app, data, PATH or System32", command[0])
 			}
@@ -2039,30 +2106,45 @@ func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, request
 			return Command{}, errors.New("image has no entrypoint")
 		}
 		cmdPath := placeholders.CommandPath(config.Entrypoint[0])
+		if table != nil {
+			cmdPath = table.RewriteUsrBin(cmdPath)
+		}
 		args := expandAll(placeholders, config.Entrypoint[1:])
 		args = append(args, expandAll(placeholders, config.Cmd)...)
 		return newCommand(cmdPath, args), nil
 	}
 	name := *requested
-	if config.FormatVersion == 4 && strings.EqualFold(name, config.ID) && len(config.Entrypoint) == 0 && len(config.Cmd) > 0 {
+	if config.FormatVersion >= 4 && strings.EqualFold(name, config.ID) && len(config.Entrypoint) == 0 && len(config.Cmd) > 0 {
 		config.Entrypoint = []string{config.Cmd[0]}
 		config.Cmd = nil
-		return resolveCommand(placeholders, config, nil, false, appPath, systemRoot, "")
+		return resolveCommandWithRootfs(placeholders, table, config, nil, false, appPath, systemRoot, "")
 	}
 	if len(config.Entrypoint) > 0 && (strings.EqualFold(name, config.ID) || (!explicitEntrypoint && len(config.Entrypoint) > 1 && strings.EqualFold(name, oci.CommandStem(config.Entrypoint[0])))) {
-		if config.FormatVersion == 4 {
+		if config.FormatVersion >= 4 {
 			config.Cmd = nil
-			return resolveCommand(placeholders, config, nil, false, appPath, systemRoot, "")
+			return resolveCommandWithRootfs(placeholders, table, config, nil, false, appPath, systemRoot, "")
 		}
 		cmdPath := placeholders.CommandPath(config.Entrypoint[0])
+		if table != nil {
+			cmdPath = table.RewriteUsrBin(cmdPath)
+		}
 		args := expandAll(placeholders, config.Entrypoint[1:])
 		return newCommand(cmdPath, args), nil
 	}
 	if oci.IsPlaceholderPath(name) {
 		name = placeholders.Expand(name)
 	}
+	if table != nil && strings.HasPrefix(name, "/") {
+		if exe, ok := findPOSIXCommand(table, name); ok {
+			return newCommand(exe, nil), nil
+		}
+		return Command{}, fmt.Errorf("command %q was not found in the container rootfs", name)
+	}
 	if overrideCwd != "" && !filepath.IsAbs(name) {
 		if exe, ok := findExecCommand(overrideCwd, name, nil); ok {
+			if table != nil {
+				exe = table.RewriteUsrBin(exe)
+			}
 			return newCommand(exe, nil), nil
 		}
 		if strings.ContainsAny(name, `/\`) {
@@ -2073,7 +2155,7 @@ func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, request
 	var ok bool
 	if config.Workdir != "" {
 		searchPath := append([]string{placeholders.App}, appPath...)
-		resolved, ok = findCommand(imageWorkdir(placeholders, config.Workdir), name, searchPath, systemRoot)
+		resolved, ok = findCommand(imageWorkdirWithRootfs(placeholders, table, config.Workdir), name, searchPath, systemRoot)
 	}
 	if !ok {
 		resolved, ok = findCommand(placeholders.App, name, appPath, systemRoot)
@@ -2084,10 +2166,22 @@ func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, request
 		}
 		return Command{}, fmt.Errorf("command %q is not an executable or batch file in the app or in System32", name)
 	}
+	if table != nil {
+		resolved = table.RewriteUsrBin(resolved)
+	}
 	return newCommand(resolved, nil), nil
 }
 
 func imageWorkdir(p oci.Placeholders, workdir string) string {
+	return imageWorkdirWithRootfs(p, nil, workdir)
+}
+
+func imageWorkdirWithRootfs(p oci.Placeholders, table *rootfs.MountTable, workdir string) string {
+	if table != nil && strings.HasPrefix(workdir, "/") {
+		if translated, ok := table.TranslatePOSIX(workdir); ok {
+			return translated
+		}
+	}
 	if oci.IsPlaceholderPath(workdir) {
 		return p.Expand(workdir)
 	}

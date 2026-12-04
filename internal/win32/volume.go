@@ -28,3 +28,30 @@ func RequireLocalNTFS(path string) error {
 	}
 	return nil
 }
+
+// SameVolume reports whether pathA and pathB reside on the same Windows volume.
+func SameVolume(pathA, pathB string) (bool, error) {
+	volA, err := volumeGUID(pathA)
+	if err != nil {
+		return false, err
+	}
+	volB, err := volumeGUID(pathB)
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(volA, volB), nil
+}
+
+func volumeGUID(path string) (string, error) {
+	var root [32768]uint16
+	r, _, e := modKernel32.NewProc("GetVolumePathNameW").Call(uintptr(unsafe.Pointer(UTF16Ptr(path))), uintptr(unsafe.Pointer(&root[0])), uintptr(len(root)))
+	if r == 0 {
+		return "", fmt.Errorf("finding volume for %s: %w", path, e)
+	}
+	var guid [128]uint16
+	r, _, e = modKernel32.NewProc("GetVolumeNameForVolumeMountPointW").Call(uintptr(unsafe.Pointer(&root[0])), uintptr(unsafe.Pointer(&guid[0])), uintptr(len(guid)))
+	if r == 0 {
+		return "", fmt.Errorf("identifying volume for %s: %w", path, e)
+	}
+	return syscall.UTF16ToString(guid[:]), nil
+}

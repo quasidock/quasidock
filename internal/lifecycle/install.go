@@ -55,6 +55,9 @@ func Install(ctx *context.Context, image *oci.Image) error {
 	}
 	ownL := oci.OwnLayer(&image.Manifest)
 	ctx.Note("  layer    %s (%d bytes)", ownL.Digest, ownL.Size)
+	if cfg.Rootfs != "" {
+		ctx.Note("  rootfs   %s", cfg.Rootfs)
+	}
 
 	if cfg.Build != nil {
 		if cfg.Build.Network {
@@ -82,7 +85,7 @@ func Install(ctx *context.Context, image *oci.Image) error {
 		if len(cfg.Registry) > 0 {
 			ctx.Note("  keeps    %s with its data", oci.DescribeRegistry(cfg.Registry))
 		}
-		if relaxed := oci.DescribeRelaxed(cfg.Permissions); relaxed != "" {
+		if relaxed := oci.DescribeRelaxedConfig(cfg); relaxed != "" {
 			ctx.Note("  relaxes  %s", relaxed)
 		}
 	}
