@@ -36,6 +36,35 @@ func TestSandboxOf(t *testing.T) {
 	}
 }
 
+func TestHighEntropyASLROf(t *testing.T) {
+	on, off := true, false
+	native := oci.AppConfig{}
+	nativeOff := oci.AppConfig{Permissions: oci.Permissions{HighEntropyASLR: &off}}
+	msys := oci.AppConfig{Rootfs: oci.RootfsMSYS2}
+	msysOn := oci.AppConfig{Rootfs: oci.RootfsMSYS2, Permissions: oci.Permissions{HighEntropyASLR: &on}}
+
+	cases := []struct {
+		name     string
+		settings Settings
+		cfg      oci.AppConfig
+		want     bool
+	}{
+		{"native default", Settings{}, native, true},
+		{"native cli off", Settings{HighEntropyASLR: &off}, native, false},
+		{"native config off", Settings{}, nativeOff, false},
+		{"native config off cli on", Settings{HighEntropyASLR: &on}, nativeOff, true},
+		{"msys2 default", Settings{}, msys, false},
+		{"msys2 cli on", Settings{HighEntropyASLR: &on}, msys, true},
+		{"msys2 config on", Settings{}, msysOn, true},
+		{"msys2 config on cli off", Settings{HighEntropyASLR: &off}, msysOn, false},
+	}
+	for _, tc := range cases {
+		if got := HighEntropyASLROf(tc.settings, tc.cfg); got != tc.want {
+			t.Errorf("%s: HighEntropyASLROf = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestWarnUnsupported(t *testing.T) {
 	why := "the test says it can't"
 	cfg := oci.AppConfig{

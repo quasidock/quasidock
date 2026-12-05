@@ -967,8 +967,9 @@ ages are kept when filtering.
 
 `--sandbox=soft|low|appcontainer` chooses environment shaping, low-integrity
 execution, or AppContainer execution. The image chooses the default, falling
-back to `low`. The Windows permission model retains `--filesystem`,
-`--nofilesystem`, `--share`, `--unshare`, and service-name-based `--port` options.
+back to `low`. The Windows permission model retains `--high-entropy-aslr`,
+`--filesystem`, `--nofilesystem`, `--share`, `--unshare`, and
+service-name-based `--port` options.
 
 Use `image info IMAGE` for remote metadata, `image files IMAGE` for a remote
 eStargz file listing, and `image cat IMAGE PATH` to read a file. Search, login,
