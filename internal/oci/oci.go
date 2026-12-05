@@ -82,6 +82,11 @@ type Permissions struct {
 	// their preferred bases. Cygwin-style fork emulation needs that: the child
 	// starts without the parent's policy, so forced DLLs land elsewhere.
 	ForceRelocate *bool `json:"force_relocate,omitempty"`
+	// HighEntropyASLR false keeps runs from requesting 64-bit high-entropy ASLR.
+	// MSYS2/Cygwin runtimes need it disabled to avoid intermittent
+	// STATUS_DLL_INIT_FAILED (0xC0000142) collisions with msys-2.0.dll's fixed
+	// virtual-address layout.
+	HighEntropyASLR *bool `json:"high_entropy_aslr,omitempty"`
 }
 
 // ForcesRelocation reports whether soft and low runs force-relocate images.
@@ -89,23 +94,32 @@ func (p Permissions) ForcesRelocation() bool {
 	return p.ForceRelocate == nil || *p.ForceRelocate
 }
 
-// DescribeRelaxed names the process protections an image turns off, or "".
-func DescribeRelaxed(p Permissions) string {
-	if p.ForcesRelocation() {
+// UsesHighEntropyASLR reports whether runs request 64-bit high-entropy ASLR.
+func (p Permissions) UsesHighEntropyASLR() bool {
+	return p.HighEntropyASLR == nil || *p.HighEntropyASLR
+}
+
+func describeRelaxed(forceRelocate, highEntropyASLR bool) string {
+	switch {
+	case !forceRelocate && !highEntropyASLR:
+		return "forced relocation of DLLs and high-entropy ASLR under soft and low"
+	case !forceRelocate:
+		return "forced relocation of DLLs under soft and low"
+	case !highEntropyASLR:
+		return "high-entropy ASLR under soft and low"
+	default:
 		return ""
 	}
-	return "forced relocation of DLLs under soft and low"
+}
+
+// DescribeRelaxed names the process protections an image turns off, or "".
+func DescribeRelaxed(p Permissions) string {
+	return describeRelaxed(p.ForcesRelocation(), p.UsesHighEntropyASLR())
 }
 
 // DescribeRelaxedConfig names the process protections an image config turns off, or "".
 func DescribeRelaxedConfig(c AppConfig) string {
-	if c.Rootfs == RootfsMSYS2 {
-		return "forced relocation of DLLs and high-entropy ASLR under soft and low"
-	}
-	if c.ForcesRelocation() {
-		return ""
-	}
-	return "forced relocation of DLLs under soft and low"
+	return describeRelaxed(c.ForcesRelocation(), c.UsesHighEntropyASLR())
 }
 
 type Rootfs string
@@ -196,6 +210,18 @@ func (c AppConfig) ForcesRelocation() bool {
 		return false
 	}
 	return c.Permissions.ForcesRelocation()
+}
+
+// UsesHighEntropyASLR reports whether runs request 64-bit high-entropy ASLR.
+// MSYS2 rootfs images default to false unless high_entropy_aslr is set explicitly.
+func (c AppConfig) UsesHighEntropyASLR() bool {
+	if c.Permissions.HighEntropyASLR != nil {
+		return *c.Permissions.HighEntropyASLR
+	}
+	if c.Rootfs == RootfsMSYS2 {
+		return false
+	}
+	return true
 }
 
 // IsCommitted distinguishes a committed container snapshot from a built

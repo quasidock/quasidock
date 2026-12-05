@@ -32,6 +32,7 @@ func TestParseRunOptions(t *testing.T) {
 		"--filesystem=C:\\Work:ro",
 		"--share=network",
 		"--sandbox=soft",
+		"--high-entropy-aslr=false",
 		"org.example.app",
 		"arg1",
 		"arg2",
@@ -53,6 +54,9 @@ func TestParseRunOptions(t *testing.T) {
 	}
 	if opts.Settings.Network == nil || !*opts.Settings.Network {
 		t.Fatalf("expected network share to be true")
+	}
+	if opts.Settings.HighEntropyASLR == nil || *opts.Settings.HighEntropyASLR {
+		t.Fatalf("expected high-entropy-aslr to be false, got %v", opts.Settings.HighEntropyASLR)
 	}
 
 	opts2, err := parseRunOptions(context.New(), []string{

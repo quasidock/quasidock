@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -108,6 +109,114 @@ func TestForceRelocateOptOut(t *testing.T) {
 		if aslr := flags[win32.ProcessASLRPolicy]; aslr&2 != 0 || aslr&1 == 0 {
 			t.Fatalf("%s: ASLR policy %#x, want bottom-up without forced relocation", sandbox, aslr)
 		}
+	}
+}
+
+// clearPEHighEntropyVA clears IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA (0x0020)
+// on a copy of a PE32+ image so Windows only enables high-entropy ASLR when
+// Quasidock explicitly requests MitigationHighEntropyASLR.
+func clearPEHighEntropyVA(t *testing.T, src []byte) []byte {
+	t.Helper()
+	out := append([]byte(nil), src...)
+	if len(out) < 0x40 {
+		t.Fatal("PE image too short")
+	}
+	peOff := int(binary.LittleEndian.Uint32(out[0x3c:0x40]))
+	optOff := peOff + 4 + 20
+	if len(out) < optOff+72 || binary.LittleEndian.Uint16(out[optOff:optOff+2]) != 0x20b {
+		t.Fatal("expected PE32+ executable")
+	}
+	dllChar := binary.LittleEndian.Uint16(out[optOff+70 : optOff+72])
+	binary.LittleEndian.PutUint16(out[optOff+70:optOff+72], dllChar&^0x0020)
+	return out
+}
+
+func TestHighEntropyASLROptOut(t *testing.T) {
+	supported, err := win32.SupportedProcessMitigations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if supported[0]&win32.MitigationHighEntropyASLR == 0 {
+		t.Skip("Windows does not support MitigationHighEntropyASLR on this machine")
+	}
+	st, call, reg, payload := mountCLI(t)
+	noHEVA := clearPEHighEntropyVA(t, payload)
+
+	readASLR := func(label string, args ...string) uint32 {
+		t.Helper()
+		out, code := call(st.Root, args...)
+		var flags map[win32.ProcessMitigationPolicy]uint32
+		if code != 0 || json.Unmarshal([]byte(out), &flags) != nil {
+			t.Fatalf("%s: %d %q", label, code, out)
+		}
+		return flags[win32.ProcessASLRPolicy]
+	}
+
+	// 1. Default image requests high-entropy ASLR; CLI --high-entropy-aslr=false disables it (and persists via create).
+	fixtureImage(t, reg, "default", noHEVA, func(c *oci.AppConfig) {
+		c.ID = fmt.Sprintf("heaslr-def-%d", time.Now().UnixNano())
+	})
+	defApp := reg.Host() + "/app:default"
+	if out, code := call(st.Root, "pull", defApp); code != 0 {
+		t.Fatalf("pull default: %d %q", code, out)
+	}
+	if aslr := readASLR("default low", "run", "--rm", "--sandbox=low", defApp, "fixture.exe", "mitigations"); aslr&4 == 0 {
+		t.Fatalf("default low: ASLR policy %#x, want high-entropy enabled", aslr)
+	}
+	for _, sandbox := range []string{"soft", "low"} {
+		if aslr := readASLR("cli off "+sandbox, "run", "--rm", "--sandbox="+sandbox, "--high-entropy-aslr=false", defApp, "fixture.exe", "mitigations"); aslr&4 != 0 || aslr&1 == 0 {
+			t.Fatalf("cli off %s: ASLR policy %#x, want bottom-up without high-entropy", sandbox, aslr)
+		}
+	}
+	// Verify persistence through create -> start -> exec.
+	cidOut, code := call(st.Root, "create", "--sandbox=low", "--high-entropy-aslr=false", defApp, "fixture.exe", "mitigations")
+	if code != 0 {
+		t.Fatalf("create: %d %q", code, cidOut)
+	}
+	cid := strings.TrimSpace(cidOut)
+	if aslr := readASLR("create+start off", "start", "-a", cid); aslr&4 != 0 || aslr&1 == 0 {
+		t.Fatalf("create+start off: ASLR policy %#x, want bottom-up without high-entropy", aslr)
+	}
+
+	// 2. Image with permissions.high_entropy_aslr=false disables it by default; CLI --high-entropy-aslr=true re-enables it.
+	fixtureImage(t, reg, "off", noHEVA, func(c *oci.AppConfig) {
+		c.ID = fmt.Sprintf("heaslr-off-%d", time.Now().UnixNano())
+		disabled := false
+		c.Permissions.HighEntropyASLR = &disabled
+	})
+	offApp := reg.Host() + "/app:off"
+	if out, code := call(st.Root, "image", "info", offApp); code != 0 || !strings.Contains(out, "high-entropy ASLR") {
+		t.Fatalf("image info: %d %q", code, out)
+	}
+	if out, code := call(st.Root, "pull", offApp); code != 0 {
+		t.Fatalf("pull off: %d %q", code, out)
+	}
+	for _, sandbox := range []string{"soft", "low"} {
+		if aslr := readASLR("config off "+sandbox, "run", "--rm", "--sandbox="+sandbox, offApp, "fixture.exe", "mitigations"); aslr&4 != 0 || aslr&1 == 0 {
+			t.Fatalf("config off %s: ASLR policy %#x, want bottom-up without high-entropy", sandbox, aslr)
+		}
+		if aslr := readASLR("config off cli on "+sandbox, "run", "--rm", "--sandbox="+sandbox, "--high-entropy-aslr=true", offApp, "fixture.exe", "mitigations"); aslr&4 == 0 {
+			t.Fatalf("config off cli on %s: ASLR policy %#x, want high-entropy re-enabled", sandbox, aslr)
+		}
+	}
+	// AppContainer keeps Windows' native ASLR policies regardless of high_entropy_aslr.
+	if aslr := readASLR("config off appcontainer", "run", "--rm", "--sandbox=appcontainer", offApp, "fixture.exe", "mitigations"); aslr&4 == 0 {
+		t.Fatalf("config off appcontainer: ASLR policy %#x, want AppContainer native high-entropy ASLR", aslr)
+	}
+
+	// Verify exec inherits the container's disabled high-entropy ASLR setting.
+	ready := filepath.Join(t.TempDir(), "ready")
+	holdOut, code := call(st.Root, "run", "-d", "--sandbox=low", "--filesystem="+filepath.Dir(ready), "--high-entropy-aslr=false", defApp, "fixture.exe", "hold", ready)
+	if code != 0 {
+		t.Fatalf("run -d: %d %q", code, holdOut)
+	}
+	holdID := strings.TrimSpace(holdOut)
+	defer func() {
+		call(st.Root, "stop", "-t", "1", holdID)
+		call(st.Root, "rm", holdID)
+	}()
+	if aslr := readASLR("exec off", "exec", holdID, "fixture.exe", "mitigations"); aslr&4 != 0 || aslr&1 == 0 {
+		t.Fatalf("exec off: ASLR policy %#x, want bottom-up without high-entropy", aslr)
 	}
 }
 

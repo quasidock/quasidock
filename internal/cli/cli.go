@@ -220,6 +220,19 @@ func bindContainerOptionsFlags(fs *pflag.FlagSet, ctx *context.Context, command 
 		state.parser.settings.Sandbox = &sb
 		return nil
 	}), "sandbox", "Choose the Windows sandbox: soft, low, or appcontainer")
+	fs.Var(newFuncValue("BOOL", func(val string) error {
+		switch val {
+		case "true":
+			on := true
+			state.parser.settings.HighEntropyASLR = &on
+		case "false":
+			off := false
+			state.parser.settings.HighEntropyASLR = &off
+		default:
+			return fmt.Errorf("--high-entropy-aslr must be true or false; got %q", val)
+		}
+		return nil
+	}), "high-entropy-aslr", "Override 64-bit high-entropy ASLR under soft and low (true or false)")
 	fs.Var(newFuncValue("LOCATION", func(val string) error {
 		g := oci.ParseFsGrant(val)
 		if g == nil || g.Where.Type == oci.FsGrantUnknown {

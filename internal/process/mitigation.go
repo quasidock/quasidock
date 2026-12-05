@@ -7,21 +7,32 @@ import (
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
+// ContainerMitigationOptions selects optional container creation mitigations.
+type ContainerMitigationOptions struct {
+	AppContainer    bool
+	ForceRelocate   bool
+	HighEntropyASLR bool
+}
+
 // ContainerMitigations returns the creation policy for a payload or exec.
-// forceRelocate is the image's choice; AppContainers ignore it.
-func ContainerMitigations(appContainer, forceRelocate bool) (uint64, error) {
+// ForceRelocate and HighEntropyASLR opt-outs apply under soft and low;
+// AppContainers keep Windows' native ASLR policies.
+func ContainerMitigations(opts ContainerMitigationOptions) (uint64, error) {
 	supported, err := win32.SupportedProcessMitigations()
 	if err != nil {
 		return 0, err
 	}
-	return containerMitigations(supported[0], appContainer, forceRelocate), nil
+	return containerMitigations(supported[0], opts), nil
 }
 
-func containerMitigations(supported uint64, appContainer, forceRelocate bool) uint64 {
+func containerMitigations(supported uint64, opts ContainerMitigationOptions) uint64 {
 	mask := win32.MitigationDEP | win32.MitigationHeapTerminate |
-		win32.MitigationBottomUpASLR | win32.MitigationHighEntropyASLR |
+		win32.MitigationBottomUpASLR |
 		win32.MitigationDisableExtensionPoints | win32.MitigationNoRemoteImages
-	if !appContainer && forceRelocate {
+	if opts.AppContainer || opts.HighEntropyASLR {
+		mask |= win32.MitigationHighEntropyASLR
+	}
+	if !opts.AppContainer && opts.ForceRelocate {
 		// Let Windows choose its stricter relocation setting for AppContainers.
 		mask |= win32.MitigationForceRelocate
 	}

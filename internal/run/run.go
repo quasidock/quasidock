@@ -32,13 +32,14 @@ import (
 
 // Settings holds per-run option overrides passed on the command line.
 type Settings struct {
-	Sandbox      *oci.Sandbox
-	Filesystem   []string
-	NoFilesystem []string
-	Network      *bool
-	Host         *bool
-	Env          []string
-	Ports        []string
+	Sandbox         *oci.Sandbox
+	Filesystem      []string
+	NoFilesystem    []string
+	Network         *bool
+	Host            *bool
+	HighEntropyASLR *bool
+	Env             []string
+	Ports           []string
 }
 
 // SandboxOf returns the sandbox chosen for a run from settings and image permissions.
@@ -50,6 +51,15 @@ func SandboxOf(s Settings, p oci.Permissions) oci.Sandbox {
 		return p.Sandbox
 	}
 	return oci.SandboxLow
+}
+
+// HighEntropyASLROf returns whether a run requests high-entropy 64-bit ASLR
+// from per-run settings and the image config.
+func HighEntropyASLROf(s Settings, cfg oci.AppConfig) bool {
+	if s.HighEntropyASLR != nil {
+		return *s.HighEntropyASLR
+	}
+	return cfg.UsesHighEntropyASLR()
 }
 
 // FilesystemFor applies per-run filesystem grants and removals over base image permissions.
@@ -356,13 +366,14 @@ func superviseAttempt(ctx *context.Context, rec *store.ContainerRecord, runLock 
 		Resources:     rec.HostConfig.ContainerResources,
 		RestartPolicy: rec.HostConfig.RestartPolicy,
 		Settings: Settings{
-			Sandbox:      sandboxPtr,
-			Filesystem:   append([]string(nil), rec.HostConfig.Filesystem...),
-			NoFilesystem: append([]string(nil), rec.HostConfig.NoFilesystem...),
-			Network:      rec.HostConfig.Network,
-			Host:         rec.HostConfig.Host,
-			Env:          append([]string(nil), rec.RunSpec.Env...),
-			Ports:        append([]string(nil), rec.HostConfig.Ports...),
+			Sandbox:         sandboxPtr,
+			Filesystem:      append([]string(nil), rec.HostConfig.Filesystem...),
+			NoFilesystem:    append([]string(nil), rec.HostConfig.NoFilesystem...),
+			Network:         rec.HostConfig.Network,
+			Host:            rec.HostConfig.Host,
+			HighEntropyASLR: rec.HostConfig.HighEntropyASLR,
+			Env:             append([]string(nil), rec.RunSpec.Env...),
+			Ports:           append([]string(nil), rec.HostConfig.Ports...),
 		},
 	}
 	opts.attachment, err = newAttachRuntime(rec.ID, runID, rec.Config.OpenStdin, rec.Config.Tty)
@@ -553,16 +564,13 @@ func launchContainer(
 		return 1, false, errors.New("AppContainer sandbox is not supported for MSYS2 rootfs images (Cygwin/MSYS2 runtime fails to initialize inside AppContainer); use --sandbox=low or --sandbox=soft")
 	}
 	WarnUnsupported(cfg, sandbox, ctx.Note)
-	mitigations, err := process.ContainerMitigations(sandbox == oci.SandboxAppContainer, cfg.ForcesRelocation())
+	mitigations, err := process.ContainerMitigations(process.ContainerMitigationOptions{
+		AppContainer:    sandbox == oci.SandboxAppContainer,
+		ForceRelocate:   cfg.ForcesRelocation(),
+		HighEntropyASLR: HighEntropyASLROf(settings, cfg),
+	})
 	if err != nil {
 		return 1, false, err
-	}
-	if cfg.Rootfs == oci.RootfsMSYS2 {
-		// High-entropy 64-bit ASLR collides intermittently (~1-3%) with
-		// msys-2.0.dll's fixed heap/VA layout, causing STATUS_DLL_INIT_FAILED
-		// (0xC0000142) before main(). Bottom-up ASLR, DEP, CFG, heap
-		// terminate, no-remote-images, and extension-point disable remain on.
-		mitigations &^= win32.MitigationHighEntropyASLR
 	}
 
 	network := effectiveNetworkGrant(settings, cfg.Permissions)
@@ -1270,7 +1278,7 @@ func launchContainer(
 		primary: hProcess, job: job, token: token, security: security, mitigations: mitigations,
 		env: envVars, cwd: cwd, systemRoot: systemRoot, placeholders: placeholders,
 		rootfsTable: rootfsTable,
-		links: links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
+		links:       links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
 		terminal: terminal,
 	}
 	live.network = runNetwork

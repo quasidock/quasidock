@@ -144,6 +144,7 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			Sandbox:            sandboxStr,
 			Network:            opts.Settings.Network,
 			Host:               opts.Settings.Host,
+			HighEntropyASLR:    opts.Settings.HighEntropyASLR,
 			Filesystem:         append([]string(nil), opts.Settings.Filesystem...),
 			NoFilesystem:       append([]string(nil), opts.Settings.NoFilesystem...),
 			Ports:              append([]string(nil), opts.Settings.Ports...),

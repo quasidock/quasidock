@@ -344,7 +344,13 @@ blocking, CFG export suppression, and remote executable-image blocking
 where Windows supports them. AppContainers keep Windows' native forced
 relocation policy. Images with `"force_relocate": false` in `permissions` skip
 forced relocation under `soft` and `low`, for runtimes such as Cygwin and MSYS2
-whose `fork` emulation needs a child's DLLs at its parent's addresses. The remote-image policy also applies to descendants, so
+whose `fork` emulation needs a child's DLLs at its parent's addresses. Images
+with `"high_entropy_aslr": false` in `permissions` (and `rootfs: "msys2"`
+images by default, unless overridden with `"high_entropy_aslr": true` or
+`--high-entropy-aslr=true|false`) omit 64-bit high-entropy ASLR under `soft`
+and `low` (while `appcontainer` keeps Windows' native ASLR policies) so runtimes
+with fixed virtual-address layouts such as `msys-2.0.dll` avoid intermittent
+`STATUS_DLL_INIT_FAILED` (`0xC0000142`) startup crashes. The remote-image policy also applies to descendants, so
 executables and DLLs loaded from UNC paths and mapped network drives can be
 blocked. Most of the other protections apply only to processes Quasidock
 launches directly. Upgrade the three Quasidock executables together and

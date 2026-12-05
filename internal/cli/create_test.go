@@ -19,7 +19,7 @@ func TestParseCreateOptions(t *testing.T) {
 	ctx := context.New()
 	opts, err := parseCreateOptions(ctx, []string{
 		"--name", "saved", "--rm", "-it", "--pull=never", "--entrypoint=tool.exe",
-		"-e", "VALUE=one", "--env", "INHERITED", "--sandbox=appcontainer",
+		"-e", "VALUE=one", "--env", "INHERITED", "--sandbox=appcontainer", "--high-entropy-aslr=false",
 		"--filesystem=cwd", "--nofilesystem=C:\\unused", "--share=network", "--unshare=host",
 		"--port=http=8081", "-v", "saved-data:${data}/volume",
 		"--mount", "type=bind,source=./work,target=${data}/work", "--verbose",
@@ -34,13 +34,13 @@ func TestParseCreateOptions(t *testing.T) {
 	if opts.ID != "app" || !reflect.DeepEqual(opts.Args, []string{"arg", "--detach", "-d"}) || opts.Entrypoint == nil || *opts.Entrypoint != "tool.exe" {
 		t.Fatalf("lost image or application arguments: %+v", opts)
 	}
-	if len(opts.Mounts) != 2 || len(opts.Settings.Env) != 2 || opts.Settings.Sandbox == nil || *opts.Settings.Sandbox != oci.SandboxAppContainer || opts.Settings.Network == nil || !*opts.Settings.Network || opts.Settings.Host == nil || *opts.Settings.Host {
+	if len(opts.Mounts) != 2 || len(opts.Settings.Env) != 2 || opts.Settings.Sandbox == nil || *opts.Settings.Sandbox != oci.SandboxAppContainer || opts.Settings.Network == nil || !*opts.Settings.Network || opts.Settings.Host == nil || *opts.Settings.Host || opts.Settings.HighEntropyASLR == nil || *opts.Settings.HighEntropyASLR {
 		t.Fatalf("lost container configuration: %+v", opts)
 	}
 	for _, args := range [][]string{
 		nil, {"--rm"}, {"--name"}, {"--pull=invalid", "app"},
 		{"-d", "app"}, {"-dit", "app"}, {"-itd", "app"}, {"--detach", "app"}, {"--detach=false", "app"},
-		{"--unknown=value", "app"}, {"--sandbox=invalid", "app"},
+		{"--unknown=value", "app"}, {"--sandbox=invalid", "app"}, {"--high-entropy-aslr=invalid", "app"},
 		{"-v", "a:${data}", "-v", "b:${data}/x", "app"},
 	} {
 		if _, err := parseCreateOptions(context.New(), args); err == nil {

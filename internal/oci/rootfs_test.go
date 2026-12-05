@@ -37,8 +37,26 @@ func TestRootfsConfigV5(t *testing.T) {
 	if parsed.ForcesRelocation() {
 		t.Fatal("expected msys2 rootfs to disable forced relocation")
 	}
-	if DescribeRelaxedConfig(*parsed) == "" {
-		t.Fatal("expected DescribeRelaxedConfig to mention relaxed relocation")
+	if parsed.UsesHighEntropyASLR() {
+		t.Fatal("expected msys2 rootfs to disable high-entropy ASLR by default")
+	}
+	if desc := DescribeRelaxedConfig(*parsed); !strings.Contains(desc, "forced relocation") || !strings.Contains(desc, "high-entropy ASLR") {
+		t.Fatalf("expected DescribeRelaxedConfig to mention both relaxed policies, got %q", desc)
+	}
+	// Explicit high_entropy_aslr: true is allowed on msys2 rootfs.
+	highEntropyOn := true
+	optIn := cfg
+	optIn.Permissions.HighEntropyASLR = &highEntropyOn
+	oiBytes, _ := json.Marshal(optIn)
+	parsedOptIn, err := ParseConfig("msys2-base", MediaTypeConfigV5, oiBytes)
+	if err != nil {
+		t.Fatalf("expected high_entropy_aslr: true to be accepted with rootfs msys2: %v", err)
+	}
+	if !parsedOptIn.UsesHighEntropyASLR() {
+		t.Fatal("expected explicit high_entropy_aslr: true to take effect on msys2 rootfs")
+	}
+	if desc := DescribeRelaxedConfig(*parsedOptIn); strings.Contains(desc, "high-entropy ASLR") || !strings.Contains(desc, "forced relocation") {
+		t.Fatalf("expected DescribeRelaxedConfig for msys2 with high_entropy_aslr=true to mention only forced relocation, got %q", desc)
 	}
 	if parsed.IsCommitted(&Manifest{}) {
 		t.Fatal("expected built rootfs image not to be treated as committed")
@@ -70,5 +88,27 @@ func TestRootfsConfigV5(t *testing.T) {
 	brBytes, _ := json.Marshal(badRootfs)
 	if _, err := ParseConfig("msys2-base", MediaTypeConfigV5, brBytes); err == nil {
 		t.Fatal("expected unknown rootfs value to be rejected")
+	}
+}
+
+func TestHighEntropyASLRPermissions(t *testing.T) {
+	var def AppConfig
+	if !def.UsesHighEntropyASLR() {
+		t.Fatal("default native config should enable high-entropy ASLR")
+	}
+	if got := DescribeRelaxed(def.Permissions); got != "" {
+		t.Fatalf("default DescribeRelaxed = %q, want empty", got)
+	}
+	off := false
+	def.Permissions.HighEntropyASLR = &off
+	if def.UsesHighEntropyASLR() {
+		t.Fatal("expected high_entropy_aslr: false to disable high-entropy ASLR")
+	}
+	if got := DescribeRelaxed(def.Permissions); got != "high-entropy ASLR under soft and low" {
+		t.Fatalf("DescribeRelaxed(high_entropy_aslr=false) = %q, want %q", got, "high-entropy ASLR under soft and low")
+	}
+	def.Permissions.ForceRelocate = &off
+	if got := DescribeRelaxedConfig(def); !strings.Contains(got, "forced relocation") || !strings.Contains(got, "high-entropy ASLR") {
+		t.Fatalf("DescribeRelaxedConfig(both false) = %q", got)
 	}
 }
