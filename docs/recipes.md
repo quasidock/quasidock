@@ -225,6 +225,14 @@ for run flags and examples.
   had them, and the child starts without the parent's forced relocation, so
   every `fork` fails otherwise. `pull`, `build`, and `image info` show it as
   `relaxes`.
+- `high_entropy_aslr`: optional boolean; `false` stops `soft` and `low` runs
+  from requesting 64-bit high-entropy ASLR (`MitigationHighEntropyASLR`), while
+  keeping bottom-up ASLR and all other process mitigations on (`appcontainer`
+  keeps Windows' own setting). Images with `"rootfs": "msys2"` default to
+  `false` (to avoid intermittent `STATUS_DLL_INIT_FAILED` collisions with
+  `msys-2.0.dll`'s fixed heap layout) unless explicitly set to `true`. `pull`,
+  `build`, and `image info` show it as `relaxes`, and `run`/`create` can
+  override it per container with `--high-entropy-aslr=true|false`.
 
 Containers run at `low` integrity unless the recipe or `--sandbox` selects
 another mode ([sandboxes](../README.md#windows-sandbox-and-quasidock-extensions)).
@@ -237,7 +245,7 @@ defaults to `"low"`.
 
 `quasidock pull` runs non-interactively and prints signature status alongside
 the image's permissions; `quasidock image info` displays remote permissions. At
-runtime, `--sandbox=...`, `--filesystem=...`, `--nofilesystem=...`,
+runtime, `--sandbox=...`, `--high-entropy-aslr=true|false`, `--filesystem=...`, `--nofilesystem=...`,
 `--share=network|host`, and `--unshare=network|host` override recipe defaults.
 
 An image can explain which sandboxes do not work with `unsupported`:

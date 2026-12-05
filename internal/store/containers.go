@@ -69,18 +69,19 @@ type ContainerConfig struct {
 
 type ContainerHostConfig struct {
 	ContainerResources
-	PortBindings  map[string][]PortBinding `json:"PortBindings,omitempty"`
-	RestartPolicy RestartPolicy            `json:"RestartPolicy"`
-	Mounts        []mounts.Spec            `json:"Mounts,omitempty"`
-	AutoRemove    bool                     `json:"AutoRemove"`
-	Sandbox       string                   `json:"Sandbox,omitempty"`
-	Network       *bool                    `json:"Network,omitempty"`
-	Networks      map[string]string        `json:"Networks,omitempty"`
-	Links         []ContainerLink          `json:"Links,omitempty"`
-	Host          *bool                    `json:"Host,omitempty"`
-	Filesystem    []string                 `json:"Filesystem,omitempty"`
-	NoFilesystem  []string                 `json:"NoFilesystem,omitempty"`
-	Ports         []string                 `json:"Ports,omitempty"`
+	PortBindings    map[string][]PortBinding `json:"PortBindings,omitempty"`
+	RestartPolicy   RestartPolicy            `json:"RestartPolicy"`
+	Mounts          []mounts.Spec            `json:"Mounts,omitempty"`
+	AutoRemove      bool                     `json:"AutoRemove"`
+	Sandbox         string                   `json:"Sandbox,omitempty"`
+	Network         *bool                    `json:"Network,omitempty"`
+	Networks        map[string]string        `json:"Networks,omitempty"`
+	Links           []ContainerLink          `json:"Links,omitempty"`
+	Host            *bool                    `json:"Host,omitempty"`
+	HighEntropyASLR *bool                    `json:"HighEntropyASLR,omitempty"`
+	Filesystem      []string                 `json:"Filesystem,omitempty"`
+	NoFilesystem    []string                 `json:"NoFilesystem,omitempty"`
+	Ports           []string                 `json:"Ports,omitempty"`
 }
 
 // PortBinding describes a requested or resolved host endpoint. Empty HostIp
