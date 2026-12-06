@@ -1,6 +1,6 @@
 # Per-container root layout
 
-Status: proposal, 2026-12-01, revised 2026-12-02. Scope: `soft` and `low`
+Status: implemented, 2026-12-04. Scope: `soft` and `low`
 sandboxes with the stock MSYS2 runtime. AppContainer needs a patched runtime
 and is covered only under [Later: a patched runtime](#later-a-patched-runtime).
 

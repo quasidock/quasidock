@@ -1,0 +1,171 @@
+{
+  "id": "msys2-devel",
+  "version": "20261120",
+  "rootfs": "msys2",
+  "name": "MSYS2 Devel",
+  "summary": "MSYS2 base rootfs with pinned POSIX C/Autotools toolchain (gcc, binutils, make, autoconf, pkgconf, re2c, bison, libtool, perl)",
+  "homepage": "https://www.msys2.org/",
+  "license": "BSD-3-Clause",
+  "entrypoint": ["/usr/bin/bash"],
+  "path": ["usr/bin"],
+  "permissions": {
+    "sandbox": "low"
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [
+        {
+          "image": "msys2-base:20261120@sha256:11465fe1f816a1cff385b0d56b0f2f9f90378728973290fef2a436aa898cb9d7"
+        }
+      ]
+    },
+    {
+      "name": "devel-pkgs",
+      "shell": "msys2",
+      "sources": [
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/autoconf2.69-2.69-4-any.pkg.tar.zst",
+          "sha256": "56b2de8e53e46a88bb217a427c2f7b5671ac6400148681fb2089e9b7be817364",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/autoconf2.69-2.69-4-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/autoconf2.71-2.71-4-any.pkg.tar.zst",
+          "sha256": "55be2b911beaa0424d60fdcf206f2411a0eb24cb53e66a82964497ef8a4faac0",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/autoconf2.71-2.71-4-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/autoconf2.72-2.72-4-any.pkg.tar.zst",
+          "sha256": "65b3a37edf8bb4221d38db910ce1acc1ed879c7bcba33faa058066d06d35e7b0",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/autoconf2.72-2.72-4-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/autoconf2.73-2.73-1-any.pkg.tar.zst",
+          "sha256": "716d0542dc12a481f1c2d5574f17f1470eb9d3226cf6e206d4e243c12fa95e1a",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/autoconf2.73-2.73-1-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/autoconf-wrapper-20260320-3-any.pkg.tar.zst",
+          "sha256": "b8999a4e34de53a813450591681b82e439c250806fbd081e8751386970964aec",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/autoconf-wrapper-20260320-3-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/binutils-2.47-1-x86_64.pkg.tar.zst",
+          "sha256": "b7ddaca6e8b63774cdb1f5ac2720963cd76f8f62ca7e2667b1b0f008ed7ecba2",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/binutils-2.47-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/bison-3.8.2-5-x86_64.pkg.tar.zst",
+          "sha256": "7439ca784a9909e0730a513d3aff15852c3b292ac85053fa2dd7a2a19c1ce04c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/bison-3.8.2-5-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/diffutils-3.12-1-x86_64.pkg.tar.zst",
+          "sha256": "7902c8ce3d4dd69a0f5e98dc9d5c83c17b23314ba486169db57ef6e2835ce3b6",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/diffutils-3.12-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/gcc-16.2.0-1-x86_64.pkg.tar.zst",
+          "sha256": "5a6a7a9bbfdb6ee9505cb3ca185f3d8eea328c05c0f49c354be70b416374c05c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/gcc-16.2.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/isl-0.28-1-x86_64.pkg.tar.zst",
+          "sha256": "20c8d3a623fe948c9175b236236ae31b09e77e66dc514f8467d35e81a8514f95",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/isl-0.28-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libltdl-2.6.2-2-x86_64.pkg.tar.zst",
+          "sha256": "eb89de728ca3151ccc4ca0fdd73e8aecc69081ae75dc2eb72f385a8e285d300e",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/libltdl-2.6.2-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libtool-2.6.2-2-x86_64.pkg.tar.zst",
+          "sha256": "7af0712b50e1f440e0b0c9d7cdd30dc25a6ce82180c0cb61c99c62270d253f60",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/libtool-2.6.2-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/m4-1.4.21-1-x86_64.pkg.tar.zst",
+          "sha256": "b561e8871c7599502d9fae7196ee965b3fed3d7af09154eb8d2f5e4d9e5e5106",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/m4-1.4.21-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst",
+          "sha256": "af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/make-4.4.1-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/mpc-1.4.1-1-x86_64.pkg.tar.zst",
+          "sha256": "0f5073ec2e8be265854ee3c7cb1079b5e8e02264d53e659d8414988c6c182f16",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/mpc-1.4.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/msys2-runtime-devel-3.6.12-1-x86_64.pkg.tar.zst",
+          "sha256": "fc4722edfc14b26969ba4ff76afb2fabdf1891cdee4a4dc97c5767e32f285711",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/msys2-runtime-devel-3.6.12-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/msys2-w32api-headers-14.0.0.r0.g9b3dd0125-1-x86_64.pkg.tar.zst",
+          "sha256": "fcadf735fb214d33c64e145f82490c8693aeb6cb6a20ee8479e9f408aa832613",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/msys2-w32api-headers-14.0.0.r0.g9b3dd0125-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/msys2-w32api-runtime-14.0.0.r0.g9b3dd0125-1-x86_64.pkg.tar.zst",
+          "sha256": "a9c5c922f5191f7e73333ea2d5392811282387986b9cb7f94a7c9156f717d4b3",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/msys2-w32api-runtime-14.0.0.r0.g9b3dd0125-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/patch-2.8.1-1-x86_64.pkg.tar.zst",
+          "sha256": "f2cf4b5ad0c87efd42f5c458ec9c1aba573980af4879a485590e153edc4eacf6",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/patch-2.8.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-5.44.0-1-x86_64.pkg.tar.zst",
+          "sha256": "ac867944ae3ba31d50893acf8e77d03584cd8756a61d89778b8c8db8835e420b",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/perl-5.44.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/pkgconf-3.0.11-1-x86_64.pkg.tar.zst",
+          "sha256": "7a0ab528bac969e66d65f3a0a510cbc85dad3d8a201b421aab94c485a8eb9022",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/pkgconf-3.0.11-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/re2c-4.6-3-x86_64.pkg.tar.zst",
+          "sha256": "8aa310aaf0f9b0554130f75c9c3321ccd88cdd7ca02b183111a8808678698668",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/re2c-4.6-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/windows-default-manifest-20260815-3-x86_64.pkg.tar.zst",
+          "sha256": "34432d1ed4d09ebba9f68eb47fa01f0021bb2bc5ae3d21c68d779b9aa0e4542c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/windows-default-manifest-20260815-3-x86_64.pkg.tar.zst"
+        }
+      ],
+      "build": [
+        "set -eux\nprintf '[options]\\nArchitecture = auto\\nSigLevel = Never\\n' > /tmp/pacman-offline.conf\npacman --config /tmp/pacman-offline.conf -U --noconfirm /var/cache/quasidock-pkgs/*.pkg.tar.zst\nrm -rf /var/cache/quasidock-pkgs /var/cache/pacman/pkg/* /var/log/pacman.log\nfor d in /var/lib/pacman/local/*/desc; do [ -f \"$d\" ] && sed -i '/^%INSTALLDATE%$/{n;s/^[0-9][0-9]*$/315532800/;}' \"$d\"; done\ngcc --version\nautoconf --version\nmake --version\nre2c --version\npkg-config --version"
+      ]
+    }
+  ]
+}

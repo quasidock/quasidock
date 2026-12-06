@@ -2,12 +2,16 @@ package builder
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/dockerfile"
@@ -261,7 +265,9 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 	if at := strings.IndexByte(short, '@'); at >= 0 {
 		short = short[:at]
 	}
+	tag := ""
 	if colon := strings.LastIndexByte(short, ':'); colon >= 0 && !strings.Contains(short[colon:], "/") {
+		tag = strings.ToLower(short[colon+1:])
 		short = short[:colon]
 	}
 	if slash := strings.LastIndexByte(short, '/'); slash >= 0 {
@@ -274,6 +280,20 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 				resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
 				return resolved, nil
 			}
+		}
+	case "php":
+		candidate := "php-cli"
+		if strings.Contains(tag, "fpm") {
+			candidate = "php-fpm"
+		}
+		if resolved, ok, err := lookup(candidate); err == nil && ok {
+			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+			return resolved, nil
+		}
+	case "composer":
+		if resolved, ok, err := lookup("composer"); err == nil && ok {
+			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+			return resolved, nil
 		}
 	}
 
@@ -452,11 +472,17 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	return nil
 }
 
-// cleanMSYS2BuildPrefix removes temporary build-time fstab and ephemeral Cygwin
-// socket files (such as gpg-agent sockets) before capturing the final image tree.
+// cleanMSYS2BuildPrefix removes temporary build-time fstab, host mtab, and
+// ephemeral Cygwin socket files, and materializes Cygwin !<symlink> files into
+// plain copies before capturing the final image tree.
 func cleanMSYS2BuildPrefix(prefix string) error {
 	_ = win32.UnlinkFile(filepath.Join(prefix, "etc", "fstab"))
-	return filepath.WalkDir(prefix, func(full string, d fs.DirEntry, walkErr error) error {
+	_ = win32.UnlinkFile(filepath.Join(prefix, "etc", "mtab"))
+
+	symlinks := map[string]string{} // lower rel POSIX path -> target
+	origRel := map[string]string{}  // lower rel POSIX path -> original rel POSIX path
+
+	err := filepath.WalkDir(prefix, func(full string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
@@ -464,16 +490,227 @@ func cleanMSYS2BuildPrefix(prefix string) error {
 		if err != nil || attrs&win32.FILE_ATTRIBUTE_SYSTEM == 0 {
 			return nil
 		}
-		f, err := os.Open(full)
+		data, err := os.ReadFile(full)
 		if err != nil {
 			return nil
 		}
-		var head [16]byte
-		n, _ := f.Read(head[:])
-		_ = f.Close()
-		if bytes.HasPrefix(head[:n], []byte("!<socket >")) {
+		if bytes.HasPrefix(data, []byte("!<socket >")) {
 			_ = win32.UnlinkFile(full)
+			return nil
+		}
+		if target, ok := parseCygwinSymlink(data); ok {
+			rel, relErr := filepath.Rel(prefix, full)
+			if relErr != nil {
+				return relErr
+			}
+			relSlash := filepath.ToSlash(rel)
+			// Virtual /proc or /dev symlink targets (such as /dev/fd -> /proc/self/fd)
+			// cannot be materialized into static image layers and are served by Cygwin's
+			// virtual /dev and /proc mounts at runtime.
+			if strings.HasPrefix(target, "/proc/") || strings.HasPrefix(target, "/dev/") {
+				_ = win32.UnlinkFile(full)
+				return nil
+			}
+			key := strings.ToLower(relSlash)
+			symlinks[key] = target
+			origRel[key] = relSlash
 		}
 		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(symlinks) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(symlinks))
+	for k := range symlinks {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	resolveTarget := func(startKey string) (string, fs.FileInfo, error) {
+		currKey := startKey
+		for hop := 0; hop < 64; hop++ {
+			target := symlinks[currKey]
+			resolvedRel, ok := resolvePrefixSymlinkPath(origRel[currKey], target)
+			if !ok {
+				return "", nil, fmt.Errorf("invalid symlink target %q", target)
+			}
+			nextKey := strings.ToLower(resolvedRel)
+			if _, isLink := symlinks[nextKey]; isLink {
+				currKey = nextKey
+				continue
+			}
+			if !strings.HasSuffix(nextKey, ".exe") {
+				if _, isLink := symlinks[nextKey+".exe"]; isLink {
+					currKey = nextKey + ".exe"
+					continue
+				}
+			}
+			candidate := filepath.Join(prefix, filepath.FromSlash(resolvedRel))
+			if info, statErr := os.Stat(candidate); statErr == nil {
+				return candidate, info, nil
+			}
+			if !strings.HasSuffix(nextKey, ".exe") {
+				exeCandidate := candidate + ".exe"
+				if info, statErr := os.Stat(exeCandidate); statErr == nil {
+					return exeCandidate, info, nil
+				}
+			}
+			return "", nil, fmt.Errorf("dangling symlink target %q", target)
+		}
+		return "", nil, fmt.Errorf("symlink loop")
+	}
+
+	// Materialize file symlinks first so directory copies see regular files.
+	type dirCopy struct {
+		linkPath   string
+		targetPath string
+		rel        string
+		targetRel  string
+	}
+	var dirCopies []dirCopy
+	for _, key := range keys {
+		linkRel := origRel[key]
+		linkFull := filepath.Join(prefix, filepath.FromSlash(linkRel))
+		targetFull, info, err := resolveTarget(key)
+		if err != nil {
+			return fmt.Errorf("MSYS2 build prefix symlink %s -> %s: %w", linkRel, symlinks[key], err)
+		}
+		if info.IsDir() {
+			tRel, _ := filepath.Rel(prefix, targetFull)
+			dirCopies = append(dirCopies, dirCopy{
+				linkPath:   linkFull,
+				targetPath: targetFull,
+				rel:        linkRel,
+				targetRel:  filepath.ToSlash(tRel),
+			})
+			continue
+		}
+		if err := win32.UnlinkFile(linkFull); err != nil {
+			return fmt.Errorf("removing MSYS2 symlink %s: %w", linkRel, err)
+		}
+		if err := copyPlainFile(targetFull, linkFull); err != nil {
+			return fmt.Errorf("materializing MSYS2 symlink %s -> %s: %w", linkRel, symlinks[key], err)
+		}
+	}
+	for _, dc := range dirCopies {
+		linkLow := strings.ToLower(dc.rel)
+		targetLow := strings.ToLower(dc.targetRel)
+		if linkLow == targetLow || strings.HasPrefix(linkLow+"/", targetLow+"/") {
+			return fmt.Errorf("MSYS2 build prefix recursive directory symlink %s -> %s", dc.rel, dc.targetRel)
+		}
+		if err := win32.UnlinkFile(dc.linkPath); err != nil {
+			return fmt.Errorf("removing MSYS2 directory symlink %s: %w", dc.rel, err)
+		}
+		if err := copyPlainDir(dc.targetPath, dc.linkPath); err != nil {
+			return fmt.Errorf("materializing MSYS2 directory symlink %s -> %s: %w", dc.rel, dc.targetRel, err)
+		}
+	}
+	return nil
+}
+
+func parseCygwinSymlink(data []byte) (string, bool) {
+	const prefix = "!<symlink>"
+	if !bytes.HasPrefix(data, []byte(prefix)) {
+		return "", false
+	}
+	rest := data[len(prefix):]
+	if len(rest) >= 2 && rest[0] == 0xff && rest[1] == 0xfe {
+		raw := rest[2:]
+		u16 := make([]uint16, 0, len(raw)/2)
+		for i := 0; i+1 < len(raw); i += 2 {
+			v := binary.LittleEndian.Uint16(raw[i : i+2])
+			if v == 0 {
+				break
+			}
+			u16 = append(u16, v)
+		}
+		return string(utf16.Decode(u16)), true
+	}
+	if idx := bytes.IndexByte(rest, 0); idx >= 0 {
+		rest = rest[:idx]
+	}
+	return string(rest), true
+}
+
+func resolvePrefixSymlinkPath(linkRel, target string) (string, bool) {
+	if target == "" || strings.Contains(target, ":") || strings.ContainsRune(target, '\\') {
+		return "", false
+	}
+	var parts []string
+	if target[0] == '/' {
+		clean := path.Clean(target)
+		if clean == "/bin" || strings.HasPrefix(clean, "/bin/") {
+			clean = "/usr/bin" + strings.TrimPrefix(clean, "/bin")
+		}
+		target = clean
+	} else {
+		parts = strings.Split(tree.NormalizePath(linkRel), "/")
+		if len(parts) > 0 {
+			parts = parts[:len(parts)-1]
+		}
+	}
+	for _, part := range strings.Split(target, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if len(parts) == 0 {
+				return "", false
+			}
+			parts = parts[:len(parts)-1]
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "/"), true
+}
+
+func copyPlainFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	return nil
+}
+
+func copyPlainDir(srcDir, dstDir string) error {
+	return filepath.WalkDir(srcDir, func(full string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcDir, full)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return copyPlainFile(full, target)
 	})
 }

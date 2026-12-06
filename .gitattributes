@@ -28,3 +28,4 @@ internal/winres/testdata/* text eol=lf
 # records each one's hash, so it must have the same bytes on every checkout,
 # a runner's (core.autocrlf=true) too. text=auto leaves a binary file alone.
 recipes/** text=auto eol=lf
+run-msys2/recipes/** text=auto eol=lf

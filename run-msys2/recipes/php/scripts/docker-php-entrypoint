@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+# Default PHP_FPM_LISTEN when running php-fpm without Quasidock's service env.
+if [ "$1" = 'php-fpm' ] && [ -z "${PHP_FPM_LISTEN:-}" ]; then
+	PHP_FPM_LISTEN="127.0.0.1:9000"
+	export PHP_FPM_LISTEN
+fi
+
+# first arg is `-f` or `--some-option`
+if [ "${1#-}" != "$1" ]; then
+	set -- php "$@"
+fi
+
+exec "$@"
