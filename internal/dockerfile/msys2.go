@@ -108,6 +108,15 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 	if final.rootfs == oci.RootfsMSYS2 {
 		rec.Permissions.Sandbox = oci.SandboxLow
 	}
+	if final.network {
+		rec.Permissions.Network = true
+	}
+	if len(final.services) > 0 {
+		rec.Permissions.Services = append([]oci.Service(nil), final.services...)
+	}
+	if len(final.uses) > 0 {
+		rec.Permissions.Uses = append([]oci.Use(nil), final.uses...)
+	}
 
 	ep, cmd, err := final.finalStartup()
 	if err != nil {
@@ -173,6 +182,9 @@ type msys2StageState struct {
 	entrypointSet  bool
 	cmd            []string
 	cmdSet         bool
+	network        bool
+	services       []oci.Service
+	uses           []oci.Use
 	stages         []recipe.Stage
 	seq            int
 	lex            *shell.Lex
@@ -206,6 +218,9 @@ func compileMSYS2Stage(
 		s.entrypointSet = parent.entrypointSet
 		s.cmd = append([]string(nil), parent.cmd...)
 		s.cmdSet = parent.cmdSet
+		s.network = parent.network
+		s.services = append([]oci.Service(nil), parent.services...)
+		s.uses = append([]oci.Use(nil), parent.uses...)
 		dest := "."
 		s.addStage("from", recipe.Stage{
 			Sources: []recipe.Source{{
@@ -235,6 +250,15 @@ func compileMSYS2Stage(
 		}
 		for _, p := range base.Config.Path {
 			s.appendPathDir(p)
+		}
+		if base.Config.Permissions.Network {
+			s.network = true
+		}
+		if len(base.Config.Permissions.Services) > 0 {
+			s.services = append([]oci.Service(nil), base.Config.Permissions.Services...)
+		}
+		if len(base.Config.Permissions.Uses) > 0 {
+			s.uses = append([]oci.Use(nil), base.Config.Permissions.Uses...)
 		}
 		if len(base.Config.Entrypoint) == 1 && len(base.Config.Cmd) == 0 && isDefaultMSYS2Shell(base.Config.Entrypoint[0]) {
 			// Treat base shell images (like msys2-base / msys2-minimal) like

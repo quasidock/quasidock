@@ -175,3 +175,54 @@ CMD sh /usr/local/bin/app.sh
 		t.Fatalf("expected shell-form CMD -> Cmd=[/usr/bin/sh -c ...], got entrypoint=%v cmd=%v", res2.Recipe.Entrypoint, res2.Recipe.Cmd)
 	}
 }
+
+func TestCompileMSYS2InheritsBaseServicesAndNetwork(t *testing.T) {
+	dir := t.TempDir()
+	df := filepath.Join(dir, "Dockerfile")
+	src := `FROM php-fpm
+COPY index.php /var/www/html/index.php
+`
+	digestFPM := "sha256:" + strings.Repeat("c", 64)
+	res, err := CompileMSYS2([]byte(src), MSYS2Options{
+		Context:    dir,
+		Dockerfile: df,
+		ID:         "my-fpm-app",
+		ResolveBase: func(base string) (MSYS2Base, error) {
+			return MSYS2Base{
+				Reference: "php-fpm@" + digestFPM,
+				Rootfs:    oci.RootfsMSYS2,
+				Config: oci.AppConfig{
+					ID:         "php-fpm",
+					Version:    "8.5.13",
+					Rootfs:     oci.RootfsMSYS2,
+					Workdir:    "/var/www/html",
+					Entrypoint: []string{"/usr/local/bin/docker-php-entrypoint"},
+					Cmd:        []string{"php-fpm"},
+					Path:       []string{"usr/local/sbin", "usr/local/bin", "usr/bin"},
+					Env:        map[string]string{"PHP_FPM_LISTEN": "127.0.0.1:${listen:fpm}"},
+					Permissions: oci.Permissions{
+						Sandbox:  oci.SandboxLow,
+						Network:  true,
+						Services: []oci.Service{{Name: "fpm", Port: 9000}},
+					},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompileMSYS2 php-fpm child: %v", err)
+	}
+	r := res.Recipe
+	if !r.Permissions.Network {
+		t.Fatal("expected inherited network=true")
+	}
+	if len(r.Permissions.Services) != 1 || r.Permissions.Services[0].Name != "fpm" || r.Permissions.Services[0].Port != 9000 {
+		t.Fatalf("expected inherited fpm:9000 service, got %+v", r.Permissions.Services)
+	}
+	if r.Env["PHP_FPM_LISTEN"] != "127.0.0.1:${listen:fpm}" {
+		t.Fatalf("expected inherited PHP_FPM_LISTEN, got %v", r.Env)
+	}
+	if r.Workdir != "/var/www/html" {
+		t.Fatalf("expected inherited workdir /var/www/html, got %q", r.Workdir)
+	}
+}

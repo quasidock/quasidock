@@ -3,16 +3,20 @@ package builder
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/store"
+	"github.com/quasidock/quasidock/internal/win32"
 )
 
 func writeTarZst(t *testing.T, path string, entries []struct {
@@ -185,6 +189,145 @@ func TestBuildMSYS2RootfsFromTarZst(t *testing.T) {
 	} {
 		if !store.Exists(filepath.Join(dataDir, filepath.FromSlash(want))) {
 			t.Fatalf("missing %s in data layer", want)
+		}
+	}
+}
+
+func writeCygwinSystemFile(t *testing.T, p string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ptr, err := syscall.UTF16PtrFromString(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.SetFileAttributes(ptr, win32.FILE_ATTRIBUTE_SYSTEM); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func encodeCygwinUTF16Symlink(target string) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("!<symlink>")
+	buf.Write([]byte{0xff, 0xfe})
+	for _, u := range utf16.Encode([]rune(target)) {
+		_ = binary.Write(&buf, binary.LittleEndian, u)
+	}
+	buf.Write([]byte{0, 0})
+	return buf.Bytes()
+}
+
+func TestCleanMSYS2BuildPrefixMaterializesSymlinks(t *testing.T) {
+	prefix := t.TempDir()
+	for rel, body := range map[string]string{
+		"etc/fstab":             "temp-fstab",
+		"usr/bin/gawk.exe":      "gawk-binary",
+		"usr/local/bin/phar.phar": "#!/usr/local/bin/php\n",
+		"usr/share/real/a.txt":  "hello",
+	} {
+		full := filepath.Join(prefix, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Socket, virtual /proc symlink, UTF-16LE file symlink (omitting .exe),
+	// ASCII relative file symlink, and directory symlink.
+	writeCygwinSystemFile(t, filepath.Join(prefix, "var", "run", "gpg.sock"), []byte("!<socket >12345 s 0"))
+	writeCygwinSystemFile(t, filepath.Join(prefix, "dev", "fd"), encodeCygwinUTF16Symlink("/proc/self/fd"))
+	writeCygwinSystemFile(t, filepath.Join(prefix, "usr", "bin", "awk.exe"), encodeCygwinUTF16Symlink("/bin/gawk"))
+	writeCygwinSystemFile(t, filepath.Join(prefix, "usr", "local", "bin", "phar"), []byte("!<symlink>phar.phar\x00"))
+	writeCygwinSystemFile(t, filepath.Join(prefix, "usr", "share", "alias"), encodeCygwinUTF16Symlink("real"))
+
+	if err := cleanMSYS2BuildPrefix(prefix); err != nil {
+		t.Fatalf("cleanMSYS2BuildPrefix: %v", err)
+	}
+
+	if store.Exists(filepath.Join(prefix, "etc", "fstab")) {
+		t.Fatal("etc/fstab should be removed")
+	}
+	if store.Exists(filepath.Join(prefix, "var", "run", "gpg.sock")) {
+		t.Fatal("Cygwin socket should be removed")
+	}
+	if store.Exists(filepath.Join(prefix, "dev", "fd")) {
+		t.Fatal("virtual /proc symlink should be removed")
+	}
+	for rel, want := range map[string]string{
+		"usr/bin/awk.exe":       "gawk-binary",
+		"usr/local/bin/phar":    "#!/usr/local/bin/php\n",
+		"usr/share/alias/a.txt": "hello",
+	} {
+		full := filepath.Join(prefix, filepath.FromSlash(rel))
+		got, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("reading materialized %s: %v", rel, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s = %q, want %q", rel, string(got), want)
+		}
+		attrs, err := win32.GetFileAttributes(full)
+		if err != nil {
+			t.Fatalf("attrs %s: %v", rel, err)
+		}
+		if attrs&win32.FILE_ATTRIBUTE_SYSTEM != 0 {
+			t.Fatalf("%s still carries FILE_ATTRIBUTE_SYSTEM", rel)
+		}
+	}
+}
+
+func TestResolveDockerfileMSYS2BasePHPMappings(t *testing.T) {
+	st, err := store.Open(t.TempDir(), false, `Software\Quasidock\Test\RootfsResolvePHP`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &context.Context{Store: st, Env: map[string]string{}}
+	work := t.TempDir()
+	pkg := filepath.Join(work, "min.pkg.tar.zst")
+	writeTarZst(t, pkg, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "usr/bin/msys-2.0.dll"}, body: "msys"},
+		{hdr: tar.Header{Name: "usr/bin/bash.exe"}, body: "bash"},
+	})
+	for _, id := range []string{"php-cli", "php-fpm", "composer"} {
+		rp := filepath.Join(work, id+".json")
+		body := `{"id":"` + id + `","version":"8.5.13","rootfs":"msys2","entrypoint":["/usr/bin/bash"],"path":["usr/bin"],"stages":[{"name":"s","sources":[{"path":"min.pkg.tar.zst"}]}]}`
+		if err := os.WriteFile(rp, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		img, err := Build(ctx, rp, Options{})
+		if err != nil {
+			t.Fatalf("build %s: %v", id, err)
+		}
+		if err := st.RegisterImage(store.Ref{ID: id, Version: "8.5.13", Manifest: img.ManifestDigest}, "", true); err != nil {
+			t.Fatalf("register %s: %v", id, err)
+		}
+	}
+
+	cases := map[string]string{
+		"php:8.5-cli":          "php-cli",
+		"php:8.5":              "php-cli",
+		"docker.io/library/php:8.5-fpm-bookworm": "php-fpm",
+		"php:fpm":              "php-fpm",
+		"composer:2":           "composer",
+		"php-cli":              "php-cli",
+		"php-fpm":              "php-fpm",
+	}
+	for from, wantID := range cases {
+		got, err := resolveDockerfileMSYS2Base(ctx, from)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", from, err)
+		}
+		if got.Config.ID != wantID {
+			t.Fatalf("resolve %q -> %q, want %q", from, got.Config.ID, wantID)
 		}
 	}
 }

@@ -1,0 +1,396 @@
+{
+  "id": "composer",
+  "version": "2.11.3",
+  "rootfs": "msys2",
+  "name": "Composer (MSYS2)",
+  "summary": "Composer 2 dependency manager for PHP on MSYS2 POSIX with bz2, zip, git, openssh, unzip, zip, and p7zip",
+  "homepage": "https://getcomposer.org/",
+  "license": "MIT",
+  "entrypoint": [
+    "/usr/local/bin/docker-composer-entrypoint"
+  ],
+  "cmd": [
+    "composer"
+  ],
+  "path": [
+    "usr/local/bin",
+    "usr/bin"
+  ],
+  "env": {
+    "PHP_VERSION": "8.5.13",
+    "PHP_INI_DIR": "/usr/local/etc/php",
+    "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+    "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+    "PHP_LDFLAGS": "-Wl,-O1",
+    "PHPIZE_DEPS": "autoconf-wrapper file gcc make pkgconf re2c",
+    "COMPOSER_ALLOW_SUPERUSER": "1",
+    "COMPOSER_HOME": "/tmp/composer",
+    "COMPOSER_VERSION": "2.11.3"
+  },
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "filesystem": [
+      "cwd"
+    ]
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [
+        {
+          "image": "php-cli:8.5.13@sha256:80395cbd3ff9e9db6acf7179ced6db996d6d291c705a73bd81f9240ca03e9236"
+        }
+      ]
+    },
+    {
+      "name": "scripts",
+      "sources": [
+        {
+          "path": "php/scripts/docker-composer-entrypoint",
+          "dest": "usr/local/bin/docker-composer-entrypoint"
+        },
+        {
+          "path": "php/build-composer.sh",
+          "dest": "usr/src/patches/build-composer.sh"
+        }
+      ]
+    },
+    {
+      "name": "build-composer",
+      "shell": "msys2",
+      "env": {
+        "PHP_VERSION": "8.5.13",
+        "PHP_INI_DIR": "/usr/local/etc/php",
+        "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_LDFLAGS": "-Wl,-O1",
+        "COMPOSER_ALLOW_SUPERUSER": "1",
+        "COMPOSER_HOME": "/tmp/composer"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz",
+          "sha256": "c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913",
+          "dest": "usr/src/libzip",
+          "strip": 1
+        },
+        {
+          "url": "https://getcomposer.org/download/2.11.3/composer.phar",
+          "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
+          "type": "file",
+          "dest": "usr/local/bin/composer"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/git-2.56.1-1-x86_64.pkg.tar.zst",
+          "sha256": "f3c1fbab8bbf24ba48d9145a9909ea4f2080dd95056c6b25485bc9a6f521104d",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/git-2.56.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/heimdal-7.8.0-10-x86_64.pkg.tar.zst",
+          "sha256": "f2f6520f6f6f4c01125031557eaa2845f36f42195b8a16d0b4ee17b7ce3ddc53",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/heimdal-7.8.0-10-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/heimdal-libs-7.8.0-10-x86_64.pkg.tar.zst",
+          "sha256": "bee45d2c33382d421a952e57198a46280c404aa8578cdd7a989ffa50db63128b",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/heimdal-libs-7.8.0-10-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libcbor-0.15.0-1-x86_64.pkg.tar.zst",
+          "sha256": "95d6dd3e8df0b7e234ae3a565cfe5294a5738d1d8bf44435ee8cffb42d03d0c6",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/libcbor-0.15.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libdb-6.2.32-6-x86_64.pkg.tar.zst",
+          "sha256": "27a35786f3aab14e625c02df7bcd8a9dda0da782ce4f0549a427a21316b4d179",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/libdb-6.2.32-6-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libedit-20240808_3.1-1-x86_64.pkg.tar.zst",
+          "sha256": "aada8ba7dfe41fdcac28d3706c0dc7c621b7667035a5e629cb5f3af7fb3f7de0",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/libedit-20240808_3.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libexpat-2.11.0-1-x86_64.pkg.tar.zst",
+          "sha256": "99005c2dab9868a9731a1186bace84e5c137cdc8f12f4ce80fcf2afeedc8c564",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/libexpat-2.11.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libfido2-1.17.0-3-x86_64.pkg.tar.zst",
+          "sha256": "3f7b70cdab9b47d2c6666414a1a1b5d0eefb3e7c80191a3dcc5eb10c6e636876",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/libfido2-1.17.0-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/openssh-10.6p2-3-x86_64.pkg.tar.zst",
+          "sha256": "e985cb85e42bf11d41bc5d1eb1ceced07e2d4f34214a31d94770107735769566",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/openssh-10.6p2-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/p7zip-17.06-1-x86_64.pkg.tar.zst",
+          "sha256": "ff18fb4ed239d97f94d61a409b3db3b626015b6ba16b70e267652bb9efc54faa",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/p7zip-17.06-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-authen-sasl-2.2100-2-any.pkg.tar.zst",
+          "sha256": "98cdd396f65df318ca777de7f4166485ad7815c5000399e4aa6843f59e00e55b",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-authen-sasl-2.2100-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-clone-0.51-2-x86_64.pkg.tar.zst",
+          "sha256": "a8cff104333d117d88c0a2df0b2cb1e244f8f26278068a31c830dfe354bd12e8",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-clone-0.51-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-convert-binhex-1.125-3-any.pkg.tar.zst",
+          "sha256": "96d9418550129e569a69b17682654f71754c92bbe97515f2f255d6aa9ad4d1bc",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-convert-binhex-1.125-3-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-encode-locale-1.05-3-any.pkg.tar.zst",
+          "sha256": "e02957a3468521d6a35fec39327ee9ecf024b00261fb4c496339cb5428decd8f",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-encode-locale-1.05-3-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-error-0.17031-1-any.pkg.tar.zst",
+          "sha256": "d02d3163e36cd6eb279d106a041b74caf86df8e7982df525e4c5d62ec6c4b03d",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-error-0.17031-1-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-file-listing-6.16-2-any.pkg.tar.zst",
+          "sha256": "15e00cd7923ec76c8127576bb64e0cb159a48ea87efefc35f64493bcd1e8a95e",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-file-listing-6.16-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-html-parser-3.87-2-x86_64.pkg.tar.zst",
+          "sha256": "af830ba3a544751e299f62384a8fca9b14edd7b9168ae9a477e01c529563c08a",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-html-parser-3.87-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-html-tagset-3.24-2-any.pkg.tar.zst",
+          "sha256": "cf9adccdaaa6b5b1307365afed083daa126d4230ef812f35ec65eb5f6e472c92",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-html-tagset-3.24-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-http-cookiejar-0.014-2-any.pkg.tar.zst",
+          "sha256": "70fdf1d4bdbab078765e7200436f614cf995007f2329f487baafc1841e8d66a9",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-http-cookiejar-0.014-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-http-cookies-6.12-2-any.pkg.tar.zst",
+          "sha256": "902e3d2ac5564536bafd113f42d49df7ecf8c4808c793369ba7bb413a12546d1",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-http-cookies-6.12-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-http-daemon-6.17-2-any.pkg.tar.zst",
+          "sha256": "77d6fd31b6e1a1db66237a97da8a99c7a0eff8297ca1d5b75acfcb38a86251ca",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-http-daemon-6.17-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-http-date-6.08-2-any.pkg.tar.zst",
+          "sha256": "c26c4e9655557e7c9ec8b74c39d32e31ec5640552f5371b221d59bc22bfa520a",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-http-date-6.08-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-http-message-7.04-2-any.pkg.tar.zst",
+          "sha256": "526c89268f0489c37d950fbd8fdbdbb745dbe61ec2d2bd2871c6c8646d01792d",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-http-message-7.04-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-http-negotiate-6.01-4-any.pkg.tar.zst",
+          "sha256": "0cb00eb507d51b5fb9446827acc7d7f0629381f7d7bf8548fa3e0ba64704dd5e",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-http-negotiate-6.01-4-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-io-html-1.004-3-any.pkg.tar.zst",
+          "sha256": "3d42f5fe05b06fda5cbe94c79f98c9a1f32d0b0361b93839f9244af3676620f0",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-io-html-1.004-3-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-io-socket-ssl-2.099-2-any.pkg.tar.zst",
+          "sha256": "d9d0adc2c9435a50d573869031f893babbceef8ddbc8039efe01a7ee598ac35f",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-io-socket-ssl-2.099-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-io-stringy-2.113-4-any.pkg.tar.zst",
+          "sha256": "35664d5b4b6e6c569984f4901d7d57b56869b5a41b9ab35674f938186a50b7e2",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-io-stringy-2.113-4-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-libwww-6.83-3-any.pkg.tar.zst",
+          "sha256": "adbc8538af75c6d9d37ec3c05cbda27843ad35c6b9fc6de8de64e016bb4c27b1",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-libwww-6.83-3-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-lwp-mediatypes-6.05-2-any.pkg.tar.zst",
+          "sha256": "4afde66f5a53366fbed27779345b3f7fd782feffa00613a5d5482b5d207f6358",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-lwp-mediatypes-6.05-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-mailtools-2.22-2-any.pkg.tar.zst",
+          "sha256": "53cba8b2bc2042518d83a88d562a9ee0d1ceae3d581ac4896baec0ac25bfc91c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-mailtools-2.22-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-mime-tools-5.518-2-any.pkg.tar.zst",
+          "sha256": "05d3cb6d53c943ce4481f67a04e7b9272e383577ea84672f2ff390d7dab95766",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-mime-tools-5.518-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-net-http-6.24-2-any.pkg.tar.zst",
+          "sha256": "8f45b20264525e3c5788f2b12a1c15ae8a27ef2904030bd598aa7fc9d10fda36",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-net-http-6.24-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-net-smtp-ssl-1.04-3-any.pkg.tar.zst",
+          "sha256": "d553221db395c227c93643800af42d39049b055f2630e39b1c4cd78a7d3745c1",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-net-smtp-ssl-1.04-3-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-net-ssleay-1.96-5-x86_64.pkg.tar.zst",
+          "sha256": "4da070ce89bd148bf4b34a368e622ed98a057fb28510eec266ce4a1f5071e2e3",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-net-ssleay-1.96-5-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-termreadkey-2.38-10-x86_64.pkg.tar.zst",
+          "sha256": "d52b3e35d1db8c9e4246af1cbcf4611250509e0aeae9b3944709548f92c14eff",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-termreadkey-2.38-10-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-timedate-2.35-2-any.pkg.tar.zst",
+          "sha256": "ddd3cd5bb07f6c1cc2a6315233e48002d904a492901134d6f1f4139d21f31625",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-timedate-2.35-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-try-tiny-0.32-2-any.pkg.tar.zst",
+          "sha256": "3d36d2b776c6aa8d4313b3b08eea81ad58002783c5f95c4ad8ca718cd84b9c8c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-try-tiny-0.32-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-uri-5.40-1-any.pkg.tar.zst",
+          "sha256": "bca295f7bc3c70dd55fa310a05378c5bf09f9fa0a1fc50036576622c502e9a3c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-uri-5.40-1-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/perl-www-robotrules-6.03-2-any.pkg.tar.zst",
+          "sha256": "c4b720d8a7e5973d524de6b53d798db49e6f3697252da1ea68a680ca0861c4d5",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/perl-www-robotrules-6.03-2-any.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/unzip-6.0-7-x86_64.pkg.tar.zst",
+          "sha256": "24b1db2c9511a002f500666b8077262e9c0f3f7fccc2bf5ccefa02095ece16fd",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/unzip-6.0-7-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/zip-3.0-5-x86_64.pkg.tar.zst",
+          "sha256": "874e20bf625fbe577949444faf30ab9a725dbd4886ec9bff26459152da7f831c",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/runtime/zip-3.0-5-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/cmake-4.5.1-1-x86_64.pkg.tar.zst",
+          "sha256": "d88f615a8f92574a2b37feb8310a3fd8071f80f324ee6c80d900719b8645241d",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/cmake-4.5.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/cppdap-1.58.0a-3-x86_64.pkg.tar.zst",
+          "sha256": "93eec069231c8f831d910a502ab3caeb3c263fa0f64ffcc183c5be4931b018a6",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/cppdap-1.58.0a-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/jsoncpp-1.9.8-1-x86_64.pkg.tar.zst",
+          "sha256": "8d342815c591268ceb1377549c284fecbe97aa23685b1538f3bb9086973408a8",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/jsoncpp-1.9.8-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libarchive-3.8.11-3-x86_64.pkg.tar.zst",
+          "sha256": "9c8451b3e6734cce27d4ed93fbb546e0be036a22d8ec02a023834c7fee8521ef",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/libarchive-3.8.11-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libbz2-devel-1.0.8-5-x86_64.pkg.tar.zst",
+          "sha256": "39c39596f43401111a8adc57c6dc63c39ae523b5305e65b1ed61213be0daebef",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/libbz2-devel-1.0.8-5-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/librhash-1.4.6-1-x86_64.pkg.tar.zst",
+          "sha256": "a068795838d57b7f7facfa7a9bf684499d89d1eb196743947e8c8fa9578e0841",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/librhash-1.4.6-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libuv-1.53.0-1-x86_64.pkg.tar.zst",
+          "sha256": "3b490049ea4dc09b6c213eb8ea8c1806e95c48b50ab1b03248f6a4663b2d02d0",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/libuv-1.53.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/ninja-1.13.2-3-x86_64.pkg.tar.zst",
+          "sha256": "7030c45529cdba2345eb3f2bc8993e43c2cb8f8530d405b7dd16a2997774e071",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/ninja-1.13.2-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst",
+          "sha256": "cadb9e417159bf643e36ac60a9b3c5136fed1cf8b6bee7f151cafd48459af3b0",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/zlib-devel-1.4-1-x86_64.pkg.tar.zst",
+          "sha256": "16cc4a78e9b3be0925a39bffbf61d34306f24a71d47dd5051087110d3f2a586e",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/devel/zlib-devel-1.4-1-x86_64.pkg.tar.zst"
+        }
+      ],
+      "build": [
+        "sh /usr/src/patches/build-composer.sh"
+      ]
+    }
+  ]
+}
