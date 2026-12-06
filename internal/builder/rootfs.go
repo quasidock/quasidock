@@ -273,22 +273,62 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 	if slash := strings.LastIndexByte(short, '/'); slash >= 0 {
 		short = short[slash+1:]
 	}
-	switch strings.ToLower(short) {
+	lowerShort := strings.ToLower(short)
+
+	// Try direct <short>:<cleaned-tag> lookup after stripping common Linux distro suffixes
+	// (e.g. docker.io/library/php:8.5-fpm-bookworm -> php:8.5-fpm, php:8.5-cli-alpine -> php:8.5-cli).
+	cleanedTag := stripDistroTagSuffix(tag)
+	if tag != "" {
+		for _, candidateTag := range []string{tag, cleanedTag} {
+			if candidateTag == "" {
+				continue
+			}
+			refCandidate := lowerShort + ":" + candidateTag
+			if resolved, ok, err := lookup(refCandidate); err != nil {
+				return dockerfile.MSYS2Base{}, err
+			} else if ok {
+				if !strings.EqualFold(refCandidate, base) {
+					resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+				}
+				return resolved, nil
+			}
+		}
+	}
+
+	switch lowerShort {
+	case "msys2-base":
+		if resolved, ok, err := lookup("msys2:base"); err == nil && ok {
+			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+			return resolved, nil
+		}
+	case "msys2-minimal":
+		if resolved, ok, err := lookup("msys2:minimal"); err == nil && ok {
+			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+			return resolved, nil
+		}
+	case "msys2-devel":
+		if resolved, ok, err := lookup("msys2:devel"); err == nil && ok {
+			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+			return resolved, nil
+		}
 	case "ubuntu", "debian", "alpine", "archlinux", "fedora", "rockylinux", "almalinux", "bash", "busybox":
-		for _, candidate := range []string{"msys2-base", "msys2-minimal"} {
+		for _, candidate := range []string{"msys2:base", "msys2:minimal", "msys2-base", "msys2-minimal"} {
 			if resolved, ok, err := lookup(candidate); err == nil && ok {
 				resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
 				return resolved, nil
 			}
 		}
 	case "php":
-		candidate := "php-cli"
+		// Prefer multi-tag php:<variant> if installed, then fall back to legacy php-cli/php-fpm IDs.
+		candidates := []string{"php:cli", "php-cli"}
 		if strings.Contains(tag, "fpm") {
-			candidate = "php-fpm"
+			candidates = []string{"php:fpm", "php-fpm"}
 		}
-		if resolved, ok, err := lookup(candidate); err == nil && ok {
-			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
-			return resolved, nil
+		for _, candidate := range candidates {
+			if resolved, ok, err := lookup(candidate); err == nil && ok {
+				resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
+				return resolved, nil
+			}
 		}
 	case "composer":
 		if resolved, ok, err := lookup("composer"); err == nil && ok {
@@ -297,7 +337,29 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 		}
 	}
 
-	return dockerfile.MSYS2Base{}, fmt.Errorf("base image %q not found in local store (build run-msys2/recipes/msys2-base.json or run-msys2/recipes/msys2-minimal.json first)", base)
+	return dockerfile.MSYS2Base{}, fmt.Errorf("base image %q not found in local store (build recipes/msys2/base.json or recipes/msys2/minimal.json first)", base)
+}
+
+func stripDistroTagSuffix(tag string) string {
+	cleaned := tag
+	suffixes := []string{
+		"-slim",
+		"-trixie", "-bookworm", "-bullseye", "-buster",
+		"-alpine3.22", "-alpine3.21", "-alpine3.20", "-alpine3.19", "-alpine",
+		"-noble", "-jammy", "-focal",
+	}
+	for {
+		changed := false
+		for _, suffix := range suffixes {
+			if strings.HasSuffix(cleaned, suffix) && len(cleaned) > len(suffix) {
+				cleaned = strings.TrimSuffix(cleaned, suffix)
+				changed = true
+			}
+		}
+		if !changed {
+			return cleaned
+		}
+	}
 }
 
 func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step string, warnOnly bool, systemRoot string, recipePaths []string) error {

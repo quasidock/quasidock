@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   End-to-end verification suite for the MSYS2 PHP family images
-  (msys2-devel, php-cli, php-fpm, composer) and downstream Dockerfiles.
+  (msys2:devel, php-cli, php-fpm, composer) and downstream Dockerfiles.
 #>
 param(
   [string]$QuasidockExe = '',
@@ -171,11 +171,11 @@ try {
   Write-Host "Using QUASIDOCK_HOME=$env:QUASIDOCK_HOME"
 
   if (-not $SkipBuild) {
-    foreach ($recipe in @('msys2-base.json', 'msys2-devel.json', 'php-cli.json', 'php-fpm.json', 'composer.json')) {
-      $path = Join-Path $repoRoot "run-msys2\recipes\$recipe"
-      Write-Host "Building $recipe ..."
+    foreach ($relPath in @('recipes\msys2\base.json', 'recipes\msys2\devel.json', 'run-msys2\recipes\php-cli.json', 'run-msys2\recipes\php-fpm.json', 'run-msys2\recipes\composer.json')) {
+      $path = Join-Path $repoRoot $relPath
+      Write-Host "Building $relPath ..."
       $res = Invoke-QD @('build', $path)
-      Assert-Ok "build $recipe" $res.ExitCode $res.Output
+      Assert-Ok "build $relPath" $res.ExitCode $res.Output
     }
   }
 
@@ -329,19 +329,19 @@ CMD ["php", "-r", "echo extension_loaded('intl') ? Locale::getPrimaryLanguage('e
     }
   }
 
-  # 7. Reproducibility rebuild check on msys2-devel
+  # 7. Reproducibility rebuild check on msys2:devel
   if (-not $SkipRebuildCheck) {
-    $develPath = Join-Path $repoRoot 'run-msys2\recipes\msys2-devel.json'
+    $develPath = Join-Path $repoRoot 'recipes\msys2\devel.json'
     $r1 = Invoke-QD @('build', $develPath)
-    Assert-Ok 'msys2-devel digest read' $r1.ExitCode $r1.Output
+    Assert-Ok 'msys2:devel digest read' $r1.ExitCode $r1.Output
     $r2 = Invoke-QD @('build', '--rebuild', $develPath)
-    Assert-Ok 'msys2-devel --rebuild' $r2.ExitCode $r2.Output
+    Assert-Ok 'msys2:devel --rebuild' $r2.ExitCode $r2.Output
     $m1 = ([regex]::Match($r1.Output, 'manifest (sha256:[0-9a-f]+)')).Groups[1].Value
     $m2 = ([regex]::Match($r2.Output, 'manifest (sha256:[0-9a-f]+)')).Groups[1].Value
     if (-not $m1 -or $m1 -ne $m2) {
-      throw "Reproducibility mismatch for msys2-devel: first=$m1 rebuild=$m2"
+      throw "Reproducibility mismatch for msys2:devel: first=$m1 rebuild=$m2"
     }
-    Write-Host "PASS: msys2-devel reproducible manifest ($m1)"
+    Write-Host "PASS: msys2:devel reproducible manifest ($m1)"
   }
 
   Write-Host "`nALL PHP FAMILY CHECKS PASSED!"

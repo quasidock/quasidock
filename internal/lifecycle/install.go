@@ -33,23 +33,59 @@ func Install(ctx *context.Context, image *oci.Image) error {
 	}
 	ctx.Timed(start, "deploy")
 
-	name, err := store.ImageName(ctx.Env["QUASIDOCK_REGISTRY"], image.Source)
+	envReg := ""
+	if ctx != nil && ctx.Env != nil {
+		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
+	}
+	name, err := store.ImageName(envReg, image.Source)
 	if err != nil {
-		name, err = store.ImageName(ctx.Env["QUASIDOCK_REGISTRY"], cfg.ID+":"+cfg.Version)
+		name, err = store.ImageName(envReg, cfg.ID+":"+cfg.Version)
 	}
 	if err != nil {
 		return err
 	}
-	if err := ctx.Store.RegisterImage(store.Ref{
+	names := []string{name}
+	seenNames := map[string]bool{name: true}
+	var displayTags []string
+	for _, alias := range image.AliasTags {
+		aliasName, err := store.ImageName(envReg, cfg.ID+":"+alias)
+		if err != nil {
+			return err
+		}
+		if !seenNames[aliasName] {
+			seenNames[aliasName] = true
+			names = append(names, aliasName)
+		}
+		displayTags = append(displayTags, alias)
+	}
+	for _, extra := range image.ExtraTags {
+		extraName, err := store.ImageName(envReg, extra)
+		if err != nil {
+			return err
+		}
+		if !seenNames[extraName] {
+			seenNames[extraName] = true
+			names = append(names, extraName)
+		}
+		displayTags = append(displayTags, extra)
+	}
+	policy := store.DefaultAlways
+	if image.KeepExistingDefault {
+		policy = store.DefaultIfUnset
+	}
+	if err := ctx.Store.RegisterImageWithTags(store.Ref{
 		ID:       cfg.ID,
 		Version:  cfg.Version,
 		Manifest: image.ManifestDigest,
 		Source:   image.Source,
-	}, name, true); err != nil {
+	}, names, policy); err != nil {
 		return err
 	}
 
 	ctx.Note("installed %s %s\n  manifest %s", cfg.ID, cfg.Version, image.ManifestDigest)
+	if len(displayTags) > 0 {
+		ctx.Note("  tags     %s", strings.Join(displayTags, ", "))
+	}
 	for alias, r := range cfg.From {
 		ctx.Note("  from     %s: %s %s", alias, r.ID, r.Version)
 	}

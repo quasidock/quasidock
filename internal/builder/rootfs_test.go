@@ -331,3 +331,73 @@ func TestResolveDockerfileMSYS2BasePHPMappings(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveDockerfileMSYS2BaseMultiTagRepo(t *testing.T) {
+	st, err := store.Open(t.TempDir(), false, `Software\Quasidock\Test\RootfsResolveMultiTag`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &context.Context{Store: st, Env: map[string]string{}}
+	work := t.TempDir()
+	pkg := filepath.Join(work, "min.pkg.tar.zst")
+	writeTarZst(t, pkg, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "usr/bin/msys-2.0.dll"}, body: "msys"},
+		{hdr: tar.Header{Name: "usr/bin/bash.exe"}, body: "bash"},
+	})
+
+	// Build php 8.5 cli, php 8.5 fpm, and msys2 base/minimal with tags.json.
+	for _, spec := range []struct {
+		id, version string
+		tags        []string
+	}{
+		{"php", "8.5.13", []string{"php:8.5.13", "php:8.5-cli", "php:cli", "php:8.5", "php:latest"}},
+		{"php", "8.5.13-fpm", []string{"php:8.5.13-fpm", "php:8.5-fpm", "php:fpm"}},
+		{"msys2", "20261120", []string{"msys2:20261120", "msys2:base", "msys2:latest"}},
+		{"msys2", "3.6.12-1-minimal", []string{"msys2:3.6.12-1-minimal", "msys2:minimal"}},
+	} {
+		rp := filepath.Join(work, spec.id+"-"+spec.version+".json")
+		body := `{"id":"` + spec.id + `","version":"` + spec.version + `","rootfs":"msys2","entrypoint":["/usr/bin/bash"],"path":["usr/bin"],"stages":[{"name":"s","sources":[{"path":"min.pkg.tar.zst"}]}]}`
+		if err := os.WriteFile(rp, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		img, err := Build(ctx, rp, Options{})
+		if err != nil {
+			t.Fatalf("build %s:%s: %v", spec.id, spec.version, err)
+		}
+		var names []string
+		for _, shortTag := range spec.tags {
+			full, err := store.ImageName("", shortTag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, full)
+		}
+		if err := st.RegisterImageWithTags(store.Ref{ID: spec.id, Version: spec.version, Manifest: img.ManifestDigest}, names, store.DefaultIfUnset); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := map[string]struct{ id, version string }{
+		"php:8.5-fpm":                            {"php", "8.5.13-fpm"},
+		"docker.io/library/php:8.5-fpm-bookworm": {"php", "8.5.13-fpm"},
+		"php:8.5-cli-alpine3.21":                 {"php", "8.5.13"},
+		"php:8.5-bookworm-slim":                  {"php", "8.5.13"},
+		"msys2:base":                             {"msys2", "20261120"},
+		"msys2:minimal":                          {"msys2", "3.6.12-1-minimal"},
+		"msys2-base":                             {"msys2", "20261120"},
+		"msys2-minimal":                          {"msys2", "3.6.12-1-minimal"},
+		"ubuntu:24.04":                           {"msys2", "20261120"},
+	}
+	for from, want := range cases {
+		got, err := resolveDockerfileMSYS2Base(ctx, from)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", from, err)
+		}
+		if got.Config.ID != want.id || got.Config.Version != want.version {
+			t.Fatalf("resolve %q -> %s:%s, want %s:%s", from, got.Config.ID, got.Config.Version, want.id, want.version)
+		}
+	}
+}

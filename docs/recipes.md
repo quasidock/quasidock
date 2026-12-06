@@ -772,6 +772,74 @@ runs:
   sources, resets build profile folders, overlays the verified `dir`, records the
   digest in `build.vendor`, and runs `build` offline.
 
+## Multi-version repositories and `tags.json`
+
+A single OCI repository (`id`) can publish multiple concurrent versions or variants
+(for example `msys2:base`, `msys2:minimal`, `msys2:devel`, or `php:8.5-fpm` and
+`php:8.4-cli`) by placing recipes under `recipes/<id>/` alongside a `tags.json`
+manifest:
+
+```text
+recipes/
+  msys2/
+    tags.json
+    base.json
+    minimal.json
+    devel.json
+```
+
+`tags.json` maps stream names to recipe files and declares which alias tags point to
+each stream:
+
+```json
+{
+  "id": "msys2",
+  "streams": [
+    {
+      "name": "base",
+      "recipe": "base.json",
+      "tags": ["{version}-base", "base", "latest"],
+      "default": true
+    },
+    {
+      "name": "minimal",
+      "recipe": "minimal.json",
+      "tags": ["minimal"]
+    },
+    {
+      "name": "devel",
+      "recipe": "devel.json",
+      "tags": ["devel"]
+    }
+  ]
+}
+```
+
+Rules and behavior:
+
+- **Canonical tag**: every recipe always owns `<id>:<version>`, where `version` is
+  unique across streams of the same `<id>` (e.g. `20261120` vs `20261120-devel`).
+  Reserved tags (`ci-*`, `seed-*`, `*.sources`, `*.sig`) are rejected.
+- **Alias tags**: each stream's `tags` array expands `{version}` literally and must
+  be pairwise disjoint across all streams in `tags.json`. In multi-stream
+  repositories, each stream's `name` must appear in its expanded tags.
+- **Default stream**: the stream with `"default": true` (or owning `latest`) sets
+  the default entry shown by `quasidock search`. Use `quasidock search --tags`
+  (`-a`) to list every published stream and its alias tags.
+- **Local `quasidock build` auto-tagging**:
+  - When building a recipe file covered by a sibling or parent `tags.json` (up to
+    two directory levels up), `quasidock build` registers `<id>:<version>` and all
+    expanded alias tags from `tags.json` atomically without mutating image config
+    or manifest digests. Building a non-default stream preserves an existing local
+    default for `<id>`.
+  - Flat recipes with no matching `tags.json` skip auto-registration unless explicit
+    `-t` / `--tag` flags are passed (accepting bare `TAG`, `ID:TAG`, or
+    `REGISTRY/ID:TAG`).
+- **Alias-tag pinning**: recipes that depend on a multi-stream image should pin a
+  stable alias tag together with the exact manifest digest (for example
+  `"msys2:base@sha256:..."` or `"msys2:devel@sha256:..."`). Both `quasidock-publish`
+  and `scripts/rebuild.sh` preserve the alias tag while refreshing the digest.
+
 ## Pins and rebuilding
 
 All `from`, `sdk`, and `source.image` references must be pinned with

@@ -55,11 +55,14 @@ type Manifest struct {
 
 // Image represents an image ready to install (produced by build or pulled from remote).
 type Image struct {
-	ManifestDigest string
-	Manifest       Manifest
-	Config         AppConfig
-	Source         string
-	Described      bool
+	ManifestDigest      string
+	Manifest            Manifest
+	Config              AppConfig
+	Source              string
+	Described           bool
+	AliasTags           []string
+	ExtraTags           []string
+	KeepExistingDefault bool
 }
 
 type Sandbox string

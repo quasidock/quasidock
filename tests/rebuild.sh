@@ -59,7 +59,11 @@ export QUASIDOCK=$work/fake-quasidock
 export FAKE_CALLS=$work/calls
 cat >"$QUASIDOCK" <<'EOF'
 #!/usr/bin/env bash
-if [ "$1" = inspect ]; then cat "$QUASIDOCK_HOME/fake-images/$4"; exit; fi
+if [ "$1" = inspect ]; then
+    ref=${4//:/__}
+    cat "$QUASIDOCK_HOME/fake-images/$ref"
+    exit
+fi
 [ "$1" = build ] || exit 9
 name=${2##*[\\/]}
 echo "$name" >>"$FAKE_CALLS"
@@ -67,10 +71,12 @@ if [ "${FAKE_FAIL:-}" = "$name" ]; then
     echo "error: it broke, for a test"
     exit 1
 fi
-id=$(sed -n 's/^ *"id": *"\([^"]*\)".*/\1/p' "$2")
+id=$(grep -o '"id": *"[^"]*"' "$2" | head -1 | cut -d'"' -f4)
+ver=$(grep -o '"version": *"[^"]*"' "$2" | head -1 | cut -d'"' -f4)
 hex=$(sha256sum <"$2" | cut -d' ' -f1)
 mkdir -p "$QUASIDOCK_HOME/fake-images"
 printf 'sha256:%s\n' "$hex" >"$QUASIDOCK_HOME/fake-images/$id"
+printf 'sha256:%s\n' "$hex" >"$QUASIDOCK_HOME/fake-images/${id}__${ver}"
 EOF
 chmod +x "$QUASIDOCK"
 
@@ -155,6 +161,65 @@ fresh
 r go go 1.2.3 top:4.0
 circle() { ! bash "$script" --plan go.json >/dev/null 2>"$work/err" && grep -q 'in a circle' "$work/err"; }
 check "pins that go in a circle are an error" circle
+
+# Multi-version repos: intra-repo dependencies, alias-tag preservation, and matrix.json sync.
+rm -rf "$recipes"
+mkdir -p "$recipes/msys2" "$recipes/php/8.5" "$recipes/php/8.4"
+cat >"$recipes/msys2/tags.json" <<'EOF'
+{
+  "id": "msys2",
+  "streams": [
+    {"name": "base", "recipe": "base.json", "tags": ["base", "latest"], "default": true},
+    {"name": "devel", "recipe": "devel.json", "tags": ["devel"]}
+  ]
+}
+EOF
+cat >"$recipes/msys2/base.json" <<'EOF'
+{"id": "msys2", "version": "20261120"}
+EOF
+cat >"$recipes/msys2/devel.json" <<EOF
+{"id": "msys2", "version": "20261120-devel", "stages": [{"sources": [{"image": "msys2:base@sha256:$old"}]}]}
+EOF
+cat >"$recipes/php/tags.json" <<'EOF'
+{
+  "id": "php",
+  "streams": [
+    {"name": "8.5-cli", "recipe": "8.5/cli.json", "tags": ["8.5-cli", "8.5", "latest"], "default": true},
+    {"name": "8.4-cli", "recipe": "8.4/cli.json", "tags": ["8.4-cli", "8.4"]}
+  ]
+}
+EOF
+cat >"$recipes/php/matrix.json" <<EOF
+{"shared": {"msys2": "msys2:devel@sha256:$old"}}
+EOF
+cat >"$recipes/php/8.5/cli.json" <<EOF
+{"id": "php", "version": "8.5.4", "stages": [{"sources": [{"image": "msys2:devel@sha256:$old"}]}]}
+EOF
+cat >"$recipes/php/8.4/cli.json" <<EOF
+{"id": "php", "version": "8.4.1", "stages": [{"sources": [{"image": "other:1@sha256:$old"}]}]}
+EOF
+cat >"$recipes/app.json" <<EOF
+{"id": "app", "version": "1.0", "sdk": {"php": "php:8.5-cli@sha256:$old"}}
+EOF
+cat >"$recipes/other.json" <<'EOF'
+{"id": "other", "version": "1"}
+EOF
+printf 'msys2/base.json\nmsys2/devel.json\nphp/8.5/cli.json\nphp/8.4/cli.json\napp.json\nother.json\n' >"$work/published.txt"
+mv_plan=$(bash "$script" --plan msys2:base | words)
+check "multi-version --plan resolves id:stream and intra-repo pins without unrelated streams" \
+    [ "$mv_plan" = "msys2/base msys2/devel php/8.5/cli app" ]
+store=$work/store_mv
+export QUASIDOCK_HOME=$store
+: >"$FAKE_CALLS"
+bash "$script" msys2:base >/dev/null
+base_hex=$(hex_of "msys2__20261120")
+devel_hex=$(hex_of "msys2__20261120-devel")
+php85_hex=$(hex_of "php__8.5.4")
+check "multi-version rebuild preserves alias tag on intra-repo pin" has msys2/devel "\"msys2:base@sha256:$base_hex\""
+check "multi-version rebuild preserves alias tag on cross-repo pin" has php/8.5/cli "\"msys2:devel@sha256:$devel_hex\""
+check "multi-version rebuild syncs matrix.json pins" grep -qF "\"msys2:devel@sha256:$devel_hex\"" "$recipes/php/matrix.json"
+check "multi-version rebuild preserves php alias tag in downstream consumer" has app "\"php:8.5-cli@sha256:$php85_hex\""
+check "multi-version rebuild leaves unrelated stream untouched" has php/8.4/cli "\"other:1@sha256:$old\""
 
 # The real recipes.
 unset REBUILD_RECIPES REBUILD_PUBLISHED QUASIDOCK_HOME QUASIDOCK REBUILD_LOGS

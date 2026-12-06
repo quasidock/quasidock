@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 script=$root/scripts/repin.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/repin test.XXXXXXXX")
-trap 'rm -f "$work"/*; rmdir "$work"' EXIT
+trap 'rm -rf "$work"' EXIT
 export REPIN_RECIPES=$work
 export REPIN_PUBLISHED=$work/published.txt
 export REPIN_CALLS=$work/calls
@@ -118,3 +118,15 @@ for bad in --unknown "$work/missing.json"; do
     test ! -s "$REPIN_CALLS"
 done
 echo 'ok    invalid options and unreadable inputs fail before registry access'
+
+mkdir -p "$work/php/8.5"
+cat >"$work/php/matrix.json" <<EOF
+{"shared":{"base":"base:2@sha256:$old"}}
+EOF
+cat >"$work/php/8.5/cli.json" <<EOF
+{"id":"php","version":"8.5.4","from":{"base":"base:2@sha256:$old"}}
+EOF
+bash "$script" php/8.5/cli.json >"$work/output"
+grep -q "base:2@$REPIN_BASE" "$work/php/8.5/cli.json"
+grep -q "base:2@$REPIN_BASE" "$work/php/matrix.json"
+echo 'ok    nested multi-version recipes repin and synchronize parent matrix.json'

@@ -37,7 +37,7 @@ all=$(grep -v -e '^#' -e '^\s*$' "$groups_file" | cut -d: -f1 | grep -vx skip | 
 # What checks any group: a change to one checks both families.
 common_paths=(
     recipes/sdk-tools/ tests/sdktools/
-    tests/published.sh tests/seed-store.sh tests/cmd/imports/main.go scripts/ci-groups.sh
+    tests/published.sh tests/seed-store.sh tests/cmd/imports/main.go scripts/ci-groups.sh scripts/recipes-lib.sh
     "$groups_file" scripts/published-recipes.txt .github/workflows/reproduce.yml .gitattributes
 )
 # Paths whose change means a family is checked: a file, or a directory
@@ -65,21 +65,25 @@ gdal_paths=(
 for group in $gtk_groups; do
     for recipe in $(grep "^$group:" "$groups_file" | cut -d: -f2-); do
         gtk_paths+=("recipes/$recipe" "recipes/${recipe%.json}/")
+        [[ $recipe == */* ]] && gtk_paths+=("recipes/${recipe%%/*}/tags.json" "recipes/${recipe%%/*}/")
     done
 done
 for group in $qt_groups; do
     for recipe in $(grep "^$group:" "$groups_file" | cut -d: -f2-); do
         qt_paths+=("recipes/$recipe" "recipes/${recipe%.json}/")
+        [[ $recipe == */* ]] && qt_paths+=("recipes/${recipe%%/*}/tags.json" "recipes/${recipe%%/*}/")
     done
 done
 for group in $texlive_groups; do
     for recipe in $(grep "^$group:" "$groups_file" | cut -d: -f2-); do
         texlive_paths+=("recipes/$recipe" "recipes/${recipe%.json}/")
+        [[ $recipe == */* ]] && texlive_paths+=("recipes/${recipe%%/*}/tags.json" "recipes/${recipe%%/*}/")
     done
 done
 for group in $gdal_groups; do
     for recipe in $(grep "^$group:" "$groups_file" | cut -d: -f2-); do
         gdal_paths+=("recipes/$recipe" "recipes/${recipe%.json}/")
+        [[ $recipe == */* ]] && gdal_paths+=("recipes/${recipe%%/*}/tags.json" "recipes/${recipe%%/*}/")
     done
 done
 

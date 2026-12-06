@@ -89,3 +89,59 @@ func TestCatalogJSONRoundTrip(t *testing.T) {
 		t.Errorf("unexpected unmarshaled back: %+v", back)
 	}
 }
+
+func TestMultiVersionCatalogEntryAndSearch(t *testing.T) {
+	dCLI := "sha256:" + strings.Repeat("a", 64)
+	dFPM := "sha256:" + strings.Repeat("b", 64)
+	entry := EntryFromVersions("php", []VersionEntry{
+		{
+			Stream:   "8.5-cli",
+			Version:  "8.5.13",
+			Tags:     []string{"8.5.13", "8.5.13-cli", "8.5-cli", "cli", "latest"},
+			Manifest: dCLI,
+			Download: 4000,
+			Default:  true,
+			Name:     strPtr("PHP CLI"),
+			Summary:  strPtr("PHP 8.5 CLI"),
+		},
+		{
+			Stream:   "8.5-fpm",
+			Version:  "8.5.13-fpm",
+			Tags:     []string{"8.5.13-fpm", "8.5-fpm", "fpm"},
+			Manifest: dFPM,
+			Download: 4200,
+			Name:     strPtr("PHP FPM"),
+			Summary:  strPtr("FastCGI Process Manager"),
+		},
+	}, strPtr("https://www.php.net/"), strPtr("PHP-3.01"))
+
+	if entry.Version != "8.5.13" || entry.Manifest != dCLI || len(entry.Versions) != 2 {
+		t.Fatalf("unexpected headline entry: %+v", entry)
+	}
+	if rank, ok := RankOf(entry, []string{"fpm"}); !ok || rank != 0 {
+		t.Fatalf("RankOf fpm = (%d, %v), want (0, true)", rank, ok)
+	}
+	if rank, ok := RankOf(entry, []string{"fastcgi"}); !ok || rank != 1 {
+		t.Fatalf("RankOf fastcgi = (%d, %v), want (1, true)", rank, ok)
+	}
+
+	// Verify older v1 catalog readers still unmarshal cleanly.
+	raw, err := json.Marshal(Catalog{Registry: "ghcr.io/quasidock/quasidock", Apps: []Entry{entry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy struct {
+		Registry string `json:"registry"`
+		Apps     []struct {
+			ID       string `json:"id"`
+			Version  string `json:"version"`
+			Manifest string `json:"manifest"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatalf("legacy unmarshal: %v", err)
+	}
+	if len(legacy.Apps) != 1 || legacy.Apps[0].ID != "php" || legacy.Apps[0].Version != "8.5.13" || legacy.Apps[0].Manifest != dCLI {
+		t.Fatalf("unexpected legacy view: %+v", legacy)
+	}
+}

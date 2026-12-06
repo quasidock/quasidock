@@ -227,8 +227,11 @@ func TestWorkflowAlwaysVerifiesAndPromotes(t *testing.T) {
 		}
 		previous = at
 	}
-	if !strings.Contains(workflow, "recipes=(out/publishing/recipes/*.json)") {
+	if !strings.Contains(workflow, "find out/publishing/recipes") {
 		t.Fatal("release checks do not use prepared recipes")
+	}
+	if !strings.Contains(workflow, "quasidock-publish render --check") {
+		t.Fatal("plan job does not verify rendered matrix recipes")
 	}
 	reusable, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "publish-image.yml"))
 	if err != nil {
@@ -269,5 +272,167 @@ func TestValidationRejectsStalePreparedRecipesAndPins(t *testing.T) {
 		if err := plan.ValidateReports(recipes, map[string]Report{"go": depReport, "app": altered}); err == nil {
 			t.Fatal("accepted a stale or inconsistent publication report")
 		}
+	}
+}
+
+func TestMultiVersionAndIntraRepoPublishingGraph(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldA := "sha256:" + strings.Repeat("a", 64)
+	oldB := "sha256:" + strings.Repeat("b", 64)
+	newA := "sha256:" + strings.Repeat("c", 64)
+
+	write("scripts/published-recipes.txt", strings.Join([]string{
+		"msys2/base.json",
+		"msys2/devel.json",
+		"php/8.5/cli.json",
+		"php/8.5/fpm.json",
+		"composer.json",
+	}, "\n")+"\n")
+	write("recipes/msys2/tags.json", `{
+  "id": "msys2",
+  "streams": [
+    {"name": "base", "recipe": "base.json", "tags": ["{version}-base", "base", "latest"], "default": true},
+    {"name": "devel", "recipe": "devel.json", "tags": ["devel"]}
+  ]
+}`)
+	write("recipes/msys2/base.json", `{"id":"msys2","version":"20261120","entrypoint":["/usr/bin/bash"],"stages":[{"name":"s","sources":[{"path":"base.txt"}]}]}`)
+	write("recipes/msys2/devel.json", `{"id":"msys2","version":"20261120-devel","entrypoint":["/usr/bin/bash"],"stages":[{"name":"s","sources":[{"image":"msys2:base@`+oldA+`"}]}]}`)
+	write("recipes/php/tags.json", `{
+  "id": "php",
+  "streams": [
+    {"name": "8.5-cli", "recipe": "8.5/cli.json", "tags": ["{version}-cli", "8.5-cli", "cli", "latest"], "default": true},
+    {"name": "8.5-fpm", "recipe": "8.5/fpm.json", "tags": ["8.5-fpm", "fpm"]}
+  ]
+}`)
+	write("recipes/php/8.5/cli.json", `{"id":"php","version":"8.5.13","entrypoint":["/usr/local/bin/php"],"stages":[{"name":"s","sources":[{"image":"msys2:devel@`+oldB+`"},{"path":"../shared/build.sh"}]}]}`)
+	write("recipes/php/8.5/fpm.json", `{"id":"php","version":"8.5.13-fpm","entrypoint":["/usr/local/bin/php-fpm"],"stages":[{"name":"s","sources":[{"image":"msys2:devel@`+oldB+`"},{"path":"../shared/build.sh"}]}]}`)
+	write("recipes/composer.json", `{"id":"composer","version":"2.11.3","entrypoint":["/usr/local/bin/composer"],"stages":[{"name":"s","sources":[{"image":"php:8.5-cli@`+oldA+`"}]}]}`)
+
+	recipes, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load multi-version repo: %v", err)
+	}
+	ordered, err := Order(recipes)
+	if err != nil {
+		t.Fatalf("Order: %v", err)
+	}
+	var orderKeys []string
+	for _, r := range ordered {
+		orderKeys = append(orderKeys, r.Key())
+	}
+	if slices.Index(orderKeys, "msys2:base") > slices.Index(orderKeys, "msys2:devel") {
+		t.Fatalf("msys2:base must precede msys2:devel: %v", orderKeys)
+	}
+	if slices.Index(orderKeys, "php:8.5-cli") > slices.Index(orderKeys, "composer") {
+		t.Fatalf("php:8.5-cli must precede composer: %v", orderKeys)
+	}
+
+	// Verify unique staging tags & workflow job IDs for concurrent streams.
+	wf := Workflow(ordered)
+	for _, want := range []string{
+		"image_msys2__base:",
+		"image_msys2__devel:",
+		"image_php__8_5_cli:",
+		"image_php__8_5_fpm:",
+		"slug: php--8.5-cli",
+		"slug: php--8.5-fpm",
+	} {
+		if !strings.Contains(wf, want) {
+			t.Fatalf("workflow missing %q", want)
+		}
+	}
+
+	// Verify nested relative changedInput (../shared/build.sh) selects php streams + composer, not msys2.
+	baseline := Baseline{
+		Commit:   strings.Repeat("d", 40),
+		Prepared: map[string]string{},
+		Tags:     map[string][]string{},
+	}
+	var catEntries []catalog.Entry
+	byRepo := map[string][]catalog.VersionEntry{}
+	for _, r := range ordered {
+		baseline.Prepared[r.Key()] = RecipeDigest(r.Bytes)
+		baseline.Tags[r.Key()] = r.AllTags()
+		byRepo[r.ID] = append(byRepo[r.ID], catalog.VersionEntry{
+			Stream:   r.Stream,
+			Version:  r.Version,
+			Tags:     r.AllTags(),
+			Manifest: oldA,
+			Default:  r.Default,
+		})
+	}
+	for id, vs := range byRepo {
+		catEntries = append(catEntries, catalog.EntryFromVersions(id, vs, nil, nil))
+	}
+
+	p, err := Select(ordered, strings.Repeat("e", 40), "ci-5", oldA, baseline, catEntries, []string{"recipes/php/shared/build.sh"}, false)
+	if err != nil {
+		t.Fatalf("Select nested shared input: %v", err)
+	}
+	gotSelected := slices.Sorted(maps.Keys(p.Selected))
+	wantSelected := []string{"composer", "php:8.5-cli", "php:8.5-fpm"}
+	if !slices.Equal(gotSelected, wantSelected) {
+		t.Fatalf("selected = %v, want %v", gotSelected, wantSelected)
+	}
+
+	// Verify Prepare preserves alias tag "php:8.5-cli" while updating digest.
+	var phpCLI, comp Recipe
+	for _, r := range ordered {
+		switch r.Key() {
+		case "php:8.5-cli":
+			phpCLI = r
+		case "composer":
+			comp = r
+		}
+	}
+	cliReport := Report{
+		Key: phpCLI.Key(), Slug: phpCLI.Slug(), Recipe: phpCLI.File, ID: phpCLI.ID, Stream: phpCLI.Stream,
+		Version: phpCLI.Version, Tags: phpCLI.AllTags(), Digest: newA, Commit: p.Commit, Tag: p.Tag,
+		StageTag: phpCLI.StageTag(p.Tag), Registry: Registry, RecipeJSON: phpCLI.Bytes, Pins: phpCLI.Pins,
+	}
+	preparedComp, err := p.Prepare(comp, ordered, map[string]Report{phpCLI.Key(): cliReport})
+	if err != nil {
+		t.Fatalf("Prepare composer: %v", err)
+	}
+	if !strings.Contains(string(preparedComp), `"php:8.5-cli@`+newA+`"`) {
+		t.Fatalf("Prepare did not preserve alias tag php:8.5-cli: %s", preparedComp)
+	}
+
+	// Verify tag-only Retag selects 0 builds and marks only the retagged stream.
+	retagged := slices.Clone(ordered)
+	for i := range retagged {
+		if retagged[i].Key() == "php:8.5-fpm" {
+			retagged[i].AliasTags = append(slices.Clone(retagged[i].AliasTags), "8-fpm")
+		}
+	}
+	pRetag, err := Select(retagged, strings.Repeat("e", 40), "ci-6", oldA, baseline, catEntries, []string{"recipes/php/tags.json"}, false)
+	if err != nil {
+		t.Fatalf("Select tag-only retag: %v", err)
+	}
+	if len(pRetag.Selected) != 0 {
+		t.Fatalf("tag-only change unexpectedly selected builds: %v", pRetag.Selected)
+	}
+	if _, ok := pRetag.Retag["php:8.5-fpm"]; !ok || len(pRetag.Retag) != 1 {
+		t.Fatalf("expected php:8.5-fpm in Retag, got %+v", pRetag.Retag)
+	}
+	if !pRetag.Changed() {
+		t.Fatal("retag-only plan should report Changed() == true")
+	}
+}
+
+func TestRepoRenderedRecipesUpToDate(t *testing.T) {
+	if _, err := RenderAll(filepath.Join("..", ".."), nil, true); err != nil {
+		t.Fatal(err)
 	}
 }

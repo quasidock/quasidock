@@ -1,4 +1,4 @@
-FROM msys2-base AS builder
+FROM msys2:base AS builder
 RUN pacman-key --init && \
     pacman-key --populate msys2 && \
     pacman -Sy --noconfirm mingw-w64-ucrt-x86_64-jq && \

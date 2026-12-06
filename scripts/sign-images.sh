@@ -24,6 +24,8 @@ root_w=$(cygpath -w "$root")
 quasidock=${QUASIDOCK:-$root_w\\out\\bin\\quasidock.exe}
 # shellcheck source=scripts/sign-lib.sh
 . "$root/scripts/sign-lib.sh"
+# shellcheck source=scripts/recipes-lib.sh
+. "$root/scripts/recipes-lib.sh"
 
 check_key
 cosign=$(find_cosign)
@@ -38,7 +40,6 @@ if [ "${1:-}" = --images ]; then
 elif [ $# -eq 0 ]; then
     for name in $(grep -v '^#' "$root/scripts/published-recipes.txt" | tr -d '\r'); do set -- "$@" "$root/recipes/$name"; done
 fi
-field() { grep -o "\"$1\": *\"[^\"]*\"" "$2" | head -1 | cut -d'"' -f4; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 work_w=$(cygpath -w "$work")
@@ -46,9 +47,9 @@ work_w=$(cygpath -w "$work")
 signed=0
 already=0
 for recipe in "$@"; do
-    id=$(field id "$recipe")
-    version=$(field version "$recipe")
-    for tag in "$version" latest; do
+    IFS=$'\t' read -r rdir rrel <<<"$(qd_recipe_root_and_rel "$root/recipes" "$recipe")"
+    IFS=$'\t' read -r id _stream _key _slug _version _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
+    for tag in $all_tags; do
         images+=("$id:$tag")
     done
 done

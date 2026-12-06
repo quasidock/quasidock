@@ -16,7 +16,16 @@ chmod +x "$QUASIDOCK"
 bash "$root/scripts/publish.sh" --stage ci-123 busybox
 test "$(cat "$PUBLISH_CALLS")" = $'tag busybox ghcr.io/quasidock/quasidock/busybox:ci-123\npush --sources ghcr.io/quasidock/quasidock/busybox:ci-123'
 echo 'ok    staging pushes sources to the candidate tag only'
-for rejected in latest 1.0 ci-not-a-run; do
+: >"$PUBLISH_CALLS"
+busybox_ver=$(grep -o '"version": *"[^"]*"' "$root/recipes/busybox.json" | head -1 | cut -d'"' -f4)
+bash "$root/scripts/publish.sh" --stage ci-123-8.5-fpm "busybox:$busybox_ver"
+test "$(cat "$PUBLISH_CALLS")" = $'tag busybox:'"$busybox_ver"$' ghcr.io/quasidock/quasidock/busybox:ci-123-8.5-fpm\npush --sources ghcr.io/quasidock/quasidock/busybox:ci-123-8.5-fpm'
+echo 'ok    staging supports stream-scoped candidate tags and explicit id:version refs'
+: >"$PUBLISH_CALLS"
+if bash "$root/scripts/publish.sh" --stage ci-123 busybox:not-the-allowlisted-version >"$work/output" 2>&1; then exit 1; fi
+test ! -s "$PUBLISH_CALLS"
+echo 'ok    staging rejects mismatched id:version outside the allowlist'
+for rejected in latest 1.0 ci-not-a-run ci-123-bad/tag; do
     : >"$PUBLISH_CALLS"
     if bash "$root/scripts/publish.sh" --stage "$rejected" busybox >"$work/output" 2>&1; then exit 1; fi
     test ! -s "$PUBLISH_CALLS"

@@ -123,6 +123,7 @@ for arg in "$@"; do
 done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/scripts/recipes-lib.sh"
 table=${UPSTREAM_TABLE:-$root/scripts/upstream.txt}
 recipes_dir=${UPSTREAM_RECIPES:-$root/recipes}
 published=${UPSTREAM_PUBLISHED:-$root/scripts/published-recipes.txt}
@@ -224,15 +225,30 @@ done <"$table"
 # The recipes' sources and pins, read relative to their directory.
 shopt -s nullglob
 cd "$recipes_dir" || exit 2
-recipe_files=(*.json)
+recipes_dir=$(pwd)
+mapfile -t recipe_files < <(qd_recipe_files "$recipes_dir")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-declare -A recipe_id consumers is_published
+declare -A recipe_id id_count single_recipe_of tag_owner consumers is_published
 for recipe in "${recipe_files[@]}"; do
-    id=$(grep -o '"id": *"[^"]*"' "$recipe" | head -1 | cut -d'"' -f4)
-    recipe_id[${recipe%.json}]=$id
+    rkey=${recipe%.json}
+    IFS=$'\t' read -r id _stream _key _slug _ver _def all_tags <<<"$(qd_recipe_meta "$recipes_dir" "$recipe")"
+    recipe_id[$rkey]=$id
+    id_count[$id]=$(( ${id_count[$id]:-0} + 1 ))
+    single_recipe_of[$id]=$rkey
+    for t in $all_tags; do
+        tag_owner[$id:$t]=$rkey
+    done
 done
+resolve_pin_producer() {
+    local pid=$1 ptag=$2
+    if [ "${id_count[$pid]:-0}" -eq 1 ]; then
+        printf '%s\n' "${single_recipe_of[$pid]}"
+    else
+        printf '%s\n' "${tag_owner[$pid:$ptag]:-}"
+    fi
+}
 if [ -f "$published" ]; then
     while IFS= read -r name; do
         name=${name%$'\r'}
@@ -240,9 +256,22 @@ if [ -f "$published" ]; then
         is_published[${name%.json}]=1
     done <"$published"
 fi
-while IFS=: read -r recipe pinned_id _; do
-    consumers[$pinned_id]+=" ${recipe%.json}"
-done < <(grep -oH '"[A-Za-z0-9_.-]*:[^"@ ]*@sha256:[0-9a-f]\{64\}"' "${recipe_files[@]}" | tr -d '"')
+if [ "${#recipe_files[@]}" -gt 0 ]; then
+    while IFS= read -r hit; do
+        recipe=${hit%%:*}
+        pin=${hit#*:}
+        pin=${pin//\"/}
+        ref=${pin%%@*}
+        pinned_id=${ref%%:*}
+        pinned_tag=${ref#*:}
+        producer=$(resolve_pin_producer "$pinned_id" "$pinned_tag")
+        [ -n "$producer" ] || continue
+        case " ${consumers[$producer]:-} " in
+        *" ${recipe%.json} "*) ;;
+        *) consumers[$producer]+=" ${recipe%.json}" ;;
+        esac
+    done < <(grep -oH '"[A-Za-z0-9_.-]*:[^"@ ]*@sha256:[0-9a-f]\{64\}"' "${recipe_files[@]}")
+fi
 
 # <recipe>...: them, those that pin them, and so on, in REPLY.
 rebuilds_of() {
@@ -255,7 +284,7 @@ rebuilds_of() {
         [ -z "${seen[$recipe]:-}" ] || continue
         seen[$recipe]=1
         order+=("$recipe")
-        for next in ${consumers[${recipe_id[$recipe]:-}]:-}; do
+        for next in ${consumers[$recipe]:-}; do
             [ -n "${seen[$next]:-}" ] || todo+=("$next")
         done
     done
@@ -264,6 +293,7 @@ rebuilds_of() {
 
 # Every URL, with the row that covers it: the first one.
 declare -A found # "<row> <version>" -> the recipes with it
+if [ "${#recipe_files[@]}" -gt 0 ]; then
 while IFS= read -r hit; do
     recipe=${hit%%:*}
     url=${hit#*:}
@@ -290,6 +320,7 @@ while IFS= read -r hit; do
     done
     $covered || problem "$recipe: no row of the table covers $url"
 done < <(grep -oH '"url": *"[^"]*"' "${recipe_files[@]}")
+fi
 
 for ((j = 0; j < sources; j++)); do
     [ "${s_used[j]}" = 1 ] || problem "the table's ${r_name[s_row[j]]}: no recipe has a source like ${s_text[j]}"

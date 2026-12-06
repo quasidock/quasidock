@@ -1,11 +1,11 @@
 {
-  "id": "msys2-devel",
-  "version": "20261120",
+  "id": "msys2",
+  "version": "20261120-devel",
   "rootfs": "msys2",
   "name": "MSYS2 Devel",
   "summary": "MSYS2 base rootfs with pinned POSIX C/Autotools toolchain (gcc, binutils, make, autoconf, pkgconf, re2c, bison, libtool, perl)",
   "homepage": "https://www.msys2.org/",
-  "license": "BSD-3-Clause",
+  "license": "GPL-3.0-or-later",
   "entrypoint": ["/usr/bin/bash"],
   "path": ["usr/bin"],
   "permissions": {
@@ -16,7 +16,7 @@
       "name": "base",
       "sources": [
         {
-          "image": "msys2-base:20261120@sha256:11465fe1f816a1cff385b0d56b0f2f9f90378728973290fef2a436aa898cb9d7"
+          "image": "msys2:base@sha256:1e7d7c77d44c49cf1ec888d4fd387e1c9a7cbc961f761fbabfefd00141790604"
         }
       ]
     },

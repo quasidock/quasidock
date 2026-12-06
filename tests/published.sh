@@ -30,10 +30,12 @@
 
 set -u
 export MSYS_NO_PATHCONV=1
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/images.sh"
+root_u=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$root_u/scripts/images.sh"
+source "$root_u/scripts/recipes-lib.sh"
 unset QUASIDOCK_REGISTRY_USERNAME QUASIDOCK_REGISTRY_PASSWORD # Pulls must work anonymously.
 
-root=$(cygpath -w "$(cd "$(dirname "$0")/.." && pwd)")
+root=$(cygpath -w "$root_u")
 quasidock=${1:-$root/out/bin/quasidock.exe}
 work=$(cygpath -w "$(mktemp -d)")
 # Low runs (the default) label the working directory of an app with cwd: the
@@ -94,19 +96,25 @@ slowest() {
 # run still going then fails, rather than holding up the job).
 smoke_args() {
     case $1 in
-    nginx) printf '%s\n' -v ;;
-    apache) printf '%s\n' -v ;;
-    mailpit) printf '%s\n' 'version --no-release-check' ;;
-    erlang) printf '%s\n' '-noshell -eval halt().' ;;
-    # GTK's option parser: it has no --version.
-    rnote) printf '%s\n' --help ;;
-    busybox) printf '%s\n' true ;;
-    node) printf '%s\n' '-e 0' ;;
-    python | python-sdk) printf '%s\n' '-c pass' ;;
-    zig | go | golangci-lint | pdfbox | oras | cosign | traefik) printf '%s\n' version ;;
-    7zip) printf '%s\n' i ;;
-    vlc) printf '%s\n' '-I dummy vlc://quit' ;;
-    *) printf '%s\n' --version ;;
+    php:*-fpm | php:*-cli) printf '%s\n' -v ;;
+    msys2 | msys2:*) printf '%s\n' --version ;;
+    *)
+        case ${1%%:*} in
+        nginx) printf '%s\n' -v ;;
+        apache) printf '%s\n' -v ;;
+        mailpit) printf '%s\n' 'version --no-release-check' ;;
+        erlang) printf '%s\n' '-noshell -eval halt().' ;;
+        # GTK's option parser: it has no --version.
+        rnote) printf '%s\n' --help ;;
+        busybox) printf '%s\n' true ;;
+        node) printf '%s\n' '-e 0' ;;
+        python | python-sdk) printf '%s\n' '-c pass' ;;
+        zig | go | golangci-lint | pdfbox | oras | cosign | traefik) printf '%s\n' version ;;
+        7zip) printf '%s\n' i ;;
+        vlc) printf '%s\n' '-I dummy vlc://quit' ;;
+        *) printf '%s\n' --version ;;
+        esac
+        ;;
     esac
 }
 # GUI apps with no option that exits: they must still be running after ten
@@ -122,7 +130,8 @@ stays_up() {
 # that `kill` ends quasidock, and the run's job the server.
 serves_ids=" kanboard "
 serves() {
-    local port=$((9100 + RANDOM % 800)) out="$logs\\$1.serve.log" server page=""
+    local safe=${1//:/-}
+    local port=$((9100 + RANDOM % 800)) out="$logs\\$safe.serve.log" server page=""
     QUASIDOCK_HOME="$pull_store" bash "$QD_IMAGES_HELPER" run "$quasidock" --rm "$1" --no-browser --listen=127.0.0.1:$port >"$out" 2>&1 &
     server=$!
     for _ in $(seq 40); do
@@ -133,8 +142,8 @@ serves() {
     wait $server 2>/dev/null
     grep -q 'name="csrf_token"' <<<"$page" && return 0
     # What it served instead, kept with the logs.
-    printf '%s' "$page" >"$logs\\$1.page.html"
-    echo "no login page on port $port, but \"$(grep -o '<title>[^<]*' <<<"$page" | cut -c8- | head -1)\" ($1.page.html): $(last_line "$out")"
+    printf '%s' "$page" >"$logs\\$safe.page.html"
+    echo "no login page on port $port, but \"$(grep -o '<title>[^<]*' <<<"$page" | cut -c8- | head -1)\" ($safe.page.html): $(last_line "$out")"
     return 1
 }
 smoke() { QUASIDOCK_HOME="$pull_store" timeout 120 bash "$QD_IMAGES_HELPER" run "$quasidock" "$@" </dev/null; }
@@ -245,8 +254,9 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     printf '### %s\n\n| recipe | build |\n|---|---|\n' "${GROUP:-all groups}" >>"$GITHUB_STEP_SUMMARY"
 fi
 ids=()
-declare -A names # by id: the recipe's name, if it gives one
+declare -A names # by id: the default recipe's name, if it gives one
 published_versions=()
+published_defaults=()
 skipped=0
 others=0
 for name in $published_recipes; do
@@ -261,64 +271,68 @@ for name in $published_recipes; do
         continue
         ;;
     esac
-    recipe="$root\\recipes\\$name"
-    id=$(grep -o '"id": *"[^"]*"' "$recipe" | cut -d'"' -f4)
+    recipe="$root\\recipes\\${name//\//\\}"
+    recipe_u="$root_u/recipes/$name"
+    IFS=$'\t' read -r id stream key slug recipe_version is_def all_tags <<<"$(qd_recipe_meta "$root_u/recipes" "$name")"
     ids+=("$id")
-    names[$id]=$(grep -o '^  "name": *"[^"]*"' "$recipe" | cut -d'"' -f4)
+    if [ "$is_def" = 1 ] || [ -z "${names[$id]:-}" ]; then
+        names[$id]=$(grep -o '^  "name": *"[^"]*"' "$recipe_u" | cut -d'"' -f4)
+    fi
     started=$SECONDS
-    if ! zb build "$recipe" >"$logs\\$id.build.log" 2>&1; then
-        fail "$id: builds" "$(last_line "$logs\\$id.build.log")"
+    if ! zb build "$recipe" >"$logs\\$slug.build.log" 2>&1; then
+        fail "$key: builds" "$(last_line "$logs\\$slug.build.log")"
         continue
     fi
     took=$((SECONDS - started))
-    printf 'time  %s: built in %dm %02ds\n' "$id" $((took / 60)) $((took % 60))
-    [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '| %s | %dm %02ds |\n' "$id" $((took / 60)) $((took % 60)) >>"$GITHUB_STEP_SUMMARY"
-    slowest "$logs\\$id.build.log" | while IFS=$'\t' read -r dur step command; do
+    printf 'time  %s: built in %dm %02ds\n' "$key" $((took / 60)) $((took % 60))
+    [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '| %s | %dm %02ds |\n' "$key" $((took / 60)) $((took % 60)) >>"$GITHUB_STEP_SUMMARY"
+    slowest "$logs\\$slug.build.log" | while IFS=$'\t' read -r dur step command; do
         printf 'slow    %8s  %s %s\n' "$dur" "$step" "$command"
         [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '| &nbsp;&nbsp;%s `%s` | %s |\n' "$step" "$(tr '|`' '/'"'" <<<"$command")" "$dur" >>"$GITHUB_STEP_SUMMARY"
     done
-    built=$(ref_digest "$build_store" "$id")
-    version=$(qd_version zb "$id")
+    built=$(ref_digest "$build_store" "$id:$recipe_version")
+    version=$(qd_version zb "$id:$recipe_version")
     if [ "$id" = mailpit ]; then
-        smoke_log="$logs\\$id.smoke.log"
+        smoke_log="$logs\\$slug.smoke.log"
         if QUASIDOCK_HOME="$build_store" QUASIDOCK="$quasidock" bash "$root/tests/mailpit.sh" "$id:$version" >"$smoke_log" 2>&1; then
-            pass "$id: captures mail, serves the web UI, and persists messages after restart"
+            pass "$key: captures mail, serves the web UI, and persists messages after restart"
         else
-            fail "$id: captures mail, serves the web UI, and persists messages after restart" "$(last_line "$smoke_log")"
+            fail "$key: captures mail, serves the web UI, and persists messages after restart" "$(last_line "$smoke_log")"
         fi
     fi
 
     # Verbose, so the log shows where blob downloads were redirected.
-    pull_log="$logs\\$id.pull.log"
+    pull_log="$logs\\$slug.pull.log"
     if ! zp --verbose pull --yes "$id:$version" >"$pull_log" 2>&1; then
         # Registries answer "not found" for a missing tag, and refuse an
         # anonymous token for a package that doesn't exist (or is private).
         if grep -qE "not found|doesn't exist, or needs credentials" "$pull_log"; then
-            printf 'new   %s %s is not published yet\n' "$id" "$version"
+            printf 'new   %s %s is not published yet\n' "$key" "$version"
             unpublished=$((unpublished + 1))
         else
-            fail "$id $version: pulls anonymously by app id" "$(last_line "$pull_log")"
+            fail "$key $version: pulls anonymously by app id" "$(last_line "$pull_log")"
         fi
         continue
     fi
     pulled=$((pulled + 1))
-    pass "$id $version: pulls anonymously by app id"
+    pass "$key $version: pulls anonymously by app id"
     published_versions+=("$id $version")
+    [ "$is_def" = 1 ] && published_defaults+=("$id $version")
 
-    published=$(ref_digest "$pull_store" "$id")
+    published=$(ref_digest "$pull_store" "$id:$version")
     if host_built "$build_store" "$built"; then
-        printf 'host  %s %s is built with a host toolchain, so it isn'"'"'t compared\n' "$id" "$version"
+        printf 'host  %s %s is built with a host toolchain, so it isn'"'"'t compared\n' "$key" "$version"
     elif [ "$published" = "$built" ]; then
-        pass "$id $version: has the digest of a fresh build"
+        pass "$key $version: has the digest of a fresh build"
     else
-        manifest "$build_store" "$built" >"$logs\\$id.built-manifest.json"
-        manifest "$pull_store" "$published" >"$logs\\$id.published-manifest.json"
+        manifest "$build_store" "$built" >"$logs\\$slug.built-manifest.json"
+        manifest "$pull_store" "$published" >"$logs\\$slug.published-manifest.json"
         differ=""
         [ "$(listed "$build_store" "$built" config)" = "$(listed "$pull_store" "$published" config)" ] ||
             differ="the config (the recipe's settings)"
         if [ "$(listed "$build_store" "$built" layers)" != "$(listed "$pull_store" "$published" layers)" ]; then
             differ="${differ:+$differ and }the files"
-            files_diff "$id" "$built" "$published"
+            files_diff "$slug" "$built" "$published"
         fi
         details=(
             "published $published"
@@ -327,30 +341,33 @@ for name in $published_recipes; do
             "Either the build isn't reproducible, or the recipe changed without a new version."
         )
         [ -n "${LOG_DIR:-}" ] && details+=("Both manifests are in $LOG_DIR.")
-        [ -n "${LOG_DIR:-}" ] && [ -f "$logs\\$id.files-diff.txt" ] && details+=("The files that differ: $id.files-diff.txt and $id.differ there.")
-        fail "$id $version: has the digest of a fresh build" "${details[@]}"
+        [ -n "${LOG_DIR:-}" ] && [ -f "$logs\\$slug.files-diff.txt" ] && details+=("The files that differ: $slug.files-diff.txt and $slug.differ there.")
+        fail "$key $version: has the digest of a fresh build" "${details[@]}"
     fi
 
     if [[ $stays_up_ids == *" $id "* ]]; then
-        check "$id: runs, and is still running after ten seconds" stays_up "$id"
+        check "$key: runs, and is still running after ten seconds" stays_up "$id:$version"
     elif [[ $serves_ids == *" $id "* ]]; then
-        check "$id: runs, and serves its login page" serves "$id"
+        check "$key: runs, and serves its login page" serves "$id:$version"
     else
         # shellcheck disable=SC2046 # The arguments are meant to split.
-        check "$id: runs" smoke "$id" $(smoke_args "$id")
+        check "$key: runs" smoke "$id:$version" $(smoke_args "$key")
     fi
     # What Rust's toolchain links, GNU ld, must leave no import unbound
     # (docs/iteration-12.md).
-    if grep -q '"rust[:@]' "$recipe"; then
-        check "$id: the loader binds all its programs' imports" all_bound "$pull_store" "$published"
+    if grep -q '"rust[:@]' "$recipe_u"; then
+        check "$key: the loader binds all its programs' imports" all_bound "$pull_store" "$published"
     fi
-    latest_is_version() {
-        zp --verbose pull --yes "$id" >>"$pull_log" 2>&1 || { last_line "$pull_log"; return 1; }
-        local latest
-        latest=$(ref_digest "$pull_store" "$id")
-        [ "$latest" = "$published" ] || { echo "latest is $latest, $version is $published"; return 1; }
+    tags_match_version() {
+        local tag got
+        for tag in $all_tags; do
+            [ "$tag" != "$version" ] || continue
+            zp --verbose pull --yes "$id:$tag" >>"$pull_log" 2>&1 || { last_line "$pull_log"; return 1; }
+            got=$(ref_digest "$pull_store" "$id:$tag")
+            [ "$got" = "$published" ] || { echo "$id:$tag is $got, $version is $published"; return 1; }
+        done
     }
-    check "$id: latest is $version" latest_is_version
+    check "$key: alias tags point to $version" tags_match_version
 done
 if [ $pulled -gt 0 ]; then
     redirected() { cat "$(cygpath -u "$logs")"/*.pull.log | grep -q 'redirected to .*, without the registry token'; }
@@ -362,7 +379,7 @@ fi
 if [ ${#published_versions[@]} -gt 0 ]; then
     in_catalog() {
         local out entry missing=()
-        out=$(zp search 2>&1) || { grep -v '^\s*$' <<<"$out" | tail -1; return 1; }
+        out=$(zp search --tags 2>&1) || { grep -v '^\s*$' <<<"$out" | tail -1; return 1; }
         for entry in "${published_versions[@]}"; do
             awk -v id="${entry% *}" -v v="${entry#* }" '$1 == id && $2 == v { found = 1 } END { exit !found }' <<<"$out" ||
                 missing+=("$entry")
@@ -375,7 +392,7 @@ if [ ${#published_versions[@]} -gt 0 ]; then
     named() {
         local out entry id unnamed=()
         out=$(zp search 2>&1) || return 1
-        for entry in "${published_versions[@]}"; do
+        for entry in "${published_defaults[@]}"; do
             id=${entry% *}
             [ -n "${names[$id]}" ] || continue
             awk -v id="$id" -v name="${names[$id]}: " '$1 == id && index($0, name) { found = 1 } END { exit !found }' <<<"$out" ||

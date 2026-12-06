@@ -65,7 +65,7 @@ $results = [ordered]@{
 }
 
 Write-Output "=== PART 1: IMAGE & DEPLOYMENT SIZES ==="
-$images = @('busybox', 'multistage-scratch', 'msys2-minimal', 'posix-shell', 'accounts', 'multistage-app', 'msys2-base', 'ubuntu-compat', 'pacman-jq')
+$images = @('busybox', 'multistage-scratch', 'msys2:minimal', 'posix-shell', 'accounts', 'multistage-app', 'msys2:base', 'ubuntu-compat', 'pacman-jq')
 foreach ($imgName in $images) {
   $insp = (& $QuasidockExe image inspect $imgName) | ConvertFrom-Json
   $entry = $insp[0]
@@ -99,30 +99,33 @@ foreach ($imgName in $images) {
     $imgName, ($entry.Size/1MB), ($appLayer.size/1MB), ($dataSize/1MB), ($depStats.bytes/1MB), $depStats.files, $usrBinStats.files, ($usrBinStats.bytes/1MB))
 }
 
-Write-Output "`n=== PART 1B: eStargz LAYER COMPARISON (msys2-minimal & msys2-base) ==="
+Write-Output "`n=== PART 1B: eStargz LAYER COMPARISON (msys2:minimal & msys2:base) ==="
 $tmpRecipeDir = Join-Path $env:TEMP "qd-estargz-eval"
 if (Test-Path $tmpRecipeDir) { Remove-Item -Recurse -Force $tmpRecipeDir }
 New-Item -ItemType Directory -Force -Path $tmpRecipeDir | Out-Null
-foreach ($base in @('msys2-minimal', 'msys2-base')) {
-  $obj = Get-Content "e:\quasidock\run-msys2\recipes\$base.json" | ConvertFrom-Json
-  $obj.id = "$base-estargz"
+foreach ($base in @(
+  @{ name = 'msys2:minimal'; slug = 'msys2-minimal'; file = 'e:\quasidock\recipes\msys2\minimal.json' },
+  @{ name = 'msys2:base';    slug = 'msys2-base';    file = 'e:\quasidock\recipes\msys2\base.json' }
+)) {
+  $obj = Get-Content $base.file | ConvertFrom-Json
+  $obj.id = "$($base.slug)-estargz"
   $obj | Add-Member -NotePropertyName layer -NotePropertyValue 'estargz' -Force
-  $rPath = Join-Path $tmpRecipeDir "$base-estargz.json"
+  $rPath = Join-Path $tmpRecipeDir "$($base.slug)-estargz.json"
   [IO.File]::WriteAllText($rPath, ($obj | ConvertTo-Json -Depth 10))
   & $QuasidockExe build $rPath | Out-Null
-  $insp = (& $QuasidockExe image inspect "$base-estargz") | ConvertFrom-Json
+  $insp = (& $QuasidockExe image inspect "$($base.slug)-estargz") | ConvertFrom-Json
   $manHex = ($insp[0].Id) -replace '^sha256:', ''
   $manifest = Get-Content "$StoreDir\blobs\sha256\$manHex" | ConvertFrom-Json
   $appLayer = $manifest.layers[-1]
-  $results.estargz[$base] = [ordered]@{
-    gzipBytes    = $results.sizes[$base].appLayerBytes
+  $results.estargz[$base.name] = [ordered]@{
+    gzipBytes    = $results.sizes[$base.name].appLayerBytes
     estargzBytes = [int64]$appLayer.size
-    deltaBytes   = [int64]$appLayer.size - $results.sizes[$base].appLayerBytes
-    deltaPct     = [math]::Round((([double]$appLayer.size / $results.sizes[$base].appLayerBytes) - 1.0) * 100.0, 2)
+    deltaBytes   = [int64]$appLayer.size - $results.sizes[$base.name].appLayerBytes
+    deltaPct     = [math]::Round((([double]$appLayer.size / $results.sizes[$base.name].appLayerBytes) - 1.0) * 100.0, 2)
   }
   Write-Output ("  {0,-16} gzip={1,7:N2} MiB  estargz={2,7:N2} MiB  overhead=+{3:N2}%" -f `
-    $base, ($results.sizes[$base].appLayerBytes/1MB), ($appLayer.size/1MB), $results.estargz[$base].deltaPct)
-  & $QuasidockExe rmi "$base-estargz" | Out-Null
+    $base.name, ($results.sizes[$base.name].appLayerBytes/1MB), ($appLayer.size/1MB), $results.estargz[$base.name].deltaPct)
+  & $QuasidockExe rmi "$($base.slug)-estargz" | Out-Null
 }
 Remove-Item -Recurse -Force $tmpRecipeDir
 
@@ -130,8 +133,8 @@ Write-Output "`n=== PART 1C: PER-CONTAINER DISK FOOTPRINT ==="
 foreach ($entry in @(
   @{ img = 'busybox';            sb = 'soft'; cmd = @('busybox', 'sh', '-c', 'echo ok') },
   @{ img = 'multistage-scratch'; sb = 'low';  cmd = @() },
-  @{ img = 'msys2-minimal';      sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ img = 'msys2-base';         sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok') }
+  @{ img = 'msys2:minimal';      sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ img = 'msys2:base';         sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok') }
 )) {
   $imgName = $entry.img
   $cid = (& $QuasidockExe create --sandbox=$($entry.sb) $imgName @($entry.cmd)).Trim()
@@ -162,8 +165,8 @@ cmd /c mklink /J "$freshStore\cache\downloads" "$StoreDir\cache\downloads" | Out
 $env:QUASIDOCK_HOME = $freshStore
 foreach ($entry in @(
   @{ name = 'busybox'; recipe = 'e:\quasidock\recipes\busybox.json'; sb = 'soft'; cmd = @('busybox', 'sh', '-c', 'echo ok') },
-  @{ name = 'msys2-minimal'; recipe = 'e:\quasidock\run-msys2\recipes\msys2-minimal.json'; sb = 'low'; cmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ name = 'msys2-base'; recipe = 'e:\quasidock\run-msys2\recipes\msys2-base.json'; sb = 'low'; cmd = @('/usr/bin/bash', '-c', 'echo ok') }
+  @{ name = 'msys2:minimal'; recipe = 'e:\quasidock\recipes\msys2\minimal.json'; sb = 'low'; cmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ name = 'msys2:base'; recipe = 'e:\quasidock\recipes\msys2\base.json'; sb = 'low'; cmd = @('/usr/bin/bash', '-c', 'echo ok') }
 )) {
   $buildMs = Measure-Ms { & $QuasidockExe build $entry.recipe | Out-Null }
   $cFirst = (& $QuasidockExe create --sandbox=$($entry.sb) $entry.name @($entry.cmd)).Trim()
@@ -186,7 +189,7 @@ $env:QUASIDOCK_HOME = $StoreDir
 # Clean freshStore (remove junction first!)
 cmd /c rmdir "$freshStore\cache\downloads" | Out-Null
 $env:QUASIDOCK_HOME = $freshStore
-& $QuasidockExe rmi busybox msys2-minimal msys2-base 2>$null | Out-Null
+& $QuasidockExe rmi busybox msys2:minimal msys2:base 2>$null | Out-Null
 $env:QUASIDOCK_HOME = $StoreDir
 Remove-Item -Recurse -Force $freshStore -ErrorAction SilentlyContinue
 
@@ -196,10 +199,10 @@ $runCases = @(
   @{ key = 'scratch_jq_soft';      img = 'multistage-scratch'; sb = 'soft';         cmd = @() },
   @{ key = 'scratch_jq_low';       img = 'multistage-scratch'; sb = 'low';          cmd = @() },
   @{ key = 'scratch_jq_ac';        img = 'multistage-scratch'; sb = 'appcontainer'; cmd = @() },
-  @{ key = 'msys2_minimal_low';    img = 'msys2-minimal';      sb = 'low';          cmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ key = 'msys2_minimal_soft';   img = 'msys2-minimal';      sb = 'soft';         cmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ key = 'msys2_base_low';       img = 'msys2-base';         sb = 'low';          cmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ key = 'msys2_base_soft';      img = 'msys2-base';         sb = 'soft';         cmd = @('/usr/bin/bash', '-c', 'echo ok') }
+  @{ key = 'msys2_minimal_low';    img = 'msys2:minimal';      sb = 'low';          cmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ key = 'msys2_minimal_soft';   img = 'msys2:minimal';      sb = 'soft';         cmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ key = 'msys2_base_low';       img = 'msys2:base';         sb = 'low';          cmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ key = 'msys2_base_soft';      img = 'msys2:base';         sb = 'soft';         cmd = @('/usr/bin/bash', '-c', 'echo ok') }
 )
 
 foreach ($rc in $runCases) {
@@ -222,10 +225,10 @@ Write-Output "`n=== PART 2C: PHASE BREAKDOWN (create, cold start, warm start, ex
 $phaseCases = @(
   @{ key = 'busybox_soft';       img = 'busybox';            sb = 'soft'; cmd = @('busybox', 'sh', '-c', 'echo ok'); sleepCmd = @('busybox', 'sh', '-c', 'sleep 30'); execCmd = @('busybox', 'sh', '-c', 'echo ok') },
   @{ key = 'scratch_jq_low';     img = 'multistage-scratch'; sb = 'low';  cmd = @();                                 sleepCmd = $null;                                execCmd = $null },
-  @{ key = 'msys2_minimal_low';  img = 'msys2-minimal';      sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ key = 'msys2_minimal_soft'; img = 'msys2-minimal';      sb = 'soft'; cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ key = 'msys2_base_low';     img = 'msys2-base';         sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') },
-  @{ key = 'msys2_base_soft';    img = 'msys2-base';         sb = 'soft'; cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') }
+  @{ key = 'msys2_minimal_low';  img = 'msys2:minimal';      sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ key = 'msys2_minimal_soft'; img = 'msys2:minimal';      sb = 'soft'; cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ key = 'msys2_base_low';     img = 'msys2:base';         sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') },
+  @{ key = 'msys2_base_soft';    img = 'msys2:base';         sb = 'soft'; cmd = @('/usr/bin/bash', '-c', 'echo ok'); sleepCmd = @('/usr/bin/bash', '-c', 'sleep 30; true'); execCmd = @('/usr/bin/bash', '-c', 'echo ok') }
 )
 
 foreach ($pc in $phaseCases) {
@@ -261,13 +264,13 @@ foreach ($pc in $phaseCases) {
 Write-Output "`n=== PART 2D: IN-CONTAINER WORKLOADS (100x fork+exec & pipeline; N=5) ==="
 $wlCases = @(
   @{ key = 'busybox_soft_100x';          img = 'busybox';       sb = 'soft'; cmd = @('busybox', 'sh', '-c', 'i=0; while [ $i -lt 100 ]; do busybox true; i=$((i+1)); done') },
-  @{ key = 'msys2_min_bash_low_100x';    img = 'msys2-minimal'; sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
-  @{ key = 'msys2_min_bash_soft_100x';   img = 'msys2-minimal'; sb = 'soft'; cmd = @('/usr/bin/bash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
-  @{ key = 'msys2_min_dash_low_100x';    img = 'msys2-minimal'; sb = 'low';  cmd = @('/usr/bin/dash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
-  @{ key = 'msys2_base_bash_low_100x';   img = 'msys2-base';    sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
+  @{ key = 'msys2_min_bash_low_100x';    img = 'msys2:minimal'; sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
+  @{ key = 'msys2_min_bash_soft_100x';   img = 'msys2:minimal'; sb = 'soft'; cmd = @('/usr/bin/bash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
+  @{ key = 'msys2_min_dash_low_100x';    img = 'msys2:minimal'; sb = 'low';  cmd = @('/usr/bin/dash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
+  @{ key = 'msys2_base_bash_low_100x';   img = 'msys2:base';    sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done') },
   @{ key = 'busybox_soft_pipe5000';      img = 'busybox';       sb = 'soft'; cmd = @('busybox', 'sh', '-c', 'seq 1 5000 | sed s/0/9/g | sort -n | wc -l') },
-  @{ key = 'msys2_min_low_pipe5000';     img = 'msys2-minimal'; sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'seq 1 5000 | sed s/0/9/g | sort -n | wc -l') },
-  @{ key = 'msys2_base_low_pipe5000';    img = 'msys2-base';    sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'seq 1 5000 | sed s/0/9/g | sort -n | wc -l') }
+  @{ key = 'msys2_min_low_pipe5000';     img = 'msys2:minimal'; sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'seq 1 5000 | sed s/0/9/g | sort -n | wc -l') },
+  @{ key = 'msys2_base_low_pipe5000';    img = 'msys2:base';    sb = 'low';  cmd = @('/usr/bin/bash', '-c', 'seq 1 5000 | sed s/0/9/g | sort -n | wc -l') }
 )
 
 foreach ($wc in $wlCases) {
@@ -311,9 +314,9 @@ function Run-BuildProbe([string]$name, [string]$dfContent) {
 }
 
 Run-BuildProbe 'probe-apt-get' "FROM ubuntu:24.04`nRUN apt-get update"
-Run-BuildProbe 'probe-live-dll-replace' "FROM msys2-minimal`nRUN echo broken > /usr/bin/msys-2.0.dll"
-Run-BuildProbe 'probe-case-collision' "FROM msys2-minimal`nRUN mkdir -p /app && echo upper > /app/File.txt && echo lower > /app/file.txt && ls /app"
-Run-BuildProbe 'probe-reserved-name' "FROM msys2-minimal`nRUN mkdir -p /app && echo bad > /app/CON"
+Run-BuildProbe 'probe-live-dll-replace' "FROM msys2:minimal`nRUN echo broken > /usr/bin/msys-2.0.dll"
+Run-BuildProbe 'probe-case-collision' "FROM msys2:minimal`nRUN mkdir -p /app && echo upper > /app/File.txt && echo lower > /app/file.txt && ls /app"
+Run-BuildProbe 'probe-reserved-name' "FROM msys2:minimal`nRUN mkdir -p /app && echo bad > /app/CON"
 
 Remove-Item -Recurse -Force $probeDir -ErrorAction SilentlyContinue
 
