@@ -590,12 +590,14 @@ func newBuildCmd(ctx *context.Context) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.KeepBuildDir, "keep-build-dir", false, "Retain temporary build directories")
 	cmd.Flags().BoolVar(&opts.Rebuild, "rebuild", false, "Ignore cached build outputs")
 	cmd.Flags().BoolVar(&opts.Clean, "clean", false, "Clean incremental work directories before building")
+	cmd.Flags().StringArrayVarP(&opts.Tags, "tag", "t", nil, "Additional local name:tag reference(s) for the built image")
 	return cmd
 }
 
 func newSearchCmd(ctx *context.Context) *cobra.Command {
-	return &cobra.Command{
-		Use:   "search [WORDS...]",
+	var showTags bool
+	cmd := &cobra.Command{
+		Use:   "search [OPTIONS] [WORDS...]",
 		Short: "Search the default registry's catalog",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -619,13 +621,36 @@ func newSearchCmd(ctx *context.Context) *cobra.Command {
 				context.Note("no app in catalog matches %s", strings.Join(args, " "))
 				return withCode(1, nil)
 			}
-			fmt.Printf("%-32s %-20s %s\n", "ID", "VERSION", "SUMMARY")
+			if showTags {
+				fmt.Fprintf(ctx.Stdout, "%-32s %-20s %-32s %s\n", "ID", "VERSION", "TAGS", "SUMMARY")
+				for _, m := range matches {
+					if len(m.Entry.Versions) > 0 {
+						for _, v := range m.Entry.Versions {
+							tagList := strings.Join(v.Tags, ", ")
+							if tagList == "" {
+								tagList = v.Version
+							}
+							fmt.Fprintf(ctx.Stdout, "%-32s %-20s %-32s %s\n", m.Entry.ID, v.Version, tagList, v.Describe())
+						}
+						continue
+					}
+					tagList := strings.Join(m.Entry.Tags, ", ")
+					if tagList == "" {
+						tagList = m.Entry.Version + ", latest"
+					}
+					fmt.Fprintf(ctx.Stdout, "%-32s %-20s %-32s %s\n", m.Entry.ID, m.Entry.Version, tagList, m.Entry.Describe())
+				}
+				return nil
+			}
+			fmt.Fprintf(ctx.Stdout, "%-32s %-20s %s\n", "ID", "VERSION", "SUMMARY")
 			for _, m := range matches {
-				fmt.Printf("%-32s %-20s %s\n", m.Entry.ID, m.Entry.Version, m.Entry.Describe())
+				fmt.Fprintf(ctx.Stdout, "%-32s %-20s %s\n", m.Entry.ID, m.Entry.Version, m.Entry.Describe())
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVarP(&showTags, "tags", "a", false, "Show all published streams and tags for each app")
+	return cmd
 }
 
 func newTrustCmd(ctx *context.Context) *cobra.Command {

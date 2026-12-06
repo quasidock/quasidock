@@ -212,14 +212,41 @@ to `quasidock/quasidock` with Actions write access for subsequent publication.
 
 ### Checks
 
+After changing recipe dependencies, `tags.json`, or the allowlist, regenerate the
+checked-in workflow with `go run ./cmd/quasidock-publish generate`.
+
+### Multi-version streams and standard recipe renderer
+
+Multi-version repositories live under `recipes/<id>/` with a `tags.json` manifest
+listing each stream's recipe path, alias tags, and default stream. The publish
+planner keys jobs and baselines by target key (`<id>` for flat recipes, `<id>:<stream>`
+for multi-stream recipes) and stages each stream under `ci-RUN_ID-<stream>` so
+streams sharing one `<id>` build concurrently without colliding.
+
+When only `tags.json` changes (for example moving `latest` from one stream to
+another without editing any recipe), the planner records a tag-only promotion
+(`Retag`) that verifies the already-published digest and updates tags and
+`catalog:latest` (`baseline.v2`) without rebuilding images.
+
+Repositories with repetitive version/variant matrices can optionally provide
+`recipes/<id>/matrix.json` plus Go `text/template` files (`*.json.tmpl`) and render
+concrete recipes with the standard renderer:
+
 ```powershell
+go run ./cmd/quasidock-publish render           # render all recipes/*/matrix.json
+go run ./cmd/quasidock-publish render --check   # fail if checked-in recipes drift
 go run ./cmd/quasidock-publish generate --check
 go test -count=1 ./...
 ```
 
-After changing recipe dependencies or the allowlist, regenerate the checked-in
-workflow with `go run ./cmd/quasidock-publish generate`. Tests reject a stale graph,
-dependency cycles, conflicting pins, and dependencies outside the allowlist.
+Rendered recipes are committed in Git so `quasidock build`, `scripts/check-pins.sh`,
+and `tests/upstream.sh` work directly on static JSON without a build step. When CI
+emits `pins.patch` for a templated repository, `quasidock-publish collect` (and
+`scripts/rebuild.sh` / `scripts/repin.sh`) synchronizes the matching pins in
+`matrix.json` too so `render --check` stays green after applying `pins.patch`.
+
+Tests reject stale rendered recipes, a stale workflow graph, dependency cycles,
+conflicting pins, and dependencies outside the allowlist.
 
 The existing `scripts/publish.sh` still supports local publishing. Its
 `--stage ci-RUN_ID APP-ID` operation stages an already-built allowlisted image without

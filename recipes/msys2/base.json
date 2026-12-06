@@ -1,9 +1,9 @@
 {
-  "id": "msys2-base",
+  "id": "msys2",
   "version": "20261120",
   "rootfs": "msys2",
   "name": "MSYS2 Base",
-  "summary": "Experimental MSYS2 base rootfs with bash, coreutils, curl, and pacman",
+  "summary": "MSYS2 base rootfs with bash, coreutils, curl, and pacman",
   "homepage": "https://www.msys2.org/",
   "license": "BSD-3-Clause",
   "entrypoint": ["/usr/bin/bash"],

@@ -313,3 +313,55 @@ func TestBuiltImageDigestSurvivesTagMovement(t *testing.T) {
 		t.Fatalf("invented repository provenance: %v", err)
 	}
 }
+
+func TestRegisterImageWithTagsAndDefaultPolicy(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliImg, fpmImg := catalogFixture(t, st, "8.5.13"), catalogFixture(t, st, "8.5.13-fpm")
+	cliImg.ID = "php"
+	fpmImg.ID = "php"
+
+	// Non-default stream in empty store fills unset default.
+	if err := st.RegisterImageWithTags(fpmImg, []string{
+		"ghcr.io/quasidock/quasidock/php:8.5.13-fpm",
+		"ghcr.io/quasidock/quasidock/php:8.5-fpm",
+		"ghcr.io/quasidock/quasidock/php:fpm",
+	}, DefaultIfUnset); err != nil {
+		t.Fatal(err)
+	}
+	def, err := st.ResolveLocalImage("", "php")
+	if err != nil || def.Manifest != fpmImg.Manifest {
+		t.Fatalf("default after first non-default install = %+v %v, want fpm", def, err)
+	}
+
+	// Default stream upgrades Defaults[php] and registers its aliases.
+	if err := st.RegisterImageWithTags(cliImg, []string{
+		"ghcr.io/quasidock/quasidock/php:8.5.13",
+		"ghcr.io/quasidock/quasidock/php:8.5-cli",
+		"ghcr.io/quasidock/quasidock/php:latest",
+	}, DefaultAlways); err != nil {
+		t.Fatal(err)
+	}
+	def, err = st.ResolveLocalImage("", "php")
+	if err != nil || def.Manifest != cliImg.Manifest {
+		t.Fatalf("default after default stream install = %+v %v, want cli", def, err)
+	}
+
+	// Rebuilding non-default stream preserves existing Defaults[php].
+	if err := st.RegisterImageWithTags(fpmImg, []string{
+		"ghcr.io/quasidock/quasidock/php:8.5.13-fpm",
+		"ghcr.io/quasidock/quasidock/php:8.5-fpm",
+	}, DefaultIfUnset); err != nil {
+		t.Fatal(err)
+	}
+	def, err = st.ResolveLocalImage("", "php")
+	if err != nil || def.Manifest != cliImg.Manifest {
+		t.Fatalf("non-default rebuild hijacked default: %+v %v", def, err)
+	}
+	gotFPM, err := st.ResolveLocalImage("", "php:8.5-fpm")
+	if err != nil || gotFPM.Manifest != fpmImg.Manifest {
+		t.Fatalf("resolve php:8.5-fpm = %+v %v", gotFPM, err)
+	}
+}

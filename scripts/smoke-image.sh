@@ -5,7 +5,8 @@ export MSYS_NO_PATHCONV=1
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/scripts/images.sh"
 cli=${QUASIDOCK:-$root/out/bin/quasidock.exe}
-id=$1 image=$2
+key=$1 image=$2
+id=${key%%:*}
 "$cli" pull "$image"
 case $id in
 elasticsearch|opensearch) exec bash "$root/tests/search-engines.sh" smoke "$id" "$image" ;;
@@ -52,18 +53,35 @@ if [ "$id" = kanboard ]; then
     "$cli" logs "$cid"
     exit 1
 fi
-case $id in
-nginx) args=(-v) ;;
-apache) args=(-v) ;;
-erlang) args=(-noshell -eval 'halt().') ;;
-rabbitmq) args=(--version) ;;
-rnote) args=(--help) ;;
-busybox) args=(true) ;;
-node) args=(-e 0) ;;
-python|python-sdk) args=(-c pass) ;;
-zig|go|pdfbox|oras|cosign) args=(version) ;;
-7zip) args=(i) ;;
-vlc) args=(-I dummy vlc://quit) ;;
-*) args=(--version) ;;
+entrypoint=$id
+case $key in
+msys2 | msys2:*)
+    entrypoint=/usr/bin/bash
+    args=(--version)
+    ;;
+php:*-fpm)
+    entrypoint=/usr/local/bin/php-fpm
+    args=(-v)
+    ;;
+php:*-cli)
+    entrypoint=/usr/local/bin/php
+    args=(-v)
+    ;;
+*)
+    case $id in
+    nginx) args=(-v) ;;
+    apache) args=(-v) ;;
+    erlang) args=(-noshell -eval 'halt().') ;;
+    rabbitmq) args=(--version) ;;
+    rnote) args=(--help) ;;
+    busybox) args=(true) ;;
+    node) args=(-e 0) ;;
+    python|python-sdk) args=(-c pass) ;;
+    zig|go|pdfbox|oras|cosign) args=(version) ;;
+    7zip) args=(i) ;;
+    vlc) args=(-I dummy vlc://quit) ;;
+    *) args=(--version) ;;
+    esac
+    ;;
 esac
-timeout 120 "$cli" run --rm --entrypoint="$id" "$image" "${args[@]}" </dev/null
+timeout 120 "$cli" run --rm --entrypoint="$entrypoint" "$image" "${args[@]}" </dev/null

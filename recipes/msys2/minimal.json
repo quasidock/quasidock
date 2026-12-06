@@ -1,11 +1,11 @@
 {
-  "id": "msys2-minimal",
-  "version": "3.6.12-1",
+  "id": "msys2",
+  "version": "3.6.12-1-minimal",
   "rootfs": "msys2",
   "name": "MSYS2 Minimal",
-  "summary": "Experimental minimal MSYS2 rootfs with bash, dash, coreutils, grep, sed, gawk, findutils, tar, gzip, and getent",
+  "summary": "Minimal MSYS2 rootfs with bash, dash, coreutils, grep, sed, gawk, findutils, tar, gzip, and getent",
   "homepage": "https://www.msys2.org/",
-  "license": "BSD-3-Clause",
+  "license": "GPL-3.0-or-later",
   "entrypoint": ["/usr/bin/bash"],
   "path": ["usr/bin"],
   "permissions": {

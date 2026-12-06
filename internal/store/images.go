@@ -229,12 +229,38 @@ func (s *Store) ResolveLocalImage(envRegistry, text string) (*Ref, error) {
 	return idx.Resolve(envRegistry, text)
 }
 
+// DefaultPolicy controls how RegisterImageWithTags updates idx.Defaults[id].
+type DefaultPolicy int
+
+const (
+	DefaultNever DefaultPolicy = iota
+	DefaultAlways
+	DefaultIfUnset
+)
+
 func (s *Store) RegisterImage(ref Ref, name string, makeDefault bool) error {
+	var names []string
+	if name != "" {
+		names = []string{name}
+	}
+	policy := DefaultNever
+	if makeDefault {
+		policy = DefaultAlways
+	}
+	return s.RegisterImageWithTags(ref, names, policy)
+}
+
+func (s *Store) RegisterImageWithTags(ref Ref, names []string, policy DefaultPolicy) error {
 	if !oci.IsValidID(ref.ID) || oci.DigestHex(ref.Manifest) == "" {
 		return errors.New("invalid image record")
 	}
-	if _, err := registry.ParseReference(name); name != "" && err != nil {
-		return err
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if _, err := registry.ParseReference(name); err != nil {
+			return err
+		}
 	}
 	return s.changeImages(func(idx *ImageIndex) error {
 		ref.CachedAt = ""
@@ -246,12 +272,21 @@ func (s *Store) RegisterImage(ref Ref, name string, makeDefault bool) error {
 			ref.CachedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 		idx.Images[ref.Manifest] = ref
-		if name != "" {
+		for _, name := range names {
+			if name == "" {
+				continue
+			}
 			rememberRepository(idx, ref.Manifest, name)
 			idx.Names[name] = ref.Manifest
 		}
-		if makeDefault {
-			idx.Defaults[strings.ToLower(ref.ID)] = ref.Manifest
+		lowerID := strings.ToLower(ref.ID)
+		switch policy {
+		case DefaultAlways:
+			idx.Defaults[lowerID] = ref.Manifest
+		case DefaultIfUnset:
+			if idx.Defaults[lowerID] == "" {
+				idx.Defaults[lowerID] = ref.Manifest
+			}
 		}
 		return nil
 	})

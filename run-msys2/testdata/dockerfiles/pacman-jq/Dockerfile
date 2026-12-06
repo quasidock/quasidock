@@ -1,4 +1,4 @@
-FROM msys2-base
+FROM msys2:base
 ENV PATH="/ucrt64/bin:${PATH}"
 RUN pacman-key --init && \
     pacman-key --populate msys2 && \

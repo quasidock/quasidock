@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM msys2-minimal
+FROM msys2:minimal
 ARG APP_VERSION=1.2.3
 ENV APP_NAME=posix-demo
 ENV PATH="/opt/mytool/bin:${PATH}"

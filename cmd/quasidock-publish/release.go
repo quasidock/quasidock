@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/quasidock/quasidock/internal/catalog"
 	"github.com/quasidock/quasidock/internal/publishing"
+	"github.com/quasidock/quasidock/internal/recipe"
 	"github.com/quasidock/quasidock/internal/registry"
 	"github.com/quasidock/quasidock/internal/remote"
 	"github.com/quasidock/quasidock/internal/store"
@@ -131,8 +133,9 @@ func planRun(recipes []publishing.Recipe, commit, tag, out string, full bool) er
 		if err != nil {
 			return err
 		}
-		metadata := annotations[publishing.BaselineAnnotation]
-		if err := json.Unmarshal([]byte(metadata), &baseline); err != nil || cat.Registry != publishing.Registry {
+		var ok bool
+		baseline, ok = publishing.ParseBaselineAnnotation(annotations)
+		if !ok || cat.Registry != publishing.Registry {
 			return fmt.Errorf("catalog:latest has no valid publishing baseline; %s", bootstrap)
 		}
 		entries = cat.Apps
@@ -149,10 +152,14 @@ func planRun(recipes []publishing.Recipe, commit, tag, out string, full bool) er
 		return err
 	}
 	if !p.Changed() {
-		return verifyRetained(p.Retained)
+		return verifyRetained(p.Retained, nil)
 	}
 	for _, pin := range p.ExternalPins(recipes) {
-		if _, err := verifySignedImage(st, pin.ID, pin.Version, pin.Digest); err != nil {
+		expectedVersion := pin.Version
+		if pin.PreserveTag {
+			expectedVersion = ""
+		}
+		if _, err := verifySignedImage(st, pin.ID, expectedVersion, pin.Digest); err != nil {
 			return fmt.Errorf("cannot verify committed dependency %s:%s@%s: %w", pin.ID, pin.Version, pin.Digest, err)
 		}
 	}
@@ -160,22 +167,26 @@ func planRun(recipes []publishing.Recipe, commit, tag, out string, full bool) er
 }
 
 func writePlanStatus(out string, p *publishing.Plan, note string) error {
-	ids := []string{}
+	keys := []string{}
 	var changed bool
 	var summary strings.Builder
 	summary.WriteString("## Image publication plan\n\n")
 	if p != nil {
-		for id := range p.Selected {
-			ids = append(ids, id)
+		for key := range p.Selected {
+			keys = append(keys, key)
 		}
-		slices.Sort(ids)
+		slices.Sort(keys)
+		retags := slices.Sorted(maps.Keys(p.Retag))
 		changed = p.Changed()
-		fmt.Fprintf(&summary, "Build **%d**, carry forward **%d**, remove from catalog **%d**.\n\n", len(ids), len(p.Retained), len(p.Removed))
-		for _, id := range ids {
-			fmt.Fprintf(&summary, "- `%s` — %s\n", id, p.Selected[id])
+		fmt.Fprintf(&summary, "Build **%d**, retag **%d**, carry forward **%d**, remove from catalog **%d**.\n\n", len(keys), len(retags), len(p.Retained)-len(retags), len(p.Removed))
+		for _, key := range keys {
+			fmt.Fprintf(&summary, "- `%s` — %s\n", key, p.Selected[key])
 		}
-		for _, id := range p.Removed {
-			fmt.Fprintf(&summary, "- Remove `%s` from the catalog\n", id)
+		for _, key := range retags {
+			fmt.Fprintf(&summary, "- Retag `%s` — %s\n", key, p.Retag[key])
+		}
+		for _, key := range p.Removed {
+			fmt.Fprintf(&summary, "- Remove `%s` from the catalog\n", key)
 		}
 		if !changed {
 			note = "The published catalog already covers this revision's recipe inputs."
@@ -190,11 +201,11 @@ func writePlanStatus(out string, p *publishing.Plan, note string) error {
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary.String()), 0644); err != nil {
 		return err
 	}
-	selected, err := json.Marshal(ids)
+	selected, err := json.Marshal(keys)
 	if err != nil {
 		return err
 	}
-	outputs := fmt.Sprintf("selected=%s\nbuild=%t\nchanged=%t\n", selected, len(ids) > 0, changed)
+	outputs := fmt.Sprintf("selected=%s\nbuild=%t\nchanged=%t\n", selected, len(keys) > 0, changed)
 	return os.WriteFile(filepath.Join(out, "outputs.txt"), []byte(outputs), 0644)
 }
 
@@ -204,24 +215,63 @@ func collect(p publishing.Plan, ordered []publishing.Recipe, reports map[string]
 	}
 	var patch, summary strings.Builder
 	fmt.Fprintf(&summary, "# Publication %s\n\nSource commit `%s`.\n\n", p.Tag, p.Commit)
+	allReplacements := map[string]string{}
+	builtByFile := map[string][]byte{}
+	copiedTags := map[string]bool{}
 	for _, r := range ordered {
-		rp, built := reports[r.ID]
+		rp, built := reports[r.Key()]
 		if !built {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(out, "recipes", r.File), rp.RecipeJSON, 0644); err != nil {
+		dst := filepath.Join(out, "recipes", filepath.FromSlash(r.File))
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 			return err
 		}
-		fmt.Fprintf(&summary, "- Built `%s:%s` at `%s` (%s)\n", r.ID, r.Version, rp.Digest, p.Selected[r.ID])
+		if err := os.WriteFile(dst, rp.RecipeJSON, 0644); err != nil {
+			return err
+		}
+		builtByFile[r.File] = rp.RecipeJSON
+		if !copiedTags[r.ID] {
+			tagsSrc := filepath.Join("recipes", r.ID, recipe.TagManifestName)
+			if tagsData, err := os.ReadFile(tagsSrc); err == nil {
+				tagsDst := filepath.Join(out, "recipes", r.ID, recipe.TagManifestName)
+				if err := os.MkdirAll(filepath.Dir(tagsDst), 0755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(tagsDst, tagsData, 0644); err != nil {
+					return err
+				}
+				copiedTags[r.ID] = true
+			}
+		}
+		fmt.Fprintf(&summary, "- Built `%s` (`%s:%s`) at `%s` (%s)\n", r.Key(), r.ID, r.Version, rp.Digest, p.Selected[r.Key()])
 		if string(r.Bytes) != string(rp.RecipeJSON) {
 			patch.WriteString(fullPatch("recipes/"+r.File, r.Bytes, rp.RecipeJSON))
+			if _, repl, err := p.PrepareWithReplacements(r, ordered, reports); err == nil {
+				maps.Copy(allReplacements, repl)
+			}
 		}
 	}
-	for _, entry := range p.Retained {
-		fmt.Fprintf(&summary, "- Carried forward `%s:%s` at `%s`\n", entry.ID, entry.Version, entry.Manifest)
+	patchedMatrices, err := publishing.SyncMatrixPins(".", allReplacements, builtByFile)
+	if err != nil {
+		return err
 	}
-	for _, id := range p.Removed {
-		fmt.Fprintf(&summary, "- Removed `%s` from the candidate catalog\n", id)
+	for _, matrixRel := range slices.Sorted(maps.Keys(patchedMatrices)) {
+		orig, err := os.ReadFile(filepath.FromSlash(matrixRel))
+		if err != nil {
+			return err
+		}
+		patch.WriteString(fullPatch(matrixRel, orig, patchedMatrices[matrixRel]))
+	}
+	for _, entry := range p.Retained {
+		if reason, retag := p.Retag[entry.Key]; retag {
+			fmt.Fprintf(&summary, "- Retagged `%s` (`%s:%s`) at `%s` (%s)\n", entry.Key, entry.ID, entry.Version, entry.Manifest, reason)
+		} else {
+			fmt.Fprintf(&summary, "- Carried forward `%s` (`%s:%s`) at `%s`\n", entry.Key, entry.ID, entry.Version, entry.Manifest)
+		}
+	}
+	for _, key := range p.Removed {
+		fmt.Fprintf(&summary, "- Removed `%s` from the candidate catalog\n", key)
 	}
 	summary.WriteString("\nReview and commit any changes in pins.patch to synchronize source recipes before running Reproduce.\n")
 	if err := os.WriteFile(filepath.Join(out, "pins.patch"), []byte(patch.String()), 0644); err != nil {
@@ -234,31 +284,89 @@ func collect(p publishing.Plan, ordered []publishing.Recipe, reports map[string]
 }
 
 func stageCatalog(st *store.Store, p publishing.Plan, ordered []publishing.Recipe, reports map[string]publishing.Report) (string, error) {
-	entries := slices.Clone(p.Retained)
-	baseline := publishing.Baseline{Commit: p.Commit, Prepared: make(map[string]string, len(ordered))}
-	for id, digest := range p.Prepared {
-		baseline.Prepared[id] = digest
+	retainedByKey := make(map[string]publishing.RetainedTarget, len(p.Retained))
+	for _, rt := range p.Retained {
+		retainedByKey[rt.Key] = rt
 	}
+	baseline := publishing.Baseline{
+		Commit:   p.Commit,
+		Prepared: make(map[string]string, len(ordered)),
+		Tags:     make(map[string][]string, len(ordered)),
+	}
+	for key, digest := range p.Prepared {
+		baseline.Prepared[key] = digest
+	}
+
+	type repoAccum struct {
+		id       string
+		versions []catalog.VersionEntry
+		homepage *string
+		license  *string
+	}
+	repoOrder := []string{}
+	repos := map[string]*repoAccum{}
+	getRepo := func(id string) *repoAccum {
+		acc, ok := repos[id]
+		if !ok {
+			acc = &repoAccum{id: id}
+			repos[id] = acc
+			repoOrder = append(repoOrder, id)
+		}
+		return acc
+	}
+
 	for _, r := range ordered {
-		rp, built := reports[r.ID]
-		if !built {
+		key := r.Key()
+		allTags := r.AllTags()
+		baseline.Tags[key] = allTags
+		acc := getRepo(r.ID)
+
+		if rp, built := reports[key]; built {
+			info, err := remote.FetchInfo(st, publishing.Registry, rp.Ref(), false)
+			if err != nil {
+				return "", err
+			}
+			if info.Config.ID != r.ID || info.Config.Version != r.Version || info.ManifestDigest != rp.Digest {
+				return "", fmt.Errorf("staged image %s does not match its build report", key)
+			}
+			ve := catalog.VersionEntryOf(r.Stream, allTags, r.Default, info)
+			acc.versions = append(acc.versions, ve)
+			if r.Default || acc.homepage == nil {
+				acc.homepage = info.Config.Homepage
+			}
+			if r.Default || acc.license == nil {
+				acc.license = info.Config.License
+			}
+			baseline.Prepared[key] = publishing.RecipeDigest(rp.RecipeJSON)
 			continue
 		}
-		info, err := remote.FetchInfo(st, publishing.Registry, rp.Ref(), false)
-		if err != nil {
-			return "", err
+		rt, ok := retainedByKey[key]
+		if !ok {
+			return "", fmt.Errorf("missing retained target %s", key)
 		}
-		if info.Config.ID != r.ID || info.Config.Version != r.Version || info.ManifestDigest != rp.Digest {
-			return "", fmt.Errorf("staged image %s does not match its build report", r.ID)
+		ve := rt.Entry
+		ve.Stream = r.Stream
+		ve.Tags = allTags
+		ve.Default = r.Default
+		acc.versions = append(acc.versions, ve)
+		if r.Default || acc.homepage == nil {
+			acc.homepage = rt.Homepage
 		}
-		entries = append(entries, catalog.EntryOf(info))
-		baseline.Prepared[r.ID] = publishing.RecipeDigest(rp.RecipeJSON)
+		if r.Default || acc.license == nil {
+			acc.license = rt.License
+		}
+	}
+
+	entries := make([]catalog.Entry, 0, len(repoOrder))
+	for _, id := range repoOrder {
+		acc := repos[id]
+		entries = append(entries, catalog.EntryFromVersions(id, acc.versions, acc.homepage, acc.license))
 	}
 	metadata, err := json.Marshal(baseline)
 	if err != nil {
 		return "", err
 	}
-	return catalog.PushEntries(st, publishing.Registry, entries, p.Tag, map[string]string{publishing.BaselineAnnotation: string(metadata)}, false)
+	return catalog.PushEntries(st, publishing.Registry, entries, p.Tag, map[string]string{publishing.BaselineAnnotationV2: string(metadata)}, false)
 }
 
 func release(operation string, st *store.Store, p publishing.Plan, ordered []publishing.Recipe, reports map[string]publishing.Report, out string) error {
@@ -300,32 +408,47 @@ func release(operation string, st *store.Store, p publishing.Plan, ordered []pub
 	if err != nil {
 		return err
 	}
-	if err := verifyCatalog(cat, p, reports, len(ordered)); err != nil {
+	if err := verifyCatalog(cat, p, ordered, reports); err != nil {
 		return err
+	}
+	retainedByKey := make(map[string]publishing.RetainedTarget, len(p.Retained))
+	for _, rt := range p.Retained {
+		retainedByKey[rt.Key] = rt
 	}
 	if operation == "verify" {
 		if _, err := promotionState(reg, p.BaseDigest, candidate.Digest); err != nil {
 			return err
 		}
-		if err := verifyRetained(p.Retained); err != nil {
+		moving := movingTagSet(p, ordered)
+		if err := verifyRetained(p.Retained, moving); err != nil {
 			return err
 		}
 	}
 	for _, r := range ordered {
-		rp, built := reports[r.ID]
-		if !built {
+		key := r.Key()
+		if rp, built := reports[key]; built {
+			if operation == "verify" {
+				if err := verify(st, rp); err != nil {
+					return err
+				}
+			} else {
+				imgReg, err := imageRegistry(publishing.Registry, r.ID, rp.Digest, "pull")
+				if err != nil {
+					return err
+				}
+				if err := verifyTags(imgReg, r.AllTags(), rp.Digest); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		if operation == "verify" {
-			if err := verify(st, rp); err != nil {
-				return err
-			}
-		} else {
-			reg, err := imageRegistry(publishing.Registry, r.ID, rp.Digest, "pull")
+		if _, retag := p.Retag[key]; retag && operation == "verify-release" {
+			rt := retainedByKey[key]
+			imgReg, err := imageRegistry(publishing.Registry, r.ID, rt.Manifest, "pull")
 			if err != nil {
 				return err
 			}
-			if err := verifyTags(reg, r.Version, rp.Digest); err != nil {
+			if err := verifyTags(imgReg, r.AllTags(), rt.Manifest); err != nil {
 				return err
 			}
 		}
@@ -333,23 +456,73 @@ func release(operation string, st *store.Store, p publishing.Plan, ordered []pub
 	return nil
 }
 
-func verifyCatalog(cat catalog.Catalog, p publishing.Plan, reports map[string]publishing.Report, count int) error {
-	if cat.Registry != publishing.Registry || len(cat.Apps) != count {
-		return fmt.Errorf("catalog does not cover the complete publish allowlist")
+func movingTagSet(p publishing.Plan, ordered []publishing.Recipe) map[string]map[string]bool {
+	moving := map[string]map[string]bool{}
+	for _, r := range ordered {
+		key := r.Key()
+		_, selected := p.Selected[key]
+		_, retag := p.Retag[key]
+		if !selected && !retag {
+			continue
+		}
+		if moving[r.ID] == nil {
+			moving[r.ID] = map[string]bool{}
+		}
+		for _, t := range r.AllTags() {
+			moving[r.ID][t] = true
+		}
 	}
-	expected := make(map[string]catalog.Entry, count)
-	for _, rp := range reports {
-		expected[rp.ID] = catalog.Entry{ID: rp.ID, Version: rp.Version, Manifest: rp.Digest}
+	return moving
+}
+
+func verifyCatalog(cat catalog.Catalog, p publishing.Plan, ordered []publishing.Recipe, reports map[string]publishing.Report) error {
+	if cat.Registry != publishing.Registry {
+		return fmt.Errorf("catalog registry %q does not match %q", cat.Registry, publishing.Registry)
 	}
-	for _, entry := range p.Retained {
-		expected[entry.ID] = entry
+	type wantTarget struct {
+		version  string
+		manifest string
+		tags     []string
 	}
+	expected := make(map[string]wantTarget, len(ordered))
+	retainedByKey := make(map[string]publishing.RetainedTarget, len(p.Retained))
+	for _, rt := range p.Retained {
+		retainedByKey[rt.Key] = rt
+	}
+	for _, r := range ordered {
+		key := r.Key()
+		if rp, ok := reports[key]; ok {
+			expected[key] = wantTarget{version: rp.Version, manifest: rp.Digest, tags: r.AllTags()}
+		} else if rt, ok := retainedByKey[key]; ok {
+			expected[key] = wantTarget{version: rt.Version, manifest: rt.Manifest, tags: r.AllTags()}
+		} else {
+			return fmt.Errorf("missing expected catalog target %s", key)
+		}
+	}
+
 	for _, entry := range cat.Apps {
+		if len(entry.Versions) > 0 {
+			for _, v := range entry.Versions {
+				key := entry.ID
+				if v.Stream != "" {
+					key = entry.ID + ":" + v.Stream
+				}
+				want, ok := expected[key]
+				if !ok || v.Manifest != want.manifest || v.Version != want.version || !slices.Equal(v.Tags, want.tags) {
+					return fmt.Errorf("catalog entry %s does not match the publication", key)
+				}
+				delete(expected, key)
+			}
+			continue
+		}
 		want, ok := expected[entry.ID]
-		if !ok || entry.Manifest != want.Manifest || entry.Version != want.Version {
+		if !ok || entry.Manifest != want.manifest || entry.Version != want.version {
 			return fmt.Errorf("catalog entry %s does not match the publication", entry.ID)
 		}
 		delete(expected, entry.ID)
+	}
+	if len(expected) != 0 {
+		return fmt.Errorf("catalog does not cover the complete publish allowlist")
 	}
 	return nil
 }
@@ -362,8 +535,8 @@ func imageRegistry(namespace, id, digest, actions string) (*registry.Registry, e
 	return registry.New(ref, actions, false)
 }
 
-func verifyTags(reg *registry.Registry, version, digest string) error {
-	for _, tag := range []string{version, "latest"} {
+func verifyTags(reg *registry.Registry, tags []string, digest string) error {
+	for _, tag := range tags {
 		manifest, err := reg.FetchManifestRef(tag)
 		if err != nil {
 			return err
@@ -375,15 +548,25 @@ func verifyTags(reg *registry.Registry, version, digest string) error {
 	return nil
 }
 
-func verifyRetained(entries []catalog.Entry) error {
+func verifyRetained(entries []publishing.RetainedTarget, skipMoving map[string]map[string]bool) error {
 	for batch := range slices.Chunk(entries, 8) {
 		var wg sync.WaitGroup
 		checks := make([]error, len(batch))
 		for i, entry := range batch {
 			wg.Go(func() {
+				var tagsToCheck []string
+				for _, tag := range entry.Tags {
+					if skipMoving != nil && skipMoving[entry.ID][tag] {
+						continue
+					}
+					tagsToCheck = append(tagsToCheck, tag)
+				}
+				if len(tagsToCheck) == 0 {
+					return
+				}
 				reg, err := imageRegistry(publishing.Registry, entry.ID, entry.Manifest, "pull")
 				if err == nil {
-					err = verifyTags(reg, entry.Version, entry.Manifest)
+					err = verifyTags(reg, tagsToCheck, entry.Manifest)
 				}
 				checks[i] = err
 			})
@@ -423,12 +606,28 @@ func promote(reg *registry.Registry, namespace string, p publishing.Plan, ordere
 		fmt.Println("The candidate catalog is already live; verifying the release tags next.")
 		return nil
 	}
+	retainedByKey := make(map[string]publishing.RetainedTarget, len(p.Retained))
+	for _, rt := range p.Retained {
+		retainedByKey[rt.Key] = rt
+	}
 	for _, r := range ordered {
-		rp, built := reports[r.ID]
-		if !built {
+		key := r.Key()
+		var digest string
+		var label string
+		if rp, built := reports[key]; built {
+			digest = rp.Digest
+			label = rp.Ref()
+		} else if _, retag := p.Retag[key]; retag {
+			rt, ok := retainedByKey[key]
+			if !ok {
+				return fmt.Errorf("missing retained target %s for retag promotion", key)
+			}
+			digest = rt.Manifest
+			label = namespace + "/" + r.ID + "@" + digest
+		} else {
 			continue
 		}
-		image, err := imageRegistry(namespace, r.ID, rp.Digest, "pull,push")
+		image, err := imageRegistry(namespace, r.ID, digest, "pull,push")
 		if err != nil {
 			return err
 		}
@@ -436,17 +635,18 @@ func promote(reg *registry.Registry, namespace string, p publishing.Plan, ordere
 		if err != nil {
 			return err
 		}
-		if manifest.Digest != rp.Digest {
-			return fmt.Errorf("registry returned the wrong manifest for %s", rp.Ref())
+		if manifest.Digest != digest {
+			return fmt.Errorf("registry returned the wrong manifest for %s", label)
 		}
-		for _, tag := range []string{r.Version, "latest"} {
+		tags := r.AllTags()
+		for _, tag := range tags {
 			if err := image.PushManifest(tag, manifest.Bytes); err != nil {
 				return fmt.Errorf("promotion stopped at %s:%s; retry this run to complete it: %w", r.ID, tag, err)
 			}
-			fmt.Printf("promoted %s:%s %s\n", r.ID, tag, rp.Digest)
+			fmt.Printf("promoted %s:%s %s\n", r.ID, tag, digest)
 		}
-		if err := verifyTags(image, r.Version, rp.Digest); err != nil {
-			return fmt.Errorf("promotion could not confirm %s; retry this run: %w", r.ID, err)
+		if err := verifyTags(image, tags, digest); err != nil {
+			return fmt.Errorf("promotion could not confirm %s; retry this run: %w", key, err)
 		}
 	}
 	return reg.PushManifest("latest", candidate.Bytes)

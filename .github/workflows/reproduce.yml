@@ -107,8 +107,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh_retry() {
+            local attempt
+            for attempt in 1 2; do
+              gh "$@" && return 0
+              sleep 5
+            done
+            gh "$@"
+          }
           for attempt in {1..12}; do
-            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish.yml --branch dev \
+            run=$(gh_retry run list --repo "$GITHUB_REPOSITORY" --workflow publish.yml --branch dev \
               --event push --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
             [ -z "$run" ] || break
             sleep 5
@@ -119,7 +127,7 @@ jobs:
           fi
           echo "Waiting for https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
           while :; do
-            conclusion=$(gh run view "$run" --repo "$GITHUB_REPOSITORY" --json status,conclusion \
+            conclusion=$(gh_retry run view "$run" --repo "$GITHUB_REPOSITORY" --json status,conclusion \
               --jq 'select(.status == "completed") | .conclusion')
             case "$conclusion" in
               success) break ;;

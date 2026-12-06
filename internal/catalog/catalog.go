@@ -27,11 +27,28 @@ type Catalog struct {
 	Apps     []Entry `json:"apps"`
 }
 
+type VersionEntry struct {
+	Stream      string          `json:"stream"`
+	Version     string          `json:"version"`
+	Tags        []string        `json:"tags,omitempty"`
+	Manifest    string          `json:"manifest"`
+	Download    uint64          `json:"download"`
+	Default     bool            `json:"default,omitempty"`
+	Name        *string         `json:"name,omitempty"`
+	Summary     *string         `json:"summary,omitempty"`
+	Entrypoint  []string        `json:"entrypoint,omitempty"`
+	Cmd         []string        `json:"cmd,omitempty"`
+	Permissions oci.Permissions `json:"permissions,omitempty"`
+	Registry    []string        `json:"registry,omitempty"`
+	From        []string        `json:"from,omitempty"`
+}
+
 type Entry struct {
 	ID          string          `json:"id"`
 	Version     string          `json:"version"`
 	Manifest    string          `json:"manifest"`
 	Download    uint64          `json:"download"`
+	Tags        []string        `json:"tags,omitempty"`
 	Name        *string         `json:"name,omitempty"`
 	Summary     *string         `json:"summary,omitempty"`
 	Homepage    *string         `json:"homepage,omitempty"`
@@ -41,6 +58,7 @@ type Entry struct {
 	Permissions oci.Permissions `json:"permissions,omitempty"`
 	Registry    []string        `json:"registry,omitempty"`
 	From        []string        `json:"from,omitempty"`
+	Versions    []VersionEntry  `json:"versions,omitempty"`
 }
 
 func EntryOf(info remote.Info) Entry {
@@ -73,24 +91,84 @@ func EntryOf(info remote.Info) Entry {
 	return e
 }
 
-func (e Entry) Describe() string {
-	if e.Name != nil && *e.Name != "" {
-		if e.Summary != nil && *e.Summary != "" {
-			return fmt.Sprintf("%s: %s", *e.Name, *e.Summary)
+func VersionEntryOf(stream string, tags []string, isDefault bool, info remote.Info) VersionEntry {
+	base := EntryOf(info)
+	return VersionEntry{
+		Stream:      stream,
+		Version:     base.Version,
+		Tags:        append([]string(nil), tags...),
+		Manifest:    base.Manifest,
+		Download:    base.Download,
+		Default:     isDefault,
+		Name:        base.Name,
+		Summary:     base.Summary,
+		Entrypoint:  base.Entrypoint,
+		Cmd:         base.Cmd,
+		Permissions: base.Permissions,
+		Registry:    base.Registry,
+		From:        base.From,
+	}
+}
+
+func EntryFromVersions(id string, versions []VersionEntry, homepage, license *string) Entry {
+	if len(versions) == 0 {
+		return Entry{ID: id, Homepage: homepage, License: license}
+	}
+	primary := versions[0]
+	for _, v := range versions {
+		if v.Default {
+			primary = v
+			break
 		}
-		return *e.Name
 	}
-	if e.Summary != nil && *e.Summary != "" {
-		return *e.Summary
+	e := Entry{
+		ID:          id,
+		Version:     primary.Version,
+		Manifest:    primary.Manifest,
+		Download:    primary.Download,
+		Tags:        append([]string(nil), primary.Tags...),
+		Name:        primary.Name,
+		Summary:     primary.Summary,
+		Homepage:    homepage,
+		License:     license,
+		Entrypoint:  append([]string(nil), primary.Entrypoint...),
+		Cmd:         append([]string(nil), primary.Cmd...),
+		Permissions: primary.Permissions,
+		Registry:    append([]string(nil), primary.Registry...),
+		From:        append([]string(nil), primary.From...),
 	}
-	if len(e.Entrypoint) > 0 {
-		return "entrypoint: " + strings.Join(e.Entrypoint, " ")
+	if len(versions) > 1 || primary.Stream != "" {
+		e.Versions = append([]VersionEntry(nil), versions...)
+	}
+	return e
+}
+
+func (v VersionEntry) Describe() string {
+	return describeApp(v.Name, v.Summary, v.Entrypoint)
+}
+
+func (e Entry) Describe() string {
+	return describeApp(e.Name, e.Summary, e.Entrypoint)
+}
+
+func describeApp(name, summary *string, entrypoint []string) string {
+	if name != nil && *name != "" {
+		if summary != nil && *summary != "" {
+			return fmt.Sprintf("%s: %s", *name, *summary)
+		}
+		return *name
+	}
+	if summary != nil && *summary != "" {
+		return *summary
+	}
+	if len(entrypoint) > 0 {
+		return "entrypoint: " + strings.Join(entrypoint, " ")
 	}
 	return ""
 }
 
 // RankOf checks whether all words match the entry.
-// Returns (0, true) if all words are in id, name, or entrypoint.
+// Returns (0, true) if all words are in id, name, entrypoint, tags, or stream names.
 // Returns (1, true) if all words match, but some only in summary, cmd, or from.
 // Returns (0, false) if any word is not found.
 func RankOf(e Entry, words []string) (int, bool) {
@@ -100,6 +178,7 @@ func RankOf(e Entry, words []string) (int, bool) {
 		mainFields = append(mainFields, *e.Name)
 	}
 	mainFields = append(mainFields, e.Entrypoint...)
+	mainFields = append(mainFields, e.Tags...)
 
 	var otherFields []string
 	if e.Summary != nil {
@@ -107,6 +186,20 @@ func RankOf(e Entry, words []string) (int, bool) {
 	}
 	otherFields = append(otherFields, e.Cmd...)
 	otherFields = append(otherFields, e.From...)
+
+	for _, v := range e.Versions {
+		mainFields = append(mainFields, v.Stream, v.Version)
+		mainFields = append(mainFields, v.Tags...)
+		if v.Name != nil {
+			mainFields = append(mainFields, *v.Name)
+		}
+		mainFields = append(mainFields, v.Entrypoint...)
+		if v.Summary != nil {
+			otherFields = append(otherFields, *v.Summary)
+		}
+		otherFields = append(otherFields, v.Cmd...)
+		otherFields = append(otherFields, v.From...)
+	}
 
 	rank := 0
 	for _, word := range words {

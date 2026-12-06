@@ -17,6 +17,7 @@ import (
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
 	"github.com/quasidock/quasidock/internal/recipe"
+	"github.com/quasidock/quasidock/internal/registry"
 	"github.com/quasidock/quasidock/internal/remote"
 	"github.com/quasidock/quasidock/internal/roots"
 	"github.com/quasidock/quasidock/internal/store"
@@ -27,6 +28,7 @@ type Options struct {
 	KeepBuildDir bool
 	Rebuild      bool
 	Clean        bool
+	Tags         []string
 }
 
 const sourceDateEpoch = "315532800"
@@ -58,13 +60,22 @@ func RecipePath(ctx *context.Context, arg string) (string, error) {
 }
 
 func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, error) {
+	envReg := ""
+	if ctx != nil && ctx.Env != nil {
+		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
+	}
+	extraTags, err := validateBuildTags(envReg, opts.Tags)
+	if err != nil {
+		return nil, err
+	}
 	bytesRead, err := os.ReadFile(recipePath)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", recipePath, err)
 	}
 	var r *recipe.Recipe
 	hashBytes := bytesRead
-	if IsDockerfile(recipePath) {
+	isDockerfile := IsDockerfile(recipePath)
+	if isDockerfile {
 		r, err = compileDockerfileForBuild(ctx, recipePath, bytesRead)
 		if err != nil {
 			return nil, err
@@ -74,6 +85,13 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 		}
 	} else {
 		r, err = recipe.Parse(recipePath, bytesRead)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var streamLookup recipe.StreamLookup
+	if !isDockerfile {
+		streamLookup, err = recipe.FindStreamTags(recipePath, r.ID, r.Version)
 		if err != nil {
 			return nil, err
 		}
@@ -120,12 +138,14 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 				if ctx.Verbose {
 					ctx.Note("%s %s: built before from the same inputs (%s); --rebuild builds it again", r.ID, r.Version, oci.ShortDigest(digest))
 				}
-				return &oci.Image{
+				img := &oci.Image{
 					ManifestDigest: digest,
 					Manifest:       loaded.Manifest,
 					Config:         loaded.Config,
 					Source:         source,
-				}, nil
+				}
+				attachLocalTags(img, streamLookup, extraTags)
+				return img, nil
 			}
 		}
 	}
@@ -141,7 +161,40 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 	if inputs != nil {
 		_ = ctx.Store.WriteBuildCache(*inputs, img.ManifestDigest)
 	}
+	attachLocalTags(img, streamLookup, extraTags)
 	return img, nil
+}
+
+func validateBuildTags(envRegistry string, tags []string) ([]string, error) {
+	if len(tags) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(tags))
+	for _, raw := range tags {
+		if oci.DigestHex(raw) != "" {
+			return nil, fmt.Errorf("invalid build tag %q: tag must be a name:tag reference, not a manifest digest", raw)
+		}
+		full, err := store.ImageName(envRegistry, raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid build tag %q: %w", raw, err)
+		}
+		parsed, err := registry.ParseReference(full)
+		if err != nil || parsed.Digest != "" {
+			return nil, fmt.Errorf("invalid build tag %q: tag must be a name:tag reference, not a digest", raw)
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func attachLocalTags(img *oci.Image, lookup recipe.StreamLookup, extraTags []string) {
+	if lookup.Found {
+		img.AliasTags = append([]string(nil), lookup.AliasTags...)
+		img.KeepExistingDefault = !lookup.IsDefault
+	}
+	if len(extraTags) > 0 {
+		img.ExtraTags = append([]string(nil), extraTags...)
+	}
 }
 
 func inputHash(ctx *context.Context, r *recipe.Recipe, bytesRead []byte, recipePath string, projects *Snapshots, withProjects bool) (string, error) {

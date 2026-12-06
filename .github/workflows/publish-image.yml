@@ -5,6 +5,9 @@ on:
       recipe:
         required: true
         type: string
+      slug:
+        required: true
+        type: string
     secrets:
       COSIGN_PRIVATE_KEY:
         required: true
@@ -22,6 +25,7 @@ jobs:
       QUASIDOCK_REGISTRY: ghcr.io/quasidock/quasidock
       QUASIDOCK: ${{ github.workspace }}\out\bin\quasidock.exe
       PUBLISH_RECIPE: ${{ inputs.recipe }}
+      IMAGE_SLUG: ${{ inputs.slug }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,8 +53,8 @@ jobs:
           mkdir -p out/dependencies out/reports out/logs
           # Dependencies outside the plan use their committed digest pins.
           out/bin/quasidock-publish.exe dependencies out/plan/plan.json "$PUBLISH_RECIPE" >out/dependencies.txt
-          while IFS= read -r id; do
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "publish-report-$id" --dir "out/dependencies/$id"
+          while IFS= read -r slug; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "publish-report-$slug" --dir "out/dependencies/$slug"
           done <out/dependencies.txt
       - name: Prepare exact dependency pins and build
         id: build
@@ -72,13 +76,16 @@ jobs:
         shell: bash
         env:
           IMAGE_ID: ${{ steps.build.outputs.id }}
+          IMAGE_VERSION: ${{ steps.build.outputs.version }}
+          STAGE_TAG: ${{ steps.build.outputs.stage_tag }}
           QUASIDOCK_REGISTRY_USERNAME: ${{ github.actor }}
           QUASIDOCK_REGISTRY_PASSWORD: ${{ github.token }}
-        run: bash scripts/publish.sh --stage "ci-$GITHUB_RUN_ID" "$IMAGE_ID"
+        run: bash scripts/publish.sh --stage "$STAGE_TAG" "$IMAGE_ID:$IMAGE_VERSION"
       - name: Sign exact staged digest with the Quasidock key
         shell: bash
         env:
           IMAGE_ID: ${{ steps.build.outputs.id }}
+          STAGE_TAG: ${{ steps.build.outputs.stage_tag }}
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
           QUASIDOCK_REGISTRY_USERNAME: ${{ github.actor }}
@@ -91,11 +98,12 @@ jobs:
           export COSIGN="$GITHUB_WORKSPACE/out/bin/cosign.exe"
           "$COSIGN" public-key --key "$(cygpath -w "$COSIGN_KEY")" >"$RUNNER_TEMP/actual.pub"
           diff -u <(tr -d '\r' <internal/trust/quasidock.pub) <(tr -d '\r' <"$RUNNER_TEMP/actual.pub")
-          bash scripts/sign-images.sh --images "ghcr.io/quasidock/quasidock/$IMAGE_ID:ci-$GITHUB_RUN_ID"
+          bash scripts/sign-images.sh --images "ghcr.io/quasidock/quasidock/$IMAGE_ID:$STAGE_TAG"
       - name: Verify and smoke test candidate in a fresh store
         shell: bash
         env:
           IMAGE_ID: ${{ steps.build.outputs.id }}
+          IMAGE_KEY: ${{ steps.build.outputs.key }}
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
           QUASIDOCK_HOME: ${{ runner.temp }}\verify-store
           # Workers can inspect newly created packages; the finish job still
@@ -103,11 +111,11 @@ jobs:
           QUASIDOCK_REGISTRY_USERNAME: ${{ github.actor }}
           QUASIDOCK_REGISTRY_PASSWORD: ${{ github.token }}
         run: |
-          out/bin/quasidock-publish.exe verify-image "out/reports/$IMAGE_ID.report.json"
-          bash scripts/smoke-image.sh "$IMAGE_ID" "ghcr.io/quasidock/quasidock/$IMAGE_ID@$IMAGE_DIGEST" 2>&1 | tee out/logs/verify.log
+          out/bin/quasidock-publish.exe verify-image "out/reports/$IMAGE_SLUG.report.json"
+          bash scripts/smoke-image.sh "$IMAGE_KEY" "ghcr.io/quasidock/quasidock/$IMAGE_ID@$IMAGE_DIGEST" 2>&1 | tee out/logs/verify.log
       - uses: actions/upload-artifact@v7
         with:
-          name: publish-report-${{ steps.build.outputs.id }}
+          name: publish-report-${{ inputs.slug }}
           path: out/reports/*.report.json
           overwrite: true
           if-no-files-found: error
@@ -116,7 +124,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: publish-log-${{ inputs.recipe }}
+          name: publish-log-${{ inputs.slug }}
           path: out/logs
           overwrite: true
           if-no-files-found: ignore

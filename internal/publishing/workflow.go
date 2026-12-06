@@ -50,6 +50,7 @@ jobs:
           PUBLISH_SCOPE: ${{ inputs.scope || 'auto' }}
           QUASIDOCK_HOME: ${{ runner.temp }}\plan-store
         run: |
+          go run ./cmd/quasidock-publish render --check
           go run ./cmd/quasidock-publish generate --check
           go run ./cmd/quasidock-publish plan "$PUBLISH_SCOPE" out/plan
           cat out/plan/outputs.txt >> "$GITHUB_OUTPUT"
@@ -121,21 +122,23 @@ jobs:
           overwrite: true
           retention-days: 14
 `)
-	byID := map[string]Recipe{}
+	byKey := map[string]Recipe{}
 	for _, r := range recipes {
-		byID[r.ID] = r
+		byKey[r.Key()] = r
 	}
 	for _, r := range recipes {
 		fmt.Fprintf(&b, "  %s:\n    needs: [plan, prepare", r.Job())
 		for _, p := range r.Pins {
-			fmt.Fprintf(&b, ", %s", byID[p.ID].Job())
+			depKey := pinTargetKey(p)
+			fmt.Fprintf(&b, ", %s", byKey[depKey].Job())
 		}
-		fmt.Fprintf(&b, "]\n    if: >-\n      ${{ !cancelled() && needs.prepare.result == 'success' &&\n          contains(fromJSON(needs.plan.outputs.selected), '%s')", r.ID)
+		fmt.Fprintf(&b, "]\n    if: >-\n      ${{ !cancelled() && needs.prepare.result == 'success' &&\n          contains(fromJSON(needs.plan.outputs.selected), '%s')", r.Key())
 		for _, p := range r.Pins {
-			job := byID[p.ID].Job()
-			fmt.Fprintf(&b, " &&\n          (needs.%s.result == 'success' ||\n           (needs.%s.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), '%s')))", job, job, p.ID)
+			depKey := pinTargetKey(p)
+			job := byKey[depKey].Job()
+			fmt.Fprintf(&b, " &&\n          (needs.%s.result == 'success' ||\n           (needs.%s.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), '%s')))", job, job, depKey)
 		}
-		fmt.Fprintf(&b, " }}\n    uses: ./.github/workflows/publish-image.yml\n    permissions:\n      actions: read\n      contents: read\n      packages: write\n    with:\n      recipe: %s\n    secrets: inherit\n", r.File)
+		fmt.Fprintf(&b, " }}\n    uses: ./.github/workflows/publish-image.yml\n    permissions:\n      actions: read\n      contents: read\n      packages: write\n    with:\n      recipe: %s\n      slug: %s\n    secrets: inherit\n", r.File, r.Slug())
 	}
 	b.WriteString("  finish:\n    needs: [plan, prepare")
 	for _, r := range recipes {
@@ -196,8 +199,7 @@ jobs:
         shell: bash
         run: |
           out/bin/quasidock-publish.exe verify-release out/plan/plan.json out/reports out/publishing
-          shopt -s nullglob
-          recipes=(out/publishing/recipes/*.json)
+          mapfile -t recipes < <(find out/publishing/recipes -type f -name '*.json' ! -name 'tags.json' ! -name 'matrix.json' | sort)
           if (( ${#recipes[@]} )); then bash scripts/check-pins.sh "${recipes[@]}"; fi
           out/bin/quasidock.exe search
       - name: Keep result report even if promotion fails

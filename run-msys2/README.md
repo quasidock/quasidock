@@ -23,8 +23,8 @@ untouched.
 Build the dependency chain from the repository root:
 
 ```powershell
-quasidock build .\run-msys2\recipes\msys2-base.json
-quasidock build .\run-msys2\recipes\msys2-devel.json
+quasidock build .\recipes\msys2\base.json
+quasidock build .\recipes\msys2\devel.json
 quasidock build .\run-msys2\recipes\php-cli.json
 quasidock build .\run-msys2\recipes\php-fpm.json
 quasidock build .\run-msys2\recipes\composer.json

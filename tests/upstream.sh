@@ -321,6 +321,34 @@ sed 's|^app page \(.*\)$|app page \1 osv=https://example.org/app.git,v1|; s|^rc 
 malformed() { ! coverage "$bad_osv" && grep -q 'app: osv=https://example.org/app.git,v1 needs' "$work/cov.err" && grep -q 'rc: osv=nonsense is neither' "$work/cov.err"; }
 check "--coverage: an osv= that can't work fails" malformed
 
+# Multi-version tags.json fixture: consumers of one stream do not spill into another.
+mv_recipes=$work/mv_recipes
+mkdir -p "$mv_recipes/multi"
+cat >"$mv_recipes/multi/tags.json" <<'EOF'
+{
+  "id": "multi",
+  "streams": [
+    {"name": "v1", "recipe": "v1.json", "tags": ["1", "latest"], "default": true},
+    {"name": "v2", "recipe": "v2.json", "tags": ["3"]}
+  ]
+}
+EOF
+printf '{ "id": "multi", "version": "1.0", "stages": [{ "name": "m", "sources": [{ "url": "https://example.org/two-1.0.tar.gz", "sha256": "0" }] }] }\n' >"$mv_recipes/multi/v1.json"
+printf '{ "id": "multi", "version": "3.0", "stages": [{ "name": "m", "sources": [{ "url": "https://example.org/two-3.0.tar.gz", "sha256": "0" }] }] }\n' >"$mv_recipes/multi/v2.json"
+printf '{ "id": "usev1", "version": "1.0", "sdk": { "multi": "multi:1@%s" }, "stages": [{ "name": "m", "sources": [{ "url": "https://example.org/app-2.0.tar.gz", "sha256": "0" }] }] }\n' "$pin" >"$mv_recipes/usev1.json"
+printf 'multi/v1.json\nmulti/v2.json\nusev1.json\n' >"$work/mv_published.txt"
+cat >"$work/mv_table.txt" <<EOF
+two page $(p two) two-{version}.tar.gz
+  https://example.org/two-{version}.tar.gz
+app page $(p app) app-{version}.tar.gz
+  https://example.org/app-{version}.tar.gz
+EOF
+mv_report=$work/mv_report.md
+UPSTREAM_RECIPES=$mv_recipes UPSTREAM_PUBLISHED=$work/mv_published.txt UPSTREAM_TABLE=$work/mv_table.txt bash "$script" --all >"$mv_report" 2>"$work/mv.err"
+check "multi-version upstream: coverage passes for nested tags.json recipes" [ "$?" = 0 ]
+check "multi-version upstream: v1 update rebuilds usev1" sh -c "grep -F '| two | 1.0 |' '$mv_report' | grep -q '2: multi/v1, usev1'"
+check "multi-version upstream: v2 does not pull in v1's consumer" sh -c "grep -F '| two | 3.0 |' '$mv_report' | grep -q '1: multi/v2' && ! grep -F '| two | 3.0 |' '$mv_report' | grep -q 'usev1'"
+
 unset UPSTREAM_RECIPES UPSTREAM_PUBLISHED UPSTREAM_TABLE
 check "the real table covers the real recipes" bash "$script" --coverage
 

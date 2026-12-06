@@ -1,0 +1,21 @@
+{
+  "id": "msys2",
+  "streams": [
+    {
+      "name": "base",
+      "recipe": "base.json",
+      "tags": ["{version}-base", "base", "latest"],
+      "default": true
+    },
+    {
+      "name": "minimal",
+      "recipe": "minimal.json",
+      "tags": ["minimal"]
+    },
+    {
+      "name": "devel",
+      "recipe": "devel.json",
+      "tags": ["devel"]
+    }
+  ]
+}

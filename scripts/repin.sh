@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Refresh local recipe pins from their existing version tags on the registry.
+# Refresh local recipe pins from their existing version or alias tags on the registry.
 #
 #   bash scripts/repin.sh [--dry-run] [recipe.json...]
 #
 # Defaults to scripts/published-recipes.txt. Explicit files can also be named
-# relative to recipes/. Uses check-pins.sh's anonymous registry lookup and
-# QUASIDOCK_REGISTRY (default ghcr.io/quasidock/quasidock), without a local store.
-# Only short id:version@sha256:... references change; versions, source hashes,
-# fully qualified references and digest-only source mirrors stay as written.
-# Every tag must resolve to a valid digest before any recipe is edited.
-# Needs Git Bash (or bash), curl and GNU sed. For tests, REPIN_RECIPES and
-# REPIN_PUBLISHED replace the recipes directory and published list.
+# relative to recipes/ (including nested paths like php/8.5/cli.json). Uses
+# check-pins.sh's anonymous registry lookup and QUASIDOCK_REGISTRY (default
+# ghcr.io/quasidock/quasidock), without a local store. Only short
+# id:tag@sha256:... references change; versions, source hashes, fully qualified
+# references and digest-only source mirrors stay as written. When a refreshed
+# recipe lives in a repository directory with matrix.json, matching pins in
+# matrix.json are updated as well so `quasidock-publish render --check` stays clean.
 
 set -euo pipefail
 export LC_ALL=C
@@ -55,8 +55,6 @@ done
 
 work=$(mktemp -d)
 trap 'rm -f "$work"/*; rmdir "$work"' EXIT
-# Match the short references used by the publishing workflow, with valid tag
-# characters so neither shell words nor sed expressions can contain operators.
 pin_re='"[A-Za-z0-9_.-]+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}"'
 : >"$work/pins"
 for file in "${selected[@]}"; do
@@ -79,6 +77,8 @@ done <"$work/tags"
 changed=0
 pins=0
 i=0
+: >"$work/all_edits"
+declare -A touched_matrices
 for file in "${selected[@]}"; do
     : >"$work/edits"
     while IFS= read -r pin; do
@@ -86,13 +86,21 @@ for file in "${selected[@]}"; do
         digest=${digest_of[$ref]}
         [ "$pin" != "$ref@$digest" ] || continue
         echo "${file#"$root/"}: $pin -> $ref@$digest"
-        # The only regular-expression metacharacter in these references is '.'.
         printf 's|"%s"|"%s@%s"|g\n' "${pin//./\\.}" "$ref" "$digest" >>"$work/edits"
+        printf 's|"%s"|"%s@%s"|g\n' "${pin//./\\.}" "$ref" "$digest" >>"$work/all_edits"
         pins=$((pins + 1))
     done < <({ grep -oE "$pin_re" "$file" || true; } | tr -d '"' | sort -u)
     if [ -s "$work/edits" ]; then
         sed -f "$work/edits" "$file" >"$work/$i.new"
         changed=$((changed + 1))
+        dir=$(dirname "$file")
+        for depth in 0 1; do
+            if [ -f "$dir/matrix.json" ]; then
+                touched_matrices[$dir/matrix.json]=1
+                break
+            fi
+            dir=$(dirname "$dir")
+        done
     fi
     i=$((i + 1))
 done
@@ -103,6 +111,16 @@ if ! $dry_run; then
         if [ -f "$work/$i.new" ]; then cat "$work/$i.new" >"$file"; fi
         i=$((i + 1))
     done
+    if [ -s "$work/all_edits" ]; then
+        sort -u "$work/all_edits" >"$work/matrix_edits"
+        for mfile in "${!touched_matrices[@]}"; do
+            sed -f "$work/matrix_edits" "$mfile" >"$work/m.new"
+            if ! cmp -s "$mfile" "$work/m.new"; then
+                cat "$work/m.new" >"$mfile"
+                echo "${mfile#"$root/"}: synced matrix pins"
+            fi
+        done
+    fi
 fi
 action=updated
 $dry_run && action='would update'

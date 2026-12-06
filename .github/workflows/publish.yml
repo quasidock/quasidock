@@ -40,6 +40,7 @@ jobs:
           PUBLISH_SCOPE: ${{ inputs.scope || 'auto' }}
           QUASIDOCK_HOME: ${{ runner.temp }}\plan-store
         run: |
+          go run ./cmd/quasidock-publish render --check
           go run ./cmd/quasidock-publish generate --check
           go run ./cmd/quasidock-publish plan "$PUBLISH_SCOPE" out/plan
           cat out/plan/outputs.txt >> "$GITHUB_OUTPUT"
@@ -122,6 +123,7 @@ jobs:
       packages: write
     with:
       recipe: busybox.json
+      slug: busybox
     secrets: inherit
   image_mingit:
     needs: [plan, prepare]
@@ -135,6 +137,7 @@ jobs:
       packages: write
     with:
       recipe: mingit.json
+      slug: mingit
     secrets: inherit
   image_node:
     needs: [plan, prepare]
@@ -148,6 +151,7 @@ jobs:
       packages: write
     with:
       recipe: node.json
+      slug: node
     secrets: inherit
   image_prettier:
     needs: [plan, prepare, image_node]
@@ -163,6 +167,7 @@ jobs:
       packages: write
     with:
       recipe: prettier.json
+      slug: prettier
     secrets: inherit
   image_python:
     needs: [plan, prepare]
@@ -176,6 +181,7 @@ jobs:
       packages: write
     with:
       recipe: python.json
+      slug: python
     secrets: inherit
   image_python_sdk:
     needs: [plan, prepare]
@@ -189,6 +195,7 @@ jobs:
       packages: write
     with:
       recipe: python-sdk.json
+      slug: python-sdk
     secrets: inherit
   image_zig:
     needs: [plan, prepare, image_busybox]
@@ -204,6 +211,7 @@ jobs:
       packages: write
     with:
       recipe: zig.json
+      slug: zig
     secrets: inherit
   image_sqlite:
     needs: [plan, prepare, image_busybox, image_zig]
@@ -221,6 +229,7 @@ jobs:
       packages: write
     with:
       recipe: sqlite.json
+      slug: sqlite
     secrets: inherit
   image_rust:
     needs: [plan, prepare, image_busybox, image_zig]
@@ -238,6 +247,7 @@ jobs:
       packages: write
     with:
       recipe: rust.json
+      slug: rust
     secrets: inherit
   image_ripgrep:
     needs: [plan, prepare, image_busybox, image_rust, image_zig]
@@ -257,6 +267,7 @@ jobs:
       packages: write
     with:
       recipe: ripgrep.json
+      slug: ripgrep
     secrets: inherit
   image_bat:
     needs: [plan, prepare, image_busybox, image_rust, image_zig]
@@ -276,6 +287,7 @@ jobs:
       packages: write
     with:
       recipe: bat.json
+      slug: bat
     secrets: inherit
   image_go:
     needs: [plan, prepare]
@@ -289,6 +301,7 @@ jobs:
       packages: write
     with:
       recipe: go.json
+      slug: go
     secrets: inherit
   image_golangci_lint:
     needs: [plan, prepare, image_busybox, image_go]
@@ -306,6 +319,7 @@ jobs:
       packages: write
     with:
       recipe: golangci-lint.json
+      slug: golangci-lint
     secrets: inherit
   image_fzf:
     needs: [plan, prepare, image_busybox, image_go]
@@ -323,6 +337,7 @@ jobs:
       packages: write
     with:
       recipe: fzf.json
+      slug: fzf
     secrets: inherit
   image_mailpit:
     needs: [plan, prepare, image_go, image_node]
@@ -340,6 +355,7 @@ jobs:
       packages: write
     with:
       recipe: mailpit.json
+      slug: mailpit
     secrets: inherit
   image_traefik:
     needs: [plan, prepare, image_go]
@@ -355,6 +371,7 @@ jobs:
       packages: write
     with:
       recipe: traefik.json
+      slug: traefik
     secrets: inherit
   image_zot:
     needs: [plan, prepare, image_busybox, image_go]
@@ -372,6 +389,7 @@ jobs:
       packages: write
     with:
       recipe: zot.json
+      slug: zot
     secrets: inherit
   image_oras:
     needs: [plan, prepare, image_busybox, image_go]
@@ -389,6 +407,7 @@ jobs:
       packages: write
     with:
       recipe: oras.json
+      slug: oras
     secrets: inherit
   image_skopeo:
     needs: [plan, prepare, image_busybox, image_go]
@@ -406,6 +425,7 @@ jobs:
       packages: write
     with:
       recipe: skopeo.json
+      slug: skopeo
     secrets: inherit
   image_cosign:
     needs: [plan, prepare, image_busybox, image_go]
@@ -423,6 +443,7 @@ jobs:
       packages: write
     with:
       recipe: cosign.json
+      slug: cosign
     secrets: inherit
   image_cmake:
     needs: [plan, prepare]
@@ -436,6 +457,7 @@ jobs:
       packages: write
     with:
       recipe: cmake.json
+      slug: cmake
     secrets: inherit
   image_zstd:
     needs: [plan, prepare, image_busybox, image_cmake, image_zig]
@@ -455,6 +477,7 @@ jobs:
       packages: write
     with:
       recipe: zstd.json
+      slug: zstd
     secrets: inherit
   image_meson:
     needs: [plan, prepare, image_busybox, image_zig]
@@ -472,6 +495,7 @@ jobs:
       packages: write
     with:
       recipe: meson.json
+      slug: meson
     secrets: inherit
   image_zls:
     needs: [plan, prepare, image_busybox, image_zig]
@@ -489,6 +513,7 @@ jobs:
       packages: write
     with:
       recipe: zls.json
+      slug: zls
     secrets: inherit
   image_perl:
     needs: [plan, prepare, image_busybox]
@@ -504,6 +529,7 @@ jobs:
       packages: write
     with:
       recipe: perl.json
+      slug: perl
     secrets: inherit
   image_cargo_c:
     needs: [plan, prepare, image_busybox, image_rust, image_zig]
@@ -523,6 +549,7 @@ jobs:
       packages: write
     with:
       recipe: cargo-c.json
+      slug: cargo-c
     secrets: inherit
   image_llvm_mingw:
     needs: [plan, prepare, image_busybox]
@@ -538,6 +565,7 @@ jobs:
       packages: write
     with:
       recipe: llvm-mingw.json
+      slug: llvm-mingw
     secrets: inherit
   image_gettext:
     needs: [plan, prepare, image_busybox, image_llvm_mingw]
@@ -555,6 +583,7 @@ jobs:
       packages: write
     with:
       recipe: gettext.json
+      slug: gettext
     secrets: inherit
   image_gtk4_sdk_base:
     needs: [plan, prepare, image_busybox, image_cargo_c, image_cmake, image_gettext, image_llvm_mingw, image_meson, image_perl, image_rust]
@@ -584,6 +613,7 @@ jobs:
       packages: write
     with:
       recipe: gtk4-sdk-base.json
+      slug: gtk4-sdk-base
     secrets: inherit
   image_gtk4_sdk:
     needs: [plan, prepare, image_busybox, image_cargo_c, image_cmake, image_gtk4_sdk_base, image_llvm_mingw, image_meson, image_perl, image_rust]
@@ -613,6 +643,7 @@ jobs:
       packages: write
     with:
       recipe: gtk4-sdk.json
+      slug: gtk4-sdk
     secrets: inherit
   image_gtk4:
     needs: [plan, prepare, image_gtk4_sdk]
@@ -628,6 +659,7 @@ jobs:
       packages: write
     with:
       recipe: gtk4.json
+      slug: gtk4
     secrets: inherit
   image_gnome_text_editor:
     needs: [plan, prepare, image_cmake, image_gtk4, image_gtk4_sdk]
@@ -647,6 +679,7 @@ jobs:
       packages: write
     with:
       recipe: gnome-text-editor.json
+      slug: gnome-text-editor
     secrets: inherit
   image_rnote:
     needs: [plan, prepare, image_gtk4, image_gtk4_sdk, image_rust]
@@ -666,6 +699,7 @@ jobs:
       packages: write
     with:
       recipe: rnote.json
+      slug: rnote
     secrets: inherit
   image_gtk3_sdk:
     needs: [plan, prepare, image_gtk4_sdk]
@@ -681,6 +715,7 @@ jobs:
       packages: write
     with:
       recipe: gtk3-sdk.json
+      slug: gtk3-sdk
     secrets: inherit
   image_gtk3:
     needs: [plan, prepare, image_gtk3_sdk]
@@ -696,6 +731,7 @@ jobs:
       packages: write
     with:
       recipe: gtk3.json
+      slug: gtk3
     secrets: inherit
   image_gtk3demo:
     needs: [plan, prepare, image_gtk3, image_gtk4, image_gtk4_sdk]
@@ -715,6 +751,7 @@ jobs:
       packages: write
     with:
       recipe: gtk3demo.json
+      slug: gtk3demo
     secrets: inherit
   image_gnumeric:
     needs: [plan, prepare, image_cmake, image_gtk3, image_gtk3_sdk, image_gtk4, image_gtk4_sdk, image_perl]
@@ -740,6 +777,7 @@ jobs:
       packages: write
     with:
       recipe: gnumeric.json
+      slug: gnumeric
     secrets: inherit
   image_pygobject_sdk:
     needs: [plan, prepare, image_gtk4_sdk]
@@ -755,6 +793,7 @@ jobs:
       packages: write
     with:
       recipe: pygobject-sdk.json
+      slug: pygobject-sdk
     secrets: inherit
   image_pygobject:
     needs: [plan, prepare, image_pygobject_sdk]
@@ -770,6 +809,7 @@ jobs:
       packages: write
     with:
       recipe: pygobject.json
+      slug: pygobject
     secrets: inherit
   image_meld:
     needs: [plan, prepare, image_gtk3, image_gtk3_sdk, image_gtk4, image_gtk4_sdk, image_mingit, image_pygobject, image_pygobject_sdk]
@@ -797,6 +837,7 @@ jobs:
       packages: write
     with:
       recipe: meld.json
+      slug: meld
     secrets: inherit
   image_gaphor:
     needs: [plan, prepare, image_cmake, image_gtk4, image_gtk4_sdk, image_pygobject, image_pygobject_sdk]
@@ -820,6 +861,7 @@ jobs:
       packages: write
     with:
       recipe: gaphor.json
+      slug: gaphor
     secrets: inherit
   image_7zip:
     needs: [plan, prepare, image_busybox]
@@ -835,6 +877,7 @@ jobs:
       packages: write
     with:
       recipe: 7zip.json
+      slug: 7zip
     secrets: inherit
   image_notepad_plus_plus:
     needs: [plan, prepare]
@@ -848,6 +891,7 @@ jobs:
       packages: write
     with:
       recipe: notepad-plus-plus.json
+      slug: notepad-plus-plus
     secrets: inherit
   image_sumatrapdf:
     needs: [plan, prepare]
@@ -861,6 +905,7 @@ jobs:
       packages: write
     with:
       recipe: sumatrapdf.json
+      slug: sumatrapdf
     secrets: inherit
   image_php_sdk:
     needs: [plan, prepare, image_busybox, image_node, image_zig]
@@ -880,6 +925,7 @@ jobs:
       packages: write
     with:
       recipe: php-sdk.json
+      slug: php-sdk
     secrets: inherit
   image_php:
     needs: [plan, prepare, image_php_sdk]
@@ -895,6 +941,7 @@ jobs:
       packages: write
     with:
       recipe: php.json
+      slug: php
     secrets: inherit
   image_composer:
     needs: [plan, prepare, image_busybox, image_php, image_zig]
@@ -914,6 +961,7 @@ jobs:
       packages: write
     with:
       recipe: composer.json
+      slug: composer
     secrets: inherit
   image_kanboard:
     needs: [plan, prepare, image_busybox, image_composer, image_php]
@@ -933,6 +981,7 @@ jobs:
       packages: write
     with:
       recipe: kanboard.json
+      slug: kanboard
     secrets: inherit
   image_java_sdk:
     needs: [plan, prepare]
@@ -946,6 +995,7 @@ jobs:
       packages: write
     with:
       recipe: java-sdk.json
+      slug: java-sdk
     secrets: inherit
   image_java:
     needs: [plan, prepare]
@@ -959,6 +1009,7 @@ jobs:
       packages: write
     with:
       recipe: java.json
+      slug: java
     secrets: inherit
   image_maven:
     needs: [plan, prepare, image_busybox, image_java_sdk, image_zig]
@@ -978,6 +1029,7 @@ jobs:
       packages: write
     with:
       recipe: maven.json
+      slug: maven
     secrets: inherit
   image_gradle:
     needs: [plan, prepare, image_busybox, image_java_sdk, image_zig]
@@ -997,6 +1049,7 @@ jobs:
       packages: write
     with:
       recipe: gradle.json
+      slug: gradle
     secrets: inherit
   image_pdfbox:
     needs: [plan, prepare, image_busybox, image_java, image_maven]
@@ -1016,6 +1069,7 @@ jobs:
       packages: write
     with:
       recipe: pdfbox.json
+      slug: pdfbox
     secrets: inherit
   image_plantuml:
     needs: [plan, prepare, image_busybox, image_gradle, image_java]
@@ -1035,6 +1089,7 @@ jobs:
       packages: write
     with:
       recipe: plantuml.json
+      slug: plantuml
     secrets: inherit
   image_logisim_evolution:
     needs: [plan, prepare, image_busybox, image_gradle, image_java]
@@ -1054,6 +1109,7 @@ jobs:
       packages: write
     with:
       recipe: logisim-evolution.json
+      slug: logisim-evolution
     secrets: inherit
   image_scenebuilder:
     needs: [plan, prepare, image_busybox, image_java_sdk, image_maven]
@@ -1073,6 +1129,7 @@ jobs:
       packages: write
     with:
       recipe: scenebuilder.json
+      slug: scenebuilder
     secrets: inherit
   image_qt6_sdk_base:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw]
@@ -1092,6 +1149,7 @@ jobs:
       packages: write
     with:
       recipe: qt6-sdk-base.json
+      slug: qt6-sdk-base
     secrets: inherit
   image_qt6_sdk:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_qt6_sdk_base]
@@ -1113,6 +1171,7 @@ jobs:
       packages: write
     with:
       recipe: qt6-sdk.json
+      slug: qt6-sdk
     secrets: inherit
   image_qt6:
     needs: [plan, prepare, image_qt6_sdk]
@@ -1128,6 +1187,7 @@ jobs:
       packages: write
     with:
       recipe: qt6.json
+      slug: qt6
     secrets: inherit
   image_flameshot:
     needs: [plan, prepare, image_qt6, image_qt6_sdk]
@@ -1145,6 +1205,7 @@ jobs:
       packages: write
     with:
       recipe: flameshot.json
+      slug: flameshot
     secrets: inherit
   image_notes:
     needs: [plan, prepare, image_qt6, image_qt6_sdk]
@@ -1162,6 +1223,7 @@ jobs:
       packages: write
     with:
       recipe: notes.json
+      slug: notes
     secrets: inherit
   image_ghostscript:
     needs: [plan, prepare, image_busybox, image_zig]
@@ -1179,6 +1241,7 @@ jobs:
       packages: write
     with:
       recipe: ghostscript.json
+      slug: ghostscript
     secrets: inherit
   image_texlive:
     needs: [plan, prepare, image_busybox, image_ghostscript, image_perl]
@@ -1198,6 +1261,7 @@ jobs:
       packages: write
     with:
       recipe: texlive.json
+      slug: texlive
     secrets: inherit
   image_gdal_sdk:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_meson]
@@ -1219,6 +1283,7 @@ jobs:
       packages: write
     with:
       recipe: gdal-sdk.json
+      slug: gdal-sdk
     secrets: inherit
   image_gdal:
     needs: [plan, prepare, image_gdal_sdk]
@@ -1234,6 +1299,7 @@ jobs:
       packages: write
     with:
       recipe: gdal.json
+      slug: gdal
     secrets: inherit
   image_make:
     needs: [plan, prepare, image_busybox, image_zig]
@@ -1251,6 +1317,7 @@ jobs:
       packages: write
     with:
       recipe: make.json
+      slug: make
     secrets: inherit
   image_postgresql_sdk:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_meson, image_perl, image_python]
@@ -1276,6 +1343,7 @@ jobs:
       packages: write
     with:
       recipe: postgresql-sdk.json
+      slug: postgresql-sdk
     secrets: inherit
   image_postgresql:
     needs: [plan, prepare, image_perl, image_postgresql_sdk, image_python]
@@ -1295,6 +1363,7 @@ jobs:
       packages: write
     with:
       recipe: postgresql.json
+      slug: postgresql
     secrets: inherit
   image_osm2pgsql:
     needs: [plan, prepare, image_busybox, image_cmake, image_gdal_sdk, image_llvm_mingw, image_postgresql_sdk]
@@ -1318,6 +1387,7 @@ jobs:
       packages: write
     with:
       recipe: osm2pgsql.json
+      slug: osm2pgsql
     secrets: inherit
   image_vscodium:
     needs: [plan, prepare, image_busybox, image_mingit]
@@ -1335,6 +1405,7 @@ jobs:
       packages: write
     with:
       recipe: vscodium.json
+      slug: vscodium
     secrets: inherit
   image_nginx:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_make, image_perl]
@@ -1358,6 +1429,7 @@ jobs:
       packages: write
     with:
       recipe: nginx.json
+      slug: nginx
     secrets: inherit
   image_apache:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_make, image_perl]
@@ -1381,6 +1453,7 @@ jobs:
       packages: write
     with:
       recipe: apache.json
+      slug: apache
     secrets: inherit
   image_mariadb_sdk:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_meson, image_perl]
@@ -1404,6 +1477,7 @@ jobs:
       packages: write
     with:
       recipe: mariadb-sdk.json
+      slug: mariadb-sdk
     secrets: inherit
   image_mariadb:
     needs: [plan, prepare, image_mariadb_sdk]
@@ -1419,6 +1493,7 @@ jobs:
       packages: write
     with:
       recipe: mariadb.json
+      slug: mariadb
     secrets: inherit
   image_erlang:
     needs: [plan, prepare, image_busybox, image_llvm_mingw, image_python]
@@ -1438,6 +1513,7 @@ jobs:
       packages: write
     with:
       recipe: erlang.json
+      slug: erlang
     secrets: inherit
   image_rabbitmq:
     needs: [plan, prepare, image_busybox, image_erlang, image_go, image_make, image_python]
@@ -1461,6 +1537,7 @@ jobs:
       packages: write
     with:
       recipe: rabbitmq.json
+      slug: rabbitmq
     secrets: inherit
   image_elasticsearch:
     needs: [plan, prepare, image_busybox, image_go]
@@ -1478,6 +1555,7 @@ jobs:
       packages: write
     with:
       recipe: elasticsearch.json
+      slug: elasticsearch
     secrets: inherit
   image_opensearch:
     needs: [plan, prepare, image_busybox, image_go]
@@ -1495,6 +1573,7 @@ jobs:
       packages: write
     with:
       recipe: opensearch.json
+      slug: opensearch
     secrets: inherit
   finish:
     needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_traefik, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_php_sdk, image_php, image_composer, image_kanboard, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql_sdk, image_postgresql, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb_sdk, image_mariadb, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
@@ -1552,8 +1631,7 @@ jobs:
         shell: bash
         run: |
           out/bin/quasidock-publish.exe verify-release out/plan/plan.json out/reports out/publishing
-          shopt -s nullglob
-          recipes=(out/publishing/recipes/*.json)
+          mapfile -t recipes < <(find out/publishing/recipes -type f -name '*.json' ! -name 'tags.json' ! -name 'matrix.json' | sort)
           if (( ${#recipes[@]} )); then bash scripts/check-pins.sh "${recipes[@]}"; fi
           out/bin/quasidock.exe search
       - name: Keep result report even if promotion fails
