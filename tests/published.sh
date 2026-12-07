@@ -273,7 +273,7 @@ for name in $published_recipes; do
     esac
     recipe="$root\\recipes\\${name//\//\\}"
     recipe_u="$root_u/recipes/$name"
-    IFS=$'\t' read -r id stream key slug recipe_version is_def all_tags <<<"$(qd_recipe_meta "$root_u/recipes" "$name")"
+    IFS='|' read -r id stream key slug recipe_version is_def all_tags <<<"$(qd_recipe_meta "$root_u/recipes" "$name")"
     ids+=("$id")
     if [ "$is_def" = 1 ] || [ -z "${names[$id]:-}" ]; then
         names[$id]=$(grep -o '^  "name": *"[^"]*"' "$recipe_u" | cut -d'"' -f4)
@@ -354,7 +354,6 @@ for name in $published_recipes; do
         check "$key: runs" smoke "$id:$version" $(smoke_args "$key")
     fi
     # What Rust's toolchain links, GNU ld, must leave no import unbound
-    # (docs/iteration-12.md).
     if grep -q '"rust[:@]' "$recipe_u"; then
         check "$key: the loader binds all its programs' imports" all_bound "$pull_store" "$published"
     fi

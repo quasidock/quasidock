@@ -38,9 +38,6 @@ loopback exemptions, and forwards.
     its container (closed by services);
   - [`osm2pgsql`](../recipes/osm2pgsql.json) must reach a PostgreSQL server on
     this machine (closed by loopback exemption and `uses` forwards); and
-  - a custom `from` base image such as an Xdebug-enabled PHP layer must reach an
-    IDE debugger on the host (closed by declaring `uses`; extensions themselves
-    and `php-xdebug` were removed in Quasidock [iteration 3](iteration-3.md)).
 
 ## What Windows does
 
@@ -398,9 +395,7 @@ Apps and `from` base images can declare host/service ports they connect to in
 
 - [`internal/services/services.go`](../internal/services/services.go) (`UsedBy`)
   merges `cfg.Permissions.Uses` and every `r.Uses` from `cfg.From` base images,
-  deduplicated case-insensitively by name (note extensions and `--extension`
-  were removed in Quasidock [iteration 3](iteration-3.md), so custom add-on
-  layers participate via `from`).
+  deduplicated case-insensitively by name.
 - [`recipes/osm2pgsql.json`](../recipes/osm2pgsql.json) declares
   `"uses": [{ "name": "postgresql", "port": 5432 }]` and sets
   `"PGPORT": "${uses:postgresql}"`.

@@ -48,7 +48,7 @@ signed=0
 already=0
 for recipe in "$@"; do
     IFS=$'\t' read -r rdir rrel <<<"$(qd_recipe_root_and_rel "$root/recipes" "$recipe")"
-    IFS=$'\t' read -r id _stream _key _slug _version _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
+    IFS='|' read -r id _stream _key _slug _version _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
     for tag in $all_tags; do
         images+=("$id:$tag")
     done

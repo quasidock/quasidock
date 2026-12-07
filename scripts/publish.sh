@@ -105,7 +105,7 @@ if [ -n "$changed" ]; then
     declare -A keys pick
     for recipe in "$@"; do
         IFS=$'\t' read -r rdir rrel <<<"$(qd_recipe_root_and_rel "$script_root/recipes" "$recipe")"
-        IFS=$'\t' read -r rid _rstream rkey _rslug _rver _rdef _rtags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
+        IFS='|' read -r rid _rstream rkey _rslug _rver _rdef _rtags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
         keys[$recipe]=$rkey
         rel="recipes/$rrel"
         stem=${rel%.json}
@@ -125,7 +125,7 @@ fi
 published=()
 for recipe in "${todo[@]}"; do
     IFS=$'\t' read -r rdir rrel <<<"$(qd_recipe_root_and_rel "$script_root/recipes" "$recipe")"
-    IFS=$'\t' read -r id _stream key _slug rver _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
+    IFS='|' read -r id _stream key _slug rver _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
     echo "== $key"
     recipe_arg=$recipe
     if command -v cygpath >/dev/null; then recipe_arg=$(cygpath -w "$recipe"); fi

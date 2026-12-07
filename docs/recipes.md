@@ -1274,9 +1274,8 @@ stages and pip requirements files:
 keeping `CARGO_HOME` in `${data}\cargo` and setting
 `CARGO_PROFILE_RELEASE_STRIP=symbols`. Because `rust` includes GNU `dlltool` in
 its self-contained toolchain (avoiding unbound `raw-dylib` imports seen with
-`llvm-dlltool`; see [legacy/iteration-12.md](../legacy/iteration-12.md)), built
-executables bind all Windows imports under `quasidock-imports.exe` (`go run
-./scripts/build.go imports`, [tests/build.sh](../tests/build.sh)).
+`llvm-dlltool`; built executables bind all Windows imports under
+`quasidock-imports.exe` (`go run ./scripts/build.go imports`, [tests/build.sh](../tests/build.sh)).
 
 - **[recipes/cargo-c.json](../recipes/cargo-c.json)** (0.10.25) vendors crates
   from crates.io and builds `cargo-c` (used by `gtk4-sdk` to build `librsvg`).

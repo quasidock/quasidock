@@ -233,7 +233,7 @@ trap 'rm -rf "$tmp"' EXIT
 declare -A recipe_id id_count single_recipe_of tag_owner consumers is_published
 for recipe in "${recipe_files[@]}"; do
     rkey=${recipe%.json}
-    IFS=$'\t' read -r id _stream _key _slug _ver _def all_tags <<<"$(qd_recipe_meta "$recipes_dir" "$recipe")"
+    IFS='|' read -r id _stream _key _slug _ver _def all_tags <<<"$(qd_recipe_meta "$recipes_dir" "$recipe")"
     recipe_id[$rkey]=$id
     id_count[$id]=$(( ${id_count[$id]:-0} + 1 ))
     single_recipe_of[$id]=$rkey

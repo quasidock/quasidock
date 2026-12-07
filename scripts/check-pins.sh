@@ -94,7 +94,7 @@ pin_re='"[A-Za-z0-9_.-]*:[^"@ ]*@sha256:[0-9a-f]\{64\}"'
 declare -A meta_id meta_version meta_tags meta_rel
 for recipe in "$@"; do
     IFS=$'\t' read -r rdir rrel <<<"$(qd_recipe_root_and_rel "$root/recipes" "$recipe")"
-    IFS=$'\t' read -r id _stream _key _slug version _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
+    IFS='|' read -r id _stream _key _slug version _def all_tags <<<"$(qd_recipe_meta "$rdir" "$rrel")"
     meta_id[$recipe]=$id
     meta_version[$recipe]=$version
     meta_tags[$recipe]=$all_tags

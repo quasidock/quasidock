@@ -162,7 +162,8 @@ qd_recipe_files() {
 }
 
 # qd_recipe_meta <recipes_dir> <rel_recipe>:
-# Prints tab-separated: id, stream, key, slug, version, default(0|1), all_tags(space-separated)
+# Prints id|stream|key|slug|version|default|all_tags (space-separated tags).
+# A non-whitespace delimiter lets Bash read an empty stream for flat recipes.
 qd_recipe_meta() {
     local dir=$1 rel=${2#./}
     rel=${rel#recipes/}
@@ -194,7 +195,7 @@ qd_recipe_meta() {
         slug=$id
         all_tags="$version latest"
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$stream" "$key" "$slug" "$version" "$is_def" "$all_tags"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' "$id" "$stream" "$key" "$slug" "$version" "$is_def" "$all_tags"
 }
 
 # qd_recipe_root_and_rel <default_recipes_dir> <recipe_arg>:

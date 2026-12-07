@@ -8,7 +8,7 @@ mkdir -p "$work/bin"
 export PIN_TEST_DIGEST=sha256:$(printf 'a%.0s' {1..64})
 export PIN_TEST_WRONG=sha256:$(printf 'b%.0s' {1..64})
 cat >"$work/app.json" <<'EOF'
-{"id": "app", "version": "1"}
+{"id": "app", "version": "1.2.3"}
 EOF
 mkdir -p "$work/recipes/msys2"
 cat >"$work/recipes/msys2/tags.json" <<'EOF'
@@ -44,6 +44,7 @@ if PIN_TEST_EMPTY=1 bash "$root/scripts/check-pins.sh" "$work/app.json" >"$work/
     echo 'FAIL  an empty registry passed'
     exit 1
 fi
+grep -Fq 'missing: app:1.2.3,' "$work/output"
 grep -q '1 missing, 0 older runtime(s), 0 unsigned' "$work/output"
 test ! -s "$work/errors"
 echo 'ok    empty registry fails cleanly without an empty signature lookup'

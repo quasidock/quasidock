@@ -80,8 +80,8 @@ func TestScriptsRecipesLibParity(t *testing.T) {
 	script := `set -euo pipefail
 source "` + libPath + `"
 while IFS= read -r rel; do
-    meta=$(qd_recipe_meta "` + recipesDir + `" "$rel")
-    printf '%s\t%s\n' "$rel" "$meta"
+    IFS='|' read -r id stream key slug version is_def tags <<<"$(qd_recipe_meta "` + recipesDir + `" "$rel")"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$rel" "$id" "$stream" "$key" "$slug" "$version" "$is_def" "$tags"
 done < <(qd_recipe_files "` + recipesDir + `")
 `
 	cmd := exec.Command(bash, "-c", script)

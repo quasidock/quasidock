@@ -45,7 +45,7 @@ declare -A id_of ver_of stream_of key_of tags_of id_count single_recipe_of tag_o
 declare -A pins_of consumers pin_tags is_published rank
 for file in "${recipe_files[@]}"; do
     recipe=${file%.json}
-    IFS=$'\t' read -r id stream key _slug version _def all_tags <<<"$(qd_recipe_meta "$recipes_dir" "$file")"
+    IFS='|' read -r id stream key _slug version _def all_tags <<<"$(qd_recipe_meta "$recipes_dir" "$file")"
     id_of[$recipe]=$id
     ver_of[$recipe]=$version
     stream_of[$recipe]=$stream
