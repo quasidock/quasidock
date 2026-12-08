@@ -29,6 +29,7 @@ type MSYS2Base struct {
 
 // MSYS2Options configures direct Dockerfile compilation for the experimental MSYS2 runtime.
 type MSYS2Options struct {
+	Output      string
 	Context     string
 	Dockerfile  string
 	ID          string
@@ -70,11 +71,12 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 		opts.ID = SanitizeImageID(filepath.Base(opts.Context))
 	}
 	parseOpts := Options{
-		Context:    opts.Context,
-		Dockerfile: opts.Dockerfile,
-		ID:         opts.ID,
-		Version:    opts.Version,
-		BuildArgs:  opts.BuildArgs,
+		Context:      opts.Context,
+		Dockerfile:   opts.Dockerfile,
+		ID:           opts.ID,
+		Version:      opts.Version,
+		BuildArgs:    opts.BuildArgs,
+		resolveExact: opts.ResolveBase,
 	}
 	graph, diags := parseStageGraph(parsed, parseOpts)
 	if len(diags) > 0 {
@@ -86,44 +88,29 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 	}
 
 	var notes []string
+	var tools []recipe.BuildUnit
 	compiled := map[int]*msys2StageState{}
 	for _, st := range selection.ordered {
-		s, err := compileMSYS2Stage(graph, st, compiled, opts, &notes)
+		s, units, err := graph.convertPHPStage(st, parseOpts, compiled, &notes)
 		if err != nil {
 			return MSYS2Result{}, err
 		}
+		if s == nil {
+			s, err = compileMSYS2Stage(graph, st, compiled, opts, &notes)
+			if err != nil {
+				return MSYS2Result{}, err
+			}
+		}
+		tools = append(tools, units...)
 		compiled[st.index] = s
 	}
 
 	final := compiled[selection.target.index]
-	rec := &recipe.Recipe{
-		ID:      opts.ID,
-		Version: opts.Version,
-		Rootfs:  final.rootfs,
-		Workdir: final.finalWorkdir(),
-		Env:     final.finalEnv(),
-		Path:    final.finalPath(),
-		Stages:  final.stages,
-	}
-	if final.rootfs == oci.RootfsMSYS2 {
-		rec.Permissions.Sandbox = oci.SandboxLow
-	}
-	if final.network {
-		rec.Permissions.Network = true
-	}
-	if len(final.services) > 0 {
-		rec.Permissions.Services = append([]oci.Service(nil), final.services...)
-	}
-	if len(final.uses) > 0 {
-		rec.Permissions.Uses = append([]oci.Use(nil), final.uses...)
-	}
-
-	ep, cmd, err := final.finalStartup()
+	rec, err := final.recipe(opts.ID, opts.Version)
 	if err != nil {
 		return MSYS2Result{}, fmt.Errorf("%s: %w", opts.Dockerfile, err)
 	}
-	rec.Entrypoint = ep
-	rec.Cmd = cmd
+	rec.Builds = tools
 
 	for _, st := range selection.ordered {
 		if st == selection.target {
@@ -171,13 +158,13 @@ func SanitizeImageID(name string) string {
 }
 
 type msys2StageState struct {
+	phpTools       map[string]int // Stage index that introduced each PHP-family tool.
 	rootfs         oci.Rootfs
 	workdir        string // Always clean POSIX path ("/" or "/app")
 	workdirTouched bool
 	args           map[string]string
 	env            map[string]string
 	pathDirs       []string
-	customPathDirs []string
 	entrypoint     []string
 	entrypointSet  bool
 	cmd            []string
@@ -186,6 +173,7 @@ type msys2StageState struct {
 	services       []oci.Service
 	uses           []oci.Use
 	stages         []recipe.Stage
+	copyLines      map[string]int
 	seq            int
 	lex            *shell.Lex
 	opts           MSYS2Options
@@ -199,21 +187,22 @@ func compileMSYS2Stage(
 	notes *[]string,
 ) (*msys2StageState, error) {
 	s := &msys2StageState{
-		workdir: "/",
-		args:    map[string]string{},
-		env:     map[string]string{},
-		lex:     shell.NewLex(graph.escape),
-		opts:    opts,
+		workdir:   "/",
+		args:      map[string]string{},
+		env:       map[string]string{},
+		copyLines: map[string]int{},
+		lex:       shell.NewLex(graph.escape),
+		opts:      opts,
 	}
 
 	// Initialize from parent stage or external FROM image.
 	if st.parent >= 0 {
 		parent := compiled[st.parent]
+		s.phpTools = maps.Clone(parent.phpTools)
 		s.rootfs = parent.rootfs
 		s.workdir = parent.workdir
 		s.env = maps.Clone(parent.env)
 		s.pathDirs = append([]string(nil), parent.pathDirs...)
-		s.customPathDirs = append([]string(nil), parent.customPathDirs...)
 		s.entrypoint = append([]string(nil), parent.entrypoint...)
 		s.entrypointSet = parent.entrypointSet
 		s.cmd = append([]string(nil), parent.cmd...)
@@ -430,11 +419,28 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		}
 		stageEnv := maps.Clone(s.args)
 		maps.Copy(stageEnv, s.env)
-		if len(s.customPathDirs) > 0 {
-			var parts []string
-			for _, d := range s.customPathDirs {
-				parts = append(parts, "/"+strings.TrimLeft(d, "/"))
+		// RUN uses the image's default ports. Runtime allocations are resolved
+		// later from the final image's services when a container is created.
+		var ports oci.Placeholders
+		for _, svc := range s.services {
+			port := fmt.Sprint(svc.Port)
+			ports.Services = append(ports.Services, oci.ServicePorts{Name: svc.Name, Port: port, Listen: port})
+		}
+		for _, use := range s.uses {
+			ports.Uses = append(ports.Uses, oci.UsedPort{Name: use.Name, Port: fmt.Sprint(use.Port)})
+		}
+		for key, value := range stageEnv {
+			stageEnv[key] = ports.Expand(value)
+		}
+		// Build units have their own image and ENV paths, independently of
+		// the target recipe's path. The build shell already supplies /usr/bin.
+		var parts []string
+		for _, dir := range s.pathDirs {
+			if dir != "usr/bin" {
+				parts = append(parts, "/"+dir)
 			}
+		}
+		if len(parts) > 0 {
 			script = fmt.Sprintf("export PATH=%s:\"$PATH\"\n%s", posixShellQuote(strings.Join(parts, ":")), script)
 		}
 		s.addStage("run", recipe.Stage{
@@ -504,7 +510,6 @@ func (s *msys2StageState) applyEnvPath(raw string) {
 	}
 	if len(added) > 0 {
 		s.prependPathDirs(added)
-		s.customPathDirs = append(append([]string(nil), added...), s.customPathDirs...)
 	}
 }
 
@@ -580,8 +585,15 @@ func (s *msys2StageState) applyCopy(graph *stageGraph, st *dockerStage, command 
 		if err != nil {
 			dockerfileRel = filepath.Base(s.opts.Dockerfile)
 		}
+		root := "."
+		if s.opts.Output != "" {
+			root, err = filepath.Rel(filepath.Dir(s.opts.Output), s.opts.Context)
+			if err != nil {
+				return err
+			}
+		}
 		src.Context = &recipe.ContextSource{
-			Root:       ".",
+			Root:       filepath.ToSlash(root),
 			Dockerfile: filepath.ToSlash(dockerfileRel),
 			Paths:      paths,
 		}
@@ -603,6 +615,7 @@ func (s *msys2StageState) applyCopy(graph *stageGraph, st *dockerStage, command 
 	}
 	src.Dest = &relDest
 	s.addStage("copy", recipe.Stage{Sources: []recipe.Source{src}})
+	s.copyLines[s.stages[len(s.stages)-1].Name] = node.StartLine
 	return nil
 }
 
@@ -731,4 +744,37 @@ func formatDiagnostics(diags []Diagnostic) error {
 	}
 	slices.Sort(lines)
 	return errors.New(strings.Join(lines, "\n"))
+}
+
+func (final *msys2StageState) recipe(id, version string) (*recipe.Recipe, error) {
+	rec := &recipe.Recipe{
+		ID:      id,
+		Version: version,
+		Rootfs:  final.rootfs,
+		Workdir: final.finalWorkdir(),
+		Env:     final.finalEnv(),
+		Path:    final.finalPath(),
+		Stages:  final.stages,
+	}
+	if final.rootfs == oci.RootfsMSYS2 {
+		rec.Permissions.Sandbox = oci.SandboxLow
+	}
+	if final.network {
+		rec.Permissions.Network = true
+	}
+	if len(final.services) > 0 {
+		rec.Permissions.Services = append([]oci.Service(nil), final.services...)
+	}
+	if len(final.uses) > 0 {
+		rec.Permissions.Uses = append([]oci.Use(nil), final.uses...)
+	}
+
+	ep, cmd, err := final.finalStartup()
+	if err != nil {
+		return nil, err
+	}
+	rec.Entrypoint = ep
+	rec.Cmd = cmd
+
+	return rec, nil
 }

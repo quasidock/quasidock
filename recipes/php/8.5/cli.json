@@ -1,0 +1,374 @@
+{
+  "id": "php",
+  "version": "8.5.13",
+  "rootfs": "msys2",
+  "name": "PHP 8.5 CLI (MSYS2)",
+  "summary": "PHP 8.5 CLI with phpize, PECL, and docker-php-ext helpers on MSYS2",
+  "homepage": "https://www.php.net/",
+  "license": "PHP-3.01",
+  "entrypoint": [
+    "/usr/local/bin/docker-php-entrypoint"
+  ],
+  "cmd": [
+    "php",
+    "-a"
+  ],
+  "path": [
+    "usr/local/bin",
+    "usr/bin"
+  ],
+  "env": {
+    "PHP_VERSION": "8.5.13",
+    "PHP_INI_DIR": "/usr/local/etc/php",
+    "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+    "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+    "PHP_LDFLAGS": "-Wl,-O1",
+    "PHPIZE_DEPS": "autoconf-wrapper file gcc make pkgconf re2c",
+    "SSL_CERT_FILE": "${roots}"
+  },
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "filesystem": [
+      "cwd"
+    ]
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [
+        {
+          "image": "msys2:devel@sha256:6603950a8eee96356e8dfbaeb0f8ee147ae32a1ed60218f7b642782192d725f9"
+        }
+      ]
+    },
+    {
+      "name": "libsodium",
+      "shell": "msys2",
+      "env": {
+        "CFLAGS": "-O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "CPPFLAGS": "-O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "LDFLAGS": "-Wl,-O1"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz",
+          "sha256": "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
+          "dest": "usr/src/libsodium",
+          "strip": 1
+        }
+      ],
+      "build": [
+        "set -eux && cd /usr/src/libsodium && ./configure CC=gcc --build=x86_64-pc-cygwin --host=x86_64-pc-cygwin --prefix=/usr/local --disable-static --enable-shared && make -j\"$(nproc)\" && make install && strip --strip-unneeded /usr/local/bin/*sodium*.dll && cd / && rm -rf /usr/src/libsodium"
+      ]
+    },
+    {
+      "name": "scripts",
+      "sources": [
+        {
+          "path": "../shared/docker-php-source",
+          "dest": "usr/local/bin/docker-php-source"
+        },
+        {
+          "path": "../shared/docker-php-ext-configure",
+          "dest": "usr/local/bin/docker-php-ext-configure"
+        },
+        {
+          "path": "../shared/docker-php-ext-install",
+          "dest": "usr/local/bin/docker-php-ext-install"
+        },
+        {
+          "path": "../shared/docker-php-ext-enable",
+          "dest": "usr/local/bin/docker-php-ext-enable"
+        },
+        {
+          "path": "../shared/docker-php-entrypoint",
+          "dest": "usr/local/bin/docker-php-entrypoint"
+        },
+        {
+          "path": "msys2.patch",
+          "dest": "usr/src/patches/msys2.patch"
+        },
+        {
+          "path": "../shared/build-php.sh",
+          "dest": "usr/src/patches/build-php.sh"
+        }
+      ]
+    },
+    {
+      "name": "build-php",
+      "shell": "msys2",
+      "env": {
+        "PHP_VERSION": "8.5.13",
+        "PHP_INI_DIR": "/usr/local/etc/php",
+        "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_LDFLAGS": "-Wl,-O1"
+      },
+      "sources": [
+        {
+          "url": "https://www.php.net/distributions/php-8.5.13.tar.xz",
+          "sha256": "607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f",
+          "type": "file",
+          "dest": "usr/src/php.tar.xz"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/runtime/libxml2-2.15.4-1-x86_64.pkg.tar.zst",
+          "sha256": "e627c55fa4b1c0890fe7c1728b4c998979221a11e05dc1d22ca1c9266af23873",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libxml2-2.15.4-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/runtime/oniguruma-6.9.10-1-x86_64.pkg.tar.zst",
+          "sha256": "989f2b0a616948fe16d85b322f7ca415f66f85fce05b53f5ff85d65d3eb9fd31",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/oniguruma-6.9.10-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/brotli-devel-1.2.1-1-x86_64.pkg.tar.zst",
+          "sha256": "ab7c61d9a41afb4661076a8a056eaa1951f06bbd798d362339c2447cda27ea27",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/brotli-devel-1.2.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/iconv-1.19.1-1-x86_64.pkg.tar.zst",
+          "sha256": "9da183c79481287805d08a75fa9bcd3664233fa491b5749047c66c093118e854",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/iconv-1.19.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/jansson-2.15.1-1-x86_64.pkg.tar.zst",
+          "sha256": "744e85071f1579d6610cddb441759b65f95717761e6ece98faf055a5dec9a411",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/jansson-2.15.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/jansson-devel-2.15.1-1-x86_64.pkg.tar.zst",
+          "sha256": "d545ab701ca7699bfd16a299015f930dae3f16789b0a6d879e059d7b295e456e",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/jansson-devel-2.15.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libcares-1.34.9-1-x86_64.pkg.tar.zst",
+          "sha256": "4cdd0ee23081077c46dece6598ac678435bec3596613437dc1a73c14b354d33e",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libcares-1.34.9-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libcares-devel-1.34.9-1-x86_64.pkg.tar.zst",
+          "sha256": "f97d4105a185a615ebf9cf0a61bf62a6282cef0e9a3004004449ce5e7ff11b55",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libcares-devel-1.34.9-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libcurl-devel-8.23.0-2-x86_64.pkg.tar.zst",
+          "sha256": "8bfb4a23f3d78792559fe5fc41fe7d77a55aba51a3c4bd36de742648c31be447",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libcurl-devel-8.23.0-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libevent-2.1.13-2-x86_64.pkg.tar.zst",
+          "sha256": "77a1a6fc33d6b3742e6556bbfce4ee2198fe858a1a3138f9dea3984275b9ce01",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libevent-2.1.13-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libevent-devel-2.1.13-2-x86_64.pkg.tar.zst",
+          "sha256": "81e65a4fe6715aad5a63e162f52fd7ed0e7f34430726a6b8276456e58b128ecd",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libevent-devel-2.1.13-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libiconv-devel-1.19.1-1-x86_64.pkg.tar.zst",
+          "sha256": "851c3ed3f01917aafad12ecb79eab309dfd377865a41c012d114787beaa83a28",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libiconv-devel-1.19.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libidn2-devel-2.3.8-1-x86_64.pkg.tar.zst",
+          "sha256": "27b36cfc14a00f21cc114589fce7f1d5d86fa656e70f20b1155046694148b459",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libidn2-devel-2.3.8-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libnghttp2-devel-1.71.0-2-x86_64.pkg.tar.zst",
+          "sha256": "18040c93ed12fbf443d417dd7a0c46598213ead013b2fec32bf7f8609cd5a404",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libnghttp2-devel-1.71.0-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libnghttp3-devel-1.19.0-1-x86_64.pkg.tar.zst",
+          "sha256": "2b76856eb3650242da773fc53598b4623591e7c31a3d0c1f0b918249ddf555c9",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libnghttp3-devel-1.19.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libngtcp2-devel-1.26.0-2-x86_64.pkg.tar.zst",
+          "sha256": "dc7a0bd84967940a4be1c372eeefdddd440710d4545451f46f3bcda73fa751d1",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libngtcp2-devel-1.26.0-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libpsl-devel-0.23.2-3-x86_64.pkg.tar.zst",
+          "sha256": "c445a5314532880270d8fde7aa396a06a3d5bc28641288ca6af161d99a4daea8",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libpsl-devel-0.23.2-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libreadline-devel-8.3.006-2-x86_64.pkg.tar.zst",
+          "sha256": "11eda2deb6b57a27fb8f15270e7f22326c1b66e6f4bdf1e76e4b52cab0a1dd35",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libreadline-devel-8.3.006-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libsqlite-devel-3.54.1-1-x86_64.pkg.tar.zst",
+          "sha256": "b2e18f50e9cdade874ac3fd74e04f2c9954f762a6e1c339bf26ae26454c59d41",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libsqlite-devel-3.54.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libssh2-devel-1.11.1-2-x86_64.pkg.tar.zst",
+          "sha256": "ec9518ffe10d82b09ba160142ae65634957e54e24e008d70d5473feb5260819c",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libssh2-devel-1.11.1-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libunistring-devel-1.5-1-x86_64.pkg.tar.zst",
+          "sha256": "3771da94f912c5f265fc5b9ba0e9e8495ee52b970df626bc26f3cdffddec18c4",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libunistring-devel-1.5-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libxcrypt-devel-4.5.2-1-x86_64.pkg.tar.zst",
+          "sha256": "f306ed59d4906a67a4757716f43da3484602285b390b0536a998ec393ff819ac",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libxcrypt-devel-4.5.2-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libxml2-devel-2.15.4-1-x86_64.pkg.tar.zst",
+          "sha256": "a0624621ed9fda16b560139f3c1e48179c79ee1c0f276367b0c47c05b1bebb13",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libxml2-devel-2.15.4-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libzstd-devel-1.5.7-1-x86_64.pkg.tar.zst",
+          "sha256": "5c819d73ea6dfb5a118fbf9c25ad54ba6fbe41ee1afa5c42eb4aff5d55fb4824",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libzstd-devel-1.5.7-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/ncurses-devel-6.6-2-x86_64.pkg.tar.zst",
+          "sha256": "d5bc13fcce30b33cbd83cfb2982db76f18bbb967cd399e4d2ece54c4968a33a1",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/ncurses-devel-6.6-2-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst",
+          "sha256": "cadb9e417159bf643e36ac60a9b3c5136fed1cf8b6bee7f151cafd48459af3b0",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/zlib-devel-1.4-1-x86_64.pkg.tar.zst",
+          "sha256": "16cc4a78e9b3be0925a39bffbf61d34306f24a71d47dd5051087110d3f2a586e",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/zlib-devel-1.4-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "usr/src/libzip",
+          "sha256": "c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913",
+          "strip": 1,
+          "url": "https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/cmake-4.5.1-1-x86_64.pkg.tar.zst",
+          "sha256": "d88f615a8f92574a2b37feb8310a3fd8071f80f324ee6c80d900719b8645241d",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/cmake-4.5.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/cppdap-1.58.0a-3-x86_64.pkg.tar.zst",
+          "sha256": "93eec069231c8f831d910a502ab3caeb3c263fa0f64ffcc183c5be4931b018a6",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/cppdap-1.58.0a-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/jsoncpp-1.9.8-1-x86_64.pkg.tar.zst",
+          "sha256": "8d342815c591268ceb1377549c284fecbe97aa23685b1538f3bb9086973408a8",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/jsoncpp-1.9.8-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libarchive-3.8.11-3-x86_64.pkg.tar.zst",
+          "sha256": "9c8451b3e6734cce27d4ed93fbb546e0be036a22d8ec02a023834c7fee8521ef",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libarchive-3.8.11-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libbz2-devel-1.0.8-5-x86_64.pkg.tar.zst",
+          "sha256": "39c39596f43401111a8adc57c6dc63c39ae523b5305e65b1ed61213be0daebef",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libbz2-devel-1.0.8-5-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/librhash-1.4.6-1-x86_64.pkg.tar.zst",
+          "sha256": "a068795838d57b7f7facfa7a9bf684499d89d1eb196743947e8c8fa9578e0841",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/librhash-1.4.6-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/libuv-1.53.0-1-x86_64.pkg.tar.zst",
+          "sha256": "3b490049ea4dc09b6c213eb8ea8c1806e95c48b50ab1b03248f6a4663b2d02d0",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libuv-1.53.0-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/ninja-1.13.2-3-x86_64.pkg.tar.zst",
+          "sha256": "7030c45529cdba2345eb3f2bc8993e43c2cb8f8530d405b7dd16a2997774e071",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/ninja-1.13.2-3-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "usr/src/libpng",
+          "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5",
+          "strip": 1,
+          "url": "https://github.com/pnggroup/libpng/archive/v1.6.59.tar.gz"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/runtime/icu-78.1-1-x86_64.pkg.tar.zst",
+          "sha256": "46efb2dc43d07af09c6e0d2aeb35bc81830137f482ff0b54be87650eb80dae20",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/icu-78.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/devel/icu-devel-78.1-1-x86_64.pkg.tar.zst",
+          "sha256": "c20731604847df7919c8ab61b19133fe6f0def8065fda7877a7d646b2fe42a0e",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/icu-devel-78.1-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "dest": "var/cache/quasidock-pkgs/runtime/libexpat-2.11.0-1-x86_64.pkg.tar.zst",
+          "sha256": "99005c2dab9868a9731a1186bace84e5c137cdc8f12f4ce80fcf2afeedc8c564",
+          "type": "file",
+          "url": "https://repo.msys2.org/msys/x86_64/libexpat-2.11.0-1-x86_64.pkg.tar.zst"
+        }
+      ],
+      "build": [
+        "sh /usr/src/patches/build-php.sh cli"
+      ]
+    },
+    {
+      "name": "normalize-phar",
+      "shell": "msys2",
+      "sources": [
+        {
+          "path": "../shared/normalize-phar.php",
+          "dest": "usr/src/normalize-phar.php"
+        }
+      ],
+      "build": [
+        "php /usr/src/normalize-phar.php /usr/local/bin/phar.phar && rm /usr/src/normalize-phar.php"
+      ]
+    }
+  ]
+}

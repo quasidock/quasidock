@@ -189,7 +189,7 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 		}
 
 		for _, m := range r.Stages {
-			if m.Vendor != nil {
+			if m.Vendor != nil && m.Shell != recipe.ShellMSYS2 {
 				sha, err := root.vendor(ctx, m, recipePath, projects, r.ID+":"+r.Version)
 				if err != nil {
 					return nil, err
@@ -198,7 +198,7 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 			}
 		}
 
-		t, err := root.buildStages(ctx, sources, r, recipePath)
+		t, err := root.buildStages(ctx, sources, r, recipePath, buildInfo.Vendor)
 		if err != nil {
 			return nil, err
 		}

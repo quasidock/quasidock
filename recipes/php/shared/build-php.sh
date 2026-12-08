@@ -21,6 +21,10 @@ export PHP_UNAME="MSYS2 - Quasidock"
 # 1. Install pinned runtime & temporary -devel MSYS2 packages offline.
 printf '[options]\nArchitecture = auto\nSigLevel = Never\n' > /tmp/pacman-offline.conf
 pacman --config /tmp/pacman-offline.conf -U --noconfirm /var/cache/quasidock-pkgs/runtime/*.pkg.tar.zst
+# The ICU data DLL overlaps readline's preferred image address. Give it a
+# fixed free range so MSYS2 can map both at the same addresses after fork().
+rebase -b 0x600000000 /usr/bin/msys-icudata*.dll
+
 devel_pkgs="$(pacman --config /tmp/pacman-offline.conf -Qqp /var/cache/quasidock-pkgs/devel/*.pkg.tar.zst)"
 pacman --config /tmp/pacman-offline.conf -U --asdeps --noconfirm /var/cache/quasidock-pkgs/devel/*.pkg.tar.zst
 
@@ -33,7 +37,38 @@ chmod +x \
 	/usr/local/bin/docker-php-ext-enable \
 	/usr/local/bin/docker-php-entrypoint
 
-# 4. Extract PHP 8.5.13 source, refresh MSYS2 libtool/config aux files, apply patch, and rebuild configure.
+# Build libpng for bundled GD and libzip for the zip extension.
+cd /usr/src/libpng
+cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release -DPNG_TESTS=OFF -DPNG_TOOLS=OFF -DPNG_STATIC=OFF
+cmake --build build -j"$(nproc)"
+cmake --install build
+cd /
+rm -rf /usr/src/libpng
+
+cd /usr/src/libzip
+cmake -S . -B build -G Ninja \
+	-DCMAKE_BUILD_TYPE=Release \
+	-DCMAKE_INSTALL_PREFIX=/usr/local \
+	-DCMAKE_C_FLAGS="$PHP_CFLAGS" \
+	-DBUILD_SHARED_LIBS=ON \
+	-DENABLE_COMMONCRYPTO=OFF \
+	-DENABLE_GNUTLS=OFF \
+	-DENABLE_MBEDTLS=OFF \
+	-DENABLE_OPENSSL=ON \
+	-DENABLE_BZIP2=ON \
+	-DENABLE_LZMA=OFF \
+	-DENABLE_ZSTD=OFF \
+	-DBUILD_TOOLS=OFF \
+	-DBUILD_REGRESS=OFF \
+	-DBUILD_EXAMPLES=OFF \
+	-DBUILD_DOC=OFF
+cmake --build build -j"$(nproc)"
+cmake --install build
+strip --strip-unneeded /usr/local/bin/*zip*.dll || true
+cd /
+rm -rf /usr/src/libzip
+
+# Extract the selected PHP source, refresh MSYS2 libtool/config aux files, apply patch, and rebuild configure.
 docker-php-source extract
 cd /usr/src/php
 cat \
@@ -50,7 +85,7 @@ cp -f \
 # MSYS2's own gcc and libtool use x86_64-pc-cygwin (with soname_spec s/^lib/msys-/).
 # Aligning config.guess keeps both PHP and installed phpize/pecl builds on that target.
 sed -i 's/-pc-msys/-pc-cygwin/g' build/config.guess
-patch -p1 < /usr/src/patches/php-8.5-msys2.patch
+patch -p1 < /usr/src/patches/msys2.patch
 ./buildconf --force
 
 if [ "$variant" = "cli" ]; then
@@ -67,6 +102,7 @@ fi
 	--with-config-file-scan-dir="$PHP_INI_DIR/conf.d" \
 	--enable-option-checking=fatal \
 	--with-mhash \
+	--enable-gd --enable-intl --with-zip \
 	--enable-mbstring \
 	--enable-mysqlnd \
 	--with-openssl \
@@ -110,9 +146,10 @@ rm -rf /usr/src/patches
 
 # 6. Enable shared sodium extension and configure CA roots.
 docker-php-ext-enable sodium
+if [ "${PHP_VERSION%.*}" = 8.4 ]; then docker-php-ext-enable opcache; fi
 cat <<'EOF' > "$PHP_INI_DIR/conf.d/docker-php-ca.ini"
-curl.cainfo = /usr/ssl/certs/ca-bundle.crt
-openssl.cafile = /usr/ssl/certs/ca-bundle.crt
+curl.cainfo = "${SSL_CERT_FILE:-/usr/ssl/certs/ca-bundle.crt}"
+openssl.cafile = "${SSL_CERT_FILE:-/usr/ssl/certs/ca-bundle.crt}"
 EOF
 
 # 7. Configure PHP-FPM if building the fpm variant.
@@ -176,7 +213,7 @@ else
 	/usr/local/sbin/php-fpm --version
 fi
 smoke_out="$(php -r '
-foreach (["curl", "iconv", "mbstring", "mysqlnd", "openssl", "pdo_sqlite", "Phar", "sodium", "sqlite3", "Zend OPcache"] as $e) {
+foreach (["curl", "fileinfo", "gd", "intl", "zip", "iconv", "mbstring", "mysqlnd", "openssl", "pdo_sqlite", "Phar", "sodium", "sqlite3", "Zend OPcache"] as $e) {
 	if (!extension_loaded($e)) {
 		fwrite(STDERR, "missing extension: $e\n");
 		exit(1);

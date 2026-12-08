@@ -861,7 +861,7 @@ Measured on Windows 11 26300 (16 logical processors, 16 GB RAM, 18.5 GB commit l
 
 - **Clang 22 treats `-Wincompatible-pointer-types` as an error.** Passing
   `int *` for `DWORD *` (MSVC C4133 warning) failed under Clang 22 until
-  [recipes/php-sdk/php-ext.php](../recipes/php-sdk/php-ext.php) added
+  the historical `php-sdk/php-ext.php` builder added
   `-Wno-error=incompatible-pointer-types`. (`meson`, `make`, `cargo-c`,
   `ghostscript`, and `php-sdk` build cleanly on `zig:0.17.0`; note standalone
   PHP extension recipes were later removed in Quasidock.)

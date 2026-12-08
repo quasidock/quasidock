@@ -907,73 +907,139 @@ jobs:
       recipe: sumatrapdf.json
       slug: sumatrapdf
     secrets: inherit
-  image_php_sdk:
-    needs: [plan, prepare, image_busybox, image_node, image_zig]
+  image_msys2__base:
+    needs: [plan, prepare]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-          contains(fromJSON(needs.plan.outputs.selected), 'php-sdk') &&
-          (needs.image_busybox.result == 'success' ||
-           (needs.image_busybox.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'busybox'))) &&
-          (needs.image_node.result == 'success' ||
-           (needs.image_node.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'node'))) &&
-          (needs.image_zig.result == 'success' ||
-           (needs.image_zig.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'zig'))) }}
+          contains(fromJSON(needs.plan.outputs.selected), 'msys2:base') }}
     uses: ./.github/workflows/publish-image.yml
     permissions:
       actions: read
       contents: read
       packages: write
     with:
-      recipe: php-sdk.json
-      slug: php-sdk
+      recipe: msys2/base.json
+      slug: msys2--base
     secrets: inherit
-  image_php:
-    needs: [plan, prepare, image_php_sdk]
+  image_msys2__minimal:
+    needs: [plan, prepare]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-          contains(fromJSON(needs.plan.outputs.selected), 'php') &&
-          (needs.image_php_sdk.result == 'success' ||
-           (needs.image_php_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'php-sdk'))) }}
+          contains(fromJSON(needs.plan.outputs.selected), 'msys2:minimal') }}
     uses: ./.github/workflows/publish-image.yml
     permissions:
       actions: read
       contents: read
       packages: write
     with:
-      recipe: php.json
-      slug: php
+      recipe: msys2/minimal.json
+      slug: msys2--minimal
     secrets: inherit
-  image_composer:
-    needs: [plan, prepare, image_busybox, image_php, image_zig]
+  image_msys2__devel:
+    needs: [plan, prepare, image_msys2__base]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-          contains(fromJSON(needs.plan.outputs.selected), 'composer') &&
-          (needs.image_busybox.result == 'success' ||
-           (needs.image_busybox.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'busybox'))) &&
-          (needs.image_php.result == 'success' ||
-           (needs.image_php.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'php'))) &&
-          (needs.image_zig.result == 'success' ||
-           (needs.image_zig.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'zig'))) }}
+          contains(fromJSON(needs.plan.outputs.selected), 'msys2:devel') &&
+          (needs.image_msys2__base.result == 'success' ||
+           (needs.image_msys2__base.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'msys2:base'))) }}
     uses: ./.github/workflows/publish-image.yml
     permissions:
       actions: read
       contents: read
       packages: write
     with:
-      recipe: composer.json
-      slug: composer
+      recipe: msys2/devel.json
+      slug: msys2--devel
+    secrets: inherit
+  image_php__8_5_cli:
+    needs: [plan, prepare, image_msys2__devel]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'php:8.5-cli') &&
+          (needs.image_msys2__devel.result == 'success' ||
+           (needs.image_msys2__devel.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'msys2:devel'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: php/8.5/cli.json
+      slug: php--8.5-cli
+    secrets: inherit
+  image_php__8_5_fpm:
+    needs: [plan, prepare, image_msys2__devel]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'php:8.5-fpm') &&
+          (needs.image_msys2__devel.result == 'success' ||
+           (needs.image_msys2__devel.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'msys2:devel'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: php/8.5/fpm.json
+      slug: php--8.5-fpm
+    secrets: inherit
+  image_php__8_4_cli:
+    needs: [plan, prepare, image_msys2__devel]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'php:8.4-cli') &&
+          (needs.image_msys2__devel.result == 'success' ||
+           (needs.image_msys2__devel.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'msys2:devel'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: php/8.4/cli.json
+      slug: php--8.4-cli
+    secrets: inherit
+  image_php__8_4_fpm:
+    needs: [plan, prepare, image_msys2__devel]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'php:8.4-fpm') &&
+          (needs.image_msys2__devel.result == 'success' ||
+           (needs.image_msys2__devel.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'msys2:devel'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: php/8.4/fpm.json
+      slug: php--8.4-fpm
+    secrets: inherit
+  image_composer__2:
+    needs: [plan, prepare, image_php__8_5_cli]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'composer:2') &&
+          (needs.image_php__8_5_cli.result == 'success' ||
+           (needs.image_php__8_5_cli.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'php:8.5-cli'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: composer/2.json
+      slug: composer--2
     secrets: inherit
   image_kanboard:
-    needs: [plan, prepare, image_busybox, image_composer, image_php]
+    needs: [plan, prepare, image_composer__2, image_php__8_5_cli]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
           contains(fromJSON(needs.plan.outputs.selected), 'kanboard') &&
-          (needs.image_busybox.result == 'success' ||
-           (needs.image_busybox.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'busybox'))) &&
-          (needs.image_composer.result == 'success' ||
-           (needs.image_composer.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'composer'))) &&
-          (needs.image_php.result == 'success' ||
-           (needs.image_php.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'php'))) }}
+          (needs.image_composer__2.result == 'success' ||
+           (needs.image_composer__2.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'composer:2'))) &&
+          (needs.image_php__8_5_cli.result == 'success' ||
+           (needs.image_php__8_5_cli.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'php:8.5-cli'))) }}
     uses: ./.github/workflows/publish-image.yml
     permissions:
       actions: read
@@ -1576,7 +1642,7 @@ jobs:
       slug: opensearch
     secrets: inherit
   finish:
-    needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_traefik, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_php_sdk, image_php, image_composer, image_kanboard, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql_sdk, image_postgresql, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb_sdk, image_mariadb, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
+    needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_traefik, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_msys2__base, image_msys2__minimal, image_msys2__devel, image_php__8_5_cli, image_php__8_5_fpm, image_php__8_4_cli, image_php__8_4_fpm, image_composer__2, image_kanboard, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql_sdk, image_postgresql, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb_sdk, image_mariadb, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.changed == 'true' && needs.prepare.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

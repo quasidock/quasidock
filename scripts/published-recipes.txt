@@ -45,9 +45,14 @@ gaphor.json
 7zip.json
 notepad-plus-plus.json
 sumatrapdf.json
-php-sdk.json
-php.json
-composer.json
+msys2/base.json
+msys2/minimal.json
+msys2/devel.json
+php/8.5/cli.json
+php/8.5/fpm.json
+php/8.4/cli.json
+php/8.4/fpm.json
+composer/2.json
 kanboard.json
 java-sdk.json
 java.json

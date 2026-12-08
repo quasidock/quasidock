@@ -72,6 +72,20 @@ jobs:
           out/bin/quasidock.exe build "$recipe" >out/logs/build.log 2>&1 || { cat out/logs/build.log; exit 1; }
           cat out/logs/build.log
           out/bin/quasidock-publish.exe record "$PUBLISH_RECIPE" "$recipe" out/reports >>"$GITHUB_OUTPUT"
+      - name: Reproduce PHP family manifests in an independent store
+        if: startsWith(inputs.recipe, 'php/') || startsWith(inputs.recipe, 'composer/') || inputs.recipe == 'kanboard.json'
+        shell: bash
+        env:
+          EXPECTED: ${{ steps.build.outputs.digest }}
+          IMAGE_REF: ${{ steps.build.outputs.id }}:${{ steps.build.outputs.version }}
+          QUASIDOCK_HOME: ${{ runner.temp }}\repro-store
+          QUASIDOCK_REGISTRY_USERNAME: ${{ github.actor }}
+          QUASIDOCK_REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          recipe=$(sed -n 's/^recipe=//p' out/prepared.txt | tr -d '\r')
+          out/bin/quasidock.exe build "$recipe" >out/logs/reproduce.log 2>&1 || { cat out/logs/reproduce.log; exit 1; }
+          actual=$(out/bin/quasidock.exe image inspect -f '{{.Id}}' "$IMAGE_REF" | tr -d '\r')
+          [[ "$actual" == "$EXPECTED" ]] || { echo "$IMAGE_REF rebuilt as $actual, expected $EXPECTED"; exit 1; }
       - name: Stage image and source artifacts
         shell: bash
         env:

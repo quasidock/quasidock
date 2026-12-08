@@ -1,5 +1,4 @@
-/* In a subdirectory, which config.w32 adds with ADD_SOURCES; it calls
- * version.dll, whose import library config.w32 finds with CHECK_LIB. */
+#include "config.h"
 #include <windows.h>
 #include "greet.h"
 

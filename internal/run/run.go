@@ -738,6 +738,9 @@ func launchContainer(
 	rt := runtimeDirs(cfg, img.RuntimeDirs, dataDir, cacheDir, rootsFile, uses)
 	if rootsFile != nil {
 		placeholders.Roots = *rootsFile
+		if rootfsTable != nil {
+			placeholders.Roots = rootfs.CygdrivePath(*rootsFile)
+		}
 	}
 	placeholders.Runtimes = rt.dirs
 	placeholders.Services = services.Placeholders(servicePorts)
@@ -2099,7 +2102,7 @@ func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.Mount
 			} else {
 				cwd := imageWorkdirWithRootfs(placeholders, table, config.Workdir)
 				search := append([]string{placeholders.App}, appPath...)
-				exe, ok = findCommand(cwd, name, search, systemRoot)
+				exe, ok = findCommand(cwd, name, search, systemRoot, table != nil)
 				if ok && table != nil {
 					exe = table.RewriteUsrBin(exe)
 				}
@@ -2122,6 +2125,15 @@ func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.Mount
 		return newCommand(cmdPath, args), nil
 	}
 	name := *requested
+	// A rootfs can install a real command with the same name as its image.
+	// For "run php php script.php", pass the script to that executable.
+	if table != nil && !explicitEntrypoint && strings.EqualFold(name, config.ID) {
+		for _, dir := range config.Path {
+			if exe, ok := findPOSIXCommand(table, "/"+strings.Trim(dir, "/")+"/"+name); ok {
+				return newCommand(exe, nil), nil
+			}
+		}
+	}
 	if config.FormatVersion >= 4 && strings.EqualFold(name, config.ID) && len(config.Entrypoint) == 0 && len(config.Cmd) > 0 {
 		config.Entrypoint = []string{config.Cmd[0]}
 		config.Cmd = nil
@@ -2149,7 +2161,7 @@ func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.Mount
 		return Command{}, fmt.Errorf("command %q was not found in the container rootfs", name)
 	}
 	if overrideCwd != "" && !filepath.IsAbs(name) {
-		if exe, ok := findExecCommand(overrideCwd, name, nil); ok {
+		if exe, ok := findExecCommand(overrideCwd, name, nil, table != nil); ok {
 			if table != nil {
 				exe = table.RewriteUsrBin(exe)
 			}
@@ -2163,10 +2175,10 @@ func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.Mount
 	var ok bool
 	if config.Workdir != "" {
 		searchPath := append([]string{placeholders.App}, appPath...)
-		resolved, ok = findCommand(imageWorkdirWithRootfs(placeholders, table, config.Workdir), name, searchPath, systemRoot)
+		resolved, ok = findCommand(imageWorkdirWithRootfs(placeholders, table, config.Workdir), name, searchPath, systemRoot, table != nil)
 	}
 	if !ok {
-		resolved, ok = findCommand(placeholders.App, name, appPath, systemRoot)
+		resolved, ok = findCommand(placeholders.App, name, appPath, systemRoot, table != nil)
 	}
 	if !ok {
 		if strings.ContainsAny(name, `/\`) && !filepath.IsAbs(name) {
@@ -2204,7 +2216,18 @@ func expandAll(p oci.Placeholders, templates []string) []string {
 	return out
 }
 
-func findCommand(deployDir, name string, appPath []string, systemRoot string) (string, bool) {
+// MSYS2 also supports extensionless scripts with a shebang.
+func commandExtensions(name string, posix bool) []string {
+	if filepath.Ext(name) != "" {
+		return []string{""}
+	}
+	if posix {
+		return []string{".exe", ".com", ".cmd", ".bat", ""}
+	}
+	return []string{".exe", ".com", ".cmd", ".bat"}
+}
+
+func findCommand(deployDir, name string, appPath []string, systemRoot string, posix bool) (string, bool) {
 	if filepath.IsAbs(name) {
 		if _, err := os.Stat(name); err == nil {
 			return name, true
@@ -2221,14 +2244,11 @@ func findCommand(deployDir, name string, appPath []string, systemRoot string) (s
 	dirs := []string{deployDir}
 	dirs = append(dirs, appPath...)
 	dirs = append(dirs, filepath.Join(systemRoot, "System32"))
-	exts := []string{""}
-	if filepath.Ext(name) == "" {
-		exts = []string{".exe", ".com", ".cmd", ".bat"}
-	}
+	exts := commandExtensions(name, posix)
 	for _, dir := range dirs {
 		for _, ext := range exts {
 			p := filepath.Join(dir, name+ext)
-			if _, err := os.Stat(p); err == nil {
+			if stat, err := os.Stat(p); err == nil && !stat.IsDir() {
 				return p, true
 			}
 		}

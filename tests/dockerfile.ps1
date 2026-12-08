@@ -1,6 +1,7 @@
 param(
     [string]$Quasidock = (Join-Path $PSScriptRoot '..\out\bin\quasidock.exe'),
     [string]$SeedDownloads = $env:SEED_DOWNLOADS,
+    [string]$SeedStore,
     [ValidateSet('node', 'go', 'python', 'php')][string[]]$Language = @('node', 'go', 'python', 'php'),
     [switch]$NativeTools,
     [string]$WorkParent = [IO.Path]::GetTempPath()
@@ -29,6 +30,24 @@ function Invoke-ConversionCLI([string[]]$CommandArgs) {
     if ($conversionExit -ne 0) { throw "quasidock $($CommandArgs -join ' ') failed ($conversionExit): $conversionText" }
     return $conversionText
 }
+# Copy the exact PHP stream into this disposable test store when CI has
+# already built or pulled it. Standalone runs can pull the same reference.
+function Import-ConversionImage([string]$Reference) {
+    if (!$SeedStore) {
+        Invoke-ConversionCLI @('pull', $Reference) | Write-Host
+        return
+    }
+    $archive = Join-Path $conversionWork 'seed.tar'
+    try {
+        $env:QUASIDOCK_HOME = $SeedStore
+        Invoke-ConversionCLI @('save', '-o', $archive, $Reference) | Out-Null
+    } finally {
+        $env:QUASIDOCK_HOME = $conversionStore
+    }
+    Invoke-ConversionCLI @('load', '-i', $archive) | Out-Null
+    Remove-Item -LiteralPath $archive
+}
+
 function Assert-ConversionFailure([string[]]$CommandArgs, [int]$Code, [string]$Message) {
     $conversionOldPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -44,6 +63,7 @@ function Assert-ConversionFailure([string[]]$CommandArgs, [int]$Code, [string]$M
 try {
     foreach ($conversionRecipe in @('busybox') + @($Language | ForEach-Object { if ($_ -eq 'python') { 'python-sdk' } else { $_ } })) {
         $conversionRecipeFile = Join-Path $conversionRepo "recipes\$conversionRecipe.json"
+        if ($conversionRecipe -eq 'php') { $conversionRecipeFile = Join-Path $conversionRepo 'recipes\php\8.5\cli.json' }
         $conversionRecipeData = Get-Content -Raw -LiteralPath $conversionRecipeFile | ConvertFrom-Json
         if ($SeedDownloads) {
             foreach ($conversionSource in $conversionRecipeData.stages.sources) {
@@ -56,7 +76,7 @@ try {
             }
         }
         if ($conversionRecipe -eq 'php') {
-            Invoke-ConversionCLI @('pull', "php:$($conversionRecipeData.version)") | Write-Host
+            Import-ConversionImage "php:$($conversionRecipeData.version)-cli"
         } else {
             Invoke-ConversionCLI @('build', $conversionRecipeFile) | Write-Host
         }
@@ -73,7 +93,7 @@ try {
         New-Item -ItemType Directory -Path $conversionProject | Out-Null
         switch ($conversionLanguage) {
             'php' {
-                $conversionVersion = (Get-Content -Raw (Join-Path $conversionRepo 'recipes\php.json') | ConvertFrom-Json).version -replace '-\d+$', ''
+                $conversionVersion = (Get-Content -Raw (Join-Path $conversionRepo 'recipes\php\8.5\cli.json') | ConvertFrom-Json).version -replace '-\d+$', ''
                 $conversionPHPDockerfile = @'
 FROM php:PHP_VERSION-cli-bookworm
 WORKDIR /app
@@ -250,9 +270,9 @@ CMD ["conversion-command"]
     }
 
     if ($Language -contains 'php') {
-        $conversionComposerVersion = (Get-Content -Raw (Join-Path $conversionRepo 'recipes\composer.json') | ConvertFrom-Json).version
-        Invoke-ConversionCLI @('pull', "composer:$conversionComposerVersion") | Write-Host
-        $conversionPHPVersion = (Get-Content -Raw (Join-Path $conversionRepo 'recipes\php.json') | ConvertFrom-Json).version -replace '-\d+$', ''
+        $conversionComposerVersion = (Get-Content -Raw (Join-Path $conversionRepo 'recipes\composer\2.json') | ConvertFrom-Json).version
+        Import-ConversionImage "composer:$conversionComposerVersion"
+        $conversionPHPVersion = (Get-Content -Raw (Join-Path $conversionRepo 'recipes\php\8.5\cli.json') | ConvertFrom-Json).version -replace '-\d+$', ''
         $conversionComposerProject = Join-Path $conversionWork 'composer'
         Copy-Item -LiteralPath (Join-Path $conversionRepo 'tests\php\composer') -Destination $conversionComposerProject -Recurse
         Write-ConversionFile (Join-Path $conversionComposerProject 'Dockerfile') @"

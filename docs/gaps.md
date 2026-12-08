@@ -155,7 +155,7 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   Other file types, files written after a run's command exits, or files written
   while a watch is not active keep whatever label they received. Toolchains
   (`zig`, `rust`, `go`, `cmake`, `make`, `meson`, `node`, `python`, `java-sdk`,
-  `maven`, `gradle`, and the GTK/Qt/PHP SDKs) default to `"sandbox": "soft"` so
+  `maven`, `gradle`, and the GTK/Qt SDKs) default to `"sandbox": "soft"` so
   compiled binaries do not inherit a low label.
 - **Protected host folders (`LabelRefusal` / `grants.Own`).** Drive roots,
   `USERPROFILE` or ancestors containing it, Quasidock's store root,
@@ -385,15 +385,8 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   Temurin's JRE drops `jdk.unsupported.desktop`; `logisim-evolution` cannot run
   host FPGA vendor tools without explicit `--filesystem`; and `registry` parent
   keys above a Java app's `Prefs` key can be listed inside an AppContainer.
-- **PHP, Composer, and Kanboard.** Upstream MSVC PHP requires Microsoft's
-  Visual C++ Redistributable installed on the host. `php-ext` is untested with
-  C++ or ZTS PHP and depends on MinGW compatibility headers (`zig-php.h`). At
-  `low` integrity, PHP's `is_writable()` returns `false` even on writable paths
-  ([findings](findings.md#phps-is_writable-at-low-integrity)), so
-  `kanboard` defaults to `soft` (`appcontainer` also works), runs on PHP's
-  single-threaded built-in server (plugins installed manually under
-  `${data}\plugins`, `.htaccess` ignored), and `composer self-update` is
-  blocked by the read-only deployment.
+- **PHP, Composer, and Kanboard.** MSYS2 containers require local NTFS and support `soft` and `low` integrity. Extensions must support the MSYS2 PHP ABI. Kanboard uses PHP's built-in server and stores plugins under `/var/lib/kanboard/plugins`.
+
 - **PostgreSQL, GDAL, and osm2pgsql.** `postgresql` runs in the foreground
   until its container stops (use `-d` and `quasidock stop`); under
   `appcontainer`, `archive_command`, `restore_command`, `COPY ... PROGRAM`, and

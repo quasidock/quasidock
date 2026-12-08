@@ -138,7 +138,7 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 	}
 	if portable == "" && strings.EqualFold(filepath.Dir(cmd.Exe), filepath.Join(systemRoot, "System32")) {
 		portable = filepath.Base(cmd.Exe)
-		resolved, ok := findCommand(p.App, portable, paths, systemRoot)
+		resolved, ok := findCommand(p.App, portable, paths, systemRoot, rootfsTable != nil)
 		if !ok || !strings.EqualFold(resolved, cmd.Exe) {
 			portable = ""
 		}

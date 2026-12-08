@@ -9,60 +9,34 @@ Design notes:
 - [Per-container root layout](root-layout.md): giving each container its own
   `/` with the MSYS2 runtime.
 
-## PHP Family Images (`php-cli`, `php-fpm`, `composer`)
+## PHP images
 
-The `run-msys2/recipes/` directory provides pinned, offline-reproducible MSYS2
-POSIX images for the PHP 8.5 family with `docker-library/php` ergonomics
-(`docker-php-source`, `docker-php-ext-configure`, `docker-php-ext-install`,
-`docker-php-ext-enable`, `docker-php-entrypoint`, `phpize`, `pear`/`pecl`, and
-`/usr/src/php.tar.xz`), leaving the native Windows recipes under `recipes/`
-untouched.
+The PHP CLI and FPM recipes live in [recipes/php](../recipes/php). PHP 8.4
+and 8.5 include a compiler, headers, `phpize`, PEAR/PECL and the
+`docker-php-ext-*` helpers. `php:latest` selects 8.5 CLI, which also backs
+Composer 2. MSYS2 containers run from local NTFS under the `soft` or `low`
+sandbox.
 
-### Build Order
-
-Build the dependency chain from the repository root:
+From the repository root, build the toolchain and the streams you need.
 
 ```powershell
-quasidock build .\recipes\msys2\base.json
-quasidock build .\recipes\msys2\devel.json
-quasidock build .\run-msys2\recipes\php-cli.json
-quasidock build .\run-msys2\recipes\php-fpm.json
-quasidock build .\run-msys2\recipes\composer.json
-```
-
-### Usage Examples
-
-```powershell
-# Run PHP CLI scripts or inspect loaded modules (includes OPcache, Argon2id, shared sodium, Fibers)
-quasidock run --rm php-cli php -v
-quasidock run --rm php-cli php -m
-
-# Run PHP-FPM in the background and publish its FastCGI port (service "fpm" -> 9000)
-quasidock run -d --name my-fpm -p 9000:fpm php-fpm
-quasidock logs my-fpm
+quasidock build recipes/msys2/base.json
+quasidock build recipes/msys2/devel.json
+quasidock build recipes/php/8.5/cli.json
+quasidock build recipes/php/8.4/fpm.json
+quasidock build recipes/composer/2.json
+quasidock run --rm php:8.5-cli php -m
+quasidock run -d --name my-fpm -p 9000:fpm php:8.4-fpm
 quasidock rm -f my-fpm
-
-# Run Composer against the current project directory
-quasidock run --rm composer composer --version
-quasidock run --rm composer composer install
+quasidock run --rm -v "${PWD}:/app" -w /app composer:2 composer install
 ```
 
-### Downstream Dockerfiles
-
-Dockerfiles referencing `FROM php:8.5-cli`, `FROM php:8.5-fpm`, or
-`FROM composer` automatically resolve to the locally installed MSYS2 images
-(`php-cli`, `php-fpm`, `composer`) and inherit `php-fpm`'s `fpm:9000` service
-declaration. See:
-
-- [php-ext Dockerfile](testdata/dockerfiles/php-ext/Dockerfile) — compiles
-  bundled extensions (`bcmath`, `exif`) via `docker-php-ext-install`.
-- [php-fpm-app Dockerfile](testdata/dockerfiles/php-fpm-app/Dockerfile) —
-  packages an app on top of `php:8.5-fpm`.
-
-### Verification
-
-Run the end-to-end verification suite:
+`quasidock build` and `quasidock convert` accept Dockerfiles using these
+streams. The [extension build](testdata/dockerfiles/php-ext/Dockerfile) compiles
+bundled extensions, and the [FPM app](testdata/dockerfiles/php-fpm-app/Dockerfile)
+inherits the FastCGI service. Run the [PHP family tests](../tests/php/test-family.ps1)
+from a PowerShell prompt.
 
 ```powershell
-powershell -NoProfile -File .\run-msys2\scripts\test-php-family.ps1
+.\tests\php\test-family.ps1
 ```

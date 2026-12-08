@@ -96,7 +96,8 @@ slowest() {
 # run still going then fails, rather than holding up the job).
 smoke_args() {
     case $1 in
-    php:*-fpm | php:*-cli) printf '%s\n' -v ;;
+    php:*-fpm) printf '%s\n' 'php-fpm -v' ;;
+    php:*-cli) printf '%s\n' 'php -v' ;;
     msys2 | msys2:*) printf '%s\n' --version ;;
     *)
         case ${1%%:*} in

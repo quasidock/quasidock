@@ -70,11 +70,7 @@ func findPOSIXCommand(table *rootfs.MountTable, posixPath string) (string, bool)
 	if !ok {
 		return "", false
 	}
-	exts := []string{""}
-	if filepath.Ext(winPath) == "" {
-		exts = []string{".exe", ".com", ".cmd", ".bat", ""}
-	}
-	for _, ext := range exts {
+	for _, ext := range commandExtensions(winPath, true) {
 		candidate := winPath + ext
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return table.RewriteUsrBin(candidate), true

@@ -18,6 +18,7 @@
 
 set -u
 export MSYS_NO_PATHCONV=1
+source "$(dirname "$0")/../scripts/recipes-lib.sh"
 root=$(cygpath -w "$(cd "$(dirname "$0")/.." && pwd)")
 quasidock=${QUASIDOCK:-$root\\out\\bin\\quasidock.exe}
 [ -n "${QUASIDOCK_HOME:-}" ] || { echo "QUASIDOCK_HOME isn't set"; exit 2; }
@@ -37,14 +38,15 @@ for recipe in "$@"; do
         continue
         ;;
     esac
-    id=$(grep -o '"id": *"[^"]*"' "$root\\recipes\\$recipe.json" | cut -d'"' -f4)
-    version=$(grep -o '"version": *"[^"]*"' "$root\\recipes\\$recipe.json" | head -1 | cut -d'"' -f4)
-    if [ "$("$quasidock" inspect -f '{{.Quasidock.Version}}' "$id" 2>/dev/null | tr -d '\r')" = "$version" ]; then
+    IFS='|' read -r id stream key slug version is_default tags < <(qd_recipe_meta "$(cygpath -u "$root")/recipes" "$recipe.json")
+    ref="$id:$version"
+
+    if [ "$("$quasidock" image inspect -f '{{.Quasidock.Version}}' "$ref" 2>/dev/null | tr -d '\r')" = "$version" ]; then
         echo "have    $id $version"
     elif [ $mode = build ]; then
         build "$recipe"
         echo "built   $id $version"
-    elif "$quasidock" pull --yes "$id:$version" >"$log" 2>&1; then
+    elif "$quasidock" pull --yes "$ref" >"$log" 2>&1; then
         echo "pulled  $id $version"
     elif grep -qE "not found|doesn't exist, or needs credentials" "$log"; then
         # As tests/published.sh tells a version that isn't published yet.
@@ -54,5 +56,10 @@ for recipe in "$@"; do
         cat "$log"
         echo "pulling $id:$version failed"
         exit 1
+    fi
+    if [ -n "$stream" ]; then
+        for tag in $tags; do
+            [ "$tag" = "$version" ] || "$quasidock" tag "$ref" "$id:$tag" || exit 1
+        done
     fi
 done

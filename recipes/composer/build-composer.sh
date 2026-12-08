@@ -32,32 +32,8 @@ done
 devel_pkgs="$(pacman --config /tmp/pacman-offline.conf -Qqp /var/cache/quasidock-pkgs/devel/*.pkg.tar.zst)"
 pacman --config /tmp/pacman-offline.conf -U --asdeps --noconfirm /var/cache/quasidock-pkgs/devel/*.pkg.tar.zst
 
-# 2. Build and install shared libzip into /usr/local.
-cd /usr/src/libzip
-cmake -S . -B build -G Ninja \
-	-DCMAKE_BUILD_TYPE=Release \
-	-DCMAKE_INSTALL_PREFIX=/usr/local \
-	-DCMAKE_C_FLAGS="$PHP_CFLAGS" \
-	-DBUILD_SHARED_LIBS=ON \
-	-DENABLE_COMMONCRYPTO=OFF \
-	-DENABLE_GNUTLS=OFF \
-	-DENABLE_MBEDTLS=OFF \
-	-DENABLE_OPENSSL=ON \
-	-DENABLE_BZIP2=ON \
-	-DENABLE_LZMA=OFF \
-	-DENABLE_ZSTD=OFF \
-	-DBUILD_TOOLS=OFF \
-	-DBUILD_REGRESS=OFF \
-	-DBUILD_EXAMPLES=OFF \
-	-DBUILD_DOC=OFF
-cmake --build build -j"$(nproc)"
-cmake --install build
-strip --strip-unneeded /usr/local/bin/*zip*.dll || true
-cd /
-rm -rf /usr/src/libzip
-
-# 3. Compile and enable bz2 + zip extensions via docker-php-ext-install.
-docker-php-ext-install -j"$(nproc)" bz2 zip
+# 3. Compile and enable the bz2 extension via docker-php-ext-install.
+docker-php-ext-install -j"$(nproc)" bz2
 
 # 4. Write Composer PHP CLI ini settings and mark binaries executable.
 cat <<'EOF' > "$PHP_INI_DIR/php-cli.ini"

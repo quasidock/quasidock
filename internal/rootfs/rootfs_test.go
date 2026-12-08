@@ -14,6 +14,18 @@ import (
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
+func TestCygdrivePath(t *testing.T) {
+	for input, want := range map[string]string{
+		`D:\store with spaces\certs\roots.pem`: "/d/store with spaces/certs/roots.pem",
+		`\\?\C:\store\certs\roots.pem`:         "/c/store/certs/roots.pem",
+		`\\?\UNC\server\share\file`:            "//server/share/file",
+	} {
+		if got := CygdrivePath(input); got != want {
+			t.Errorf("CygdrivePath(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestNormalizePOSIXTarget(t *testing.T) {
 	cases := []struct {
 		in        string

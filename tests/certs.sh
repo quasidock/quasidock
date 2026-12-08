@@ -99,6 +99,7 @@ z() {
     local sandbox=$1 arg limit=120 shared=()
     shift
     for arg in "$@"; do
+        [ "$arg" != "$COMPOSER" ] || shared=(-v "$work:/app" --workdir=/app)
         [ "$arg" != "$PG" ] || shared=(-v "$pgvolume:\${data}")
         # Zig fetch compiles Maker on first use with an empty container cache.
         [ "$arg" != "$ZIG" ] || limit=${CERTS_ZIG_TIMEOUT:-600}
@@ -186,9 +187,7 @@ want() {
     jre_get/appcontainer | git_get/appcontainer) ac_if self-path-dos nul ;;
     # zig 0.17 builds Maker in its cache first, which needs zig's own path.
     zig_get/appcontainer) ac_if self-path-dos ;;
-    # Composer starts its subprocesses (git, to guess the project's version)
-    # through Symfony's Process, whose pipes on Windows open NUL.
-    composer_get/appcontainer) ac_if nul ;;
+    php_stream_get/appcontainer | php_curl_get/appcontainer | composer_get/appcontainer) echo gap ;;
     *) echo ok ;;
     esac
 }

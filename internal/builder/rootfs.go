@@ -21,6 +21,8 @@ import (
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
 	"github.com/quasidock/quasidock/internal/recipe"
+	"github.com/quasidock/quasidock/internal/rootfs"
+	"github.com/quasidock/quasidock/internal/roots"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/tree"
 	"github.com/quasidock/quasidock/internal/win32"
@@ -172,8 +174,16 @@ func checkMSYS2Workdir(recipePath string, appTree, dataTree *tree.Tree, workdir 
 	return fmt.Errorf("%s: workdir %q is not a directory in the app", recipePath, workdir)
 }
 
-func checkMSYS2Command(appTree, dataTree *tree.Tree, placeholders oci.Placeholders, what, command string) error {
+func checkMSYS2Command(appTree, dataTree *tree.Tree, placeholders oci.Placeholders, dirs []string, what, command string) error {
 	if !strings.HasPrefix(command, "/") {
+		if !strings.ContainsAny(command, `/\`) && !oci.IsPlaceholderPath(command) {
+			for _, dir := range dirs {
+				candidate := path.Join(dir, command)
+				if appTree.IsFile(candidate) || appTree.IsFile(candidate+".exe") {
+					return nil
+				}
+			}
+		}
 		return checkCommand(nil, appTree, placeholders, what, command)
 	}
 	clean := path.Clean(command)
@@ -261,10 +271,18 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 		return resolved, nil
 	}
 
-	short := base
-	if at := strings.IndexByte(short, '@'); at >= 0 {
-		short = short[:at]
+	if ref, _, ok := dockerfile.PHPFamilyReference(base); ok {
+		if resolved, found, err := lookup(ref); err != nil || found {
+			return resolved, err
+		}
+		return dockerfile.MSYS2Base{}, fmt.Errorf("PHP family base %q is missing from the local store; pull %s first", base, ref)
 	}
+	// Never substitute the digest of another image for an explicit manifest.
+	if strings.Contains(base, "@") {
+		return dockerfile.MSYS2Base{}, fmt.Errorf("pinned base image %q not found in local store", base)
+	}
+
+	short := base
 	tag := ""
 	if colon := strings.LastIndexByte(short, ':'); colon >= 0 && !strings.Contains(short[colon:], "/") {
 		tag = strings.ToLower(short[colon+1:])
@@ -275,9 +293,13 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 	}
 	lowerShort := strings.ToLower(short)
 
+	if strings.Contains(base, "/") && (lowerShort == "php" || lowerShort == "composer") {
+		return dockerfile.MSYS2Base{}, fmt.Errorf("base image %q not found in local store", base)
+	}
+
 	// Try direct <short>:<cleaned-tag> lookup after stripping common Linux distro suffixes
 	// (e.g. docker.io/library/php:8.5-fpm-bookworm -> php:8.5-fpm, php:8.5-cli-alpine -> php:8.5-cli).
-	cleanedTag := stripDistroTagSuffix(tag)
+	cleanedTag := dockerfile.StripDistroTagSuffix(tag)
 	if tag != "" {
 		for _, candidateTag := range []string{tag, cleanedTag} {
 			if candidateTag == "" {
@@ -318,48 +340,10 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 				return resolved, nil
 			}
 		}
-	case "php":
-		// Prefer multi-tag php:<variant> if installed, then fall back to legacy php-cli/php-fpm IDs.
-		candidates := []string{"php:cli", "php-cli"}
-		if strings.Contains(tag, "fpm") {
-			candidates = []string{"php:fpm", "php-fpm"}
-		}
-		for _, candidate := range candidates {
-			if resolved, ok, err := lookup(candidate); err == nil && ok {
-				resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
-				return resolved, nil
-			}
-		}
-	case "composer":
-		if resolved, ok, err := lookup("composer"); err == nil && ok {
-			resolved.Note = fmt.Sprintf("note: mapping FROM %s to local MSYS2 rootfs %s %s", base, resolved.Config.ID, resolved.Config.Version)
-			return resolved, nil
-		}
+
 	}
 
 	return dockerfile.MSYS2Base{}, fmt.Errorf("base image %q not found in local store (build recipes/msys2/base.json or recipes/msys2/minimal.json first)", base)
-}
-
-func stripDistroTagSuffix(tag string) string {
-	cleaned := tag
-	suffixes := []string{
-		"-slim",
-		"-trixie", "-bookworm", "-bullseye", "-buster",
-		"-alpine3.22", "-alpine3.21", "-alpine3.20", "-alpine3.19", "-alpine",
-		"-noble", "-jammy", "-focal",
-	}
-	for {
-		changed := false
-		for _, suffix := range suffixes {
-			if strings.HasSuffix(cleaned, suffix) && len(cleaned) > len(suffix) {
-				cleaned = strings.TrimSuffix(cleaned, suffix)
-				changed = true
-			}
-		}
-		if !changed {
-			return cleaned
-		}
-	}
 }
 
 func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step string, warnOnly bool, systemRoot string, recipePaths []string) error {
@@ -463,7 +447,15 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 		}
 		environment.Set(&vars, "NO_PROXY", "")
 	}
-	if err := environment.Expand(&vars, oci.Placeholders{App: realPrefix, Data: ""}, m.Env); err != nil {
+	placeholders := oci.Placeholders{App: realPrefix}
+	if oci.UsesRoots(m.Env, nil) {
+		placeholders.Roots, err = roots.File(ctx.Store)
+		if err != nil {
+			return fmt.Errorf("stage %s: loading trusted roots: %w", m.Name, err)
+		}
+		placeholders.Roots = rootfs.CygdrivePath(placeholders.Roots)
+	}
+	if err := environment.Expand(&vars, placeholders, m.Env); err != nil {
 		return err
 	}
 
@@ -477,7 +469,7 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 		Path:       pathDirs,
 		SystemRoot: systemRoot,
 		Vars:       vars,
-		Proxies:    m.Network,
+		Proxies:    m.Network || step == stepVendor,
 	})
 	if err != nil {
 		return err
@@ -488,7 +480,10 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	}
 
 	cwd := realPrefix
-	if m.Workdir != "" && m.Workdir != "/" && m.Workdir != "." {
+	if m.Vendor != nil {
+		cwd = b.vendorDir(m)
+	}
+	if step != stepVendor && m.Workdir != "" && m.Workdir != "/" && m.Workdir != "." {
 		rel := strings.TrimPrefix(path.Clean(strings.ReplaceAll(m.Workdir, `\`, "/")), "/")
 		if rel != "" && rel != "." {
 			cwd = filepath.Join(realPrefix, filepath.FromSlash(rel))

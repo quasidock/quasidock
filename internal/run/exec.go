@@ -468,7 +468,7 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	if r.rootfsTable != nil && strings.HasPrefix(name, "/") {
 		executable, ok = findPOSIXCommand(r.rootfsTable, name)
 	} else {
-		executable, ok = findExecCommand(cwd, name, search)
+		executable, ok = findExecCommand(cwd, name, search, r.rootfsTable != nil)
 		if ok && r.rootfsTable != nil {
 			executable = r.rootfsTable.RewriteUsrBin(executable)
 		}
@@ -505,7 +505,7 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	}, nil
 }
 
-func findExecCommand(cwd, name string, search []string) (string, bool) {
+func findExecCommand(cwd, name string, search []string, posix bool) (string, bool) {
 	if filepath.IsAbs(name) || strings.ContainsAny(name, `/\`) {
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(cwd, name)
@@ -513,10 +513,7 @@ func findExecCommand(cwd, name string, search []string) (string, bool) {
 		info, err := os.Stat(name)
 		return name, err == nil && !info.IsDir()
 	}
-	exts := []string{""}
-	if filepath.Ext(name) == "" {
-		exts = []string{".exe", ".com", ".cmd", ".bat"}
-	}
+	exts := commandExtensions(name, posix)
 	for _, dir := range append([]string{cwd}, search...) {
 		for _, ext := range exts {
 			path := filepath.Join(dir, name+ext)

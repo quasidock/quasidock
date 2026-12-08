@@ -1,53 +1,121 @@
 {
   "id": "kanboard",
-  "version": "1.2.57",
+  "version": "1.2.57-1",
   "name": "Kanboard",
   "summary": "Kanban project management, served by PHP's built-in web server and opened in your browser, with its database in the app's data",
   "homepage": "https://kanboard.org/",
   "license": "MIT",
-  "entrypoint": ["${php}\\php.exe", "${app}\\serve.php"],
+  "entrypoint": [
+    "/usr/local/bin/php",
+    "/opt/serve.php"
+  ],
   "env": {
-    "DATA_DIR": "${data}",
-    "PLUGINS_DIR": "${data}\\plugins",
+    "DATA_DIR": "/var/lib/kanboard",
+    "PLUGINS_DIR": "/var/lib/kanboard/plugins",
     "KANBOARD_LISTEN": "127.0.0.1:${listen:http}",
-    "KANBOARD_URL": "http://127.0.0.1:${port:http}/"
+    "KANBOARD_URL": "http://127.0.0.1:${port:http}/",
+    "SSL_CERT_FILE": "${roots}"
   },
   "permissions": {
-    "sandbox": "soft",
+    "sandbox": "low",
     "network": true,
     "services": [
-      { "name": "http", "port": 8471 }
-    ],
-    "unsupported": { "low": "PHP's is_writable() is false for everything at low integrity, so Kanboard says its data can't be written" }
+      {
+        "name": "http",
+        "port": 8471
+      }
+    ]
   },
-  "from": { "php": "php:8.5.12-1@sha256:4e8991ab09b3eb787d4fd11cfee79dfc22bb846a5da0ecc7bde1e454cffd42f3" },
-  "sdk": {
-    "composer": "composer:2.10.3@sha256:7ab958c405ba8643cb25110123baa10f2ad572f38dc7dd740d621722b890034b",
-    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
-  },
+  "rootfs": "msys2",
+  "path": [
+    "usr/local/bin",
+    "usr/bin"
+  ],
+  "builds": [
+    {
+      "name": "vendor",
+      "rootfs": "msys2",
+      "stages": [
+        {
+          "name": "base",
+          "sources": [
+            {
+              "image": "composer:2@sha256:b9c4a2b1f6e10bece6bdb63f9cf88760966e946fb0fc3fe650375f35cfdc7597"
+            }
+          ]
+        },
+        {
+          "name": "kanboard",
+          "env": {
+            "SSL_CERT_FILE": "${roots}"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/kanboard/kanboard/archive/refs/tags/v1.2.57.tar.gz",
+              "sha256": "4f0e6d07ddf17361d2ccfa0d3910a18c3e8334816744cf1b220bff4a181fa5f4",
+              "strip": 1
+            },
+            {
+              "url": "https://raw.githubusercontent.com/kanboard/kanboard/2ddb31bf72d355727d0639fc3423630f3bae1a9c/composer.json",
+              "sha256": "48da225091408b7ccb372ff6699050af937784fca05a6d6015e659c329413295",
+              "dest": "composer.json"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/kanboard/kanboard/2ddb31bf72d355727d0639fc3423630f3bae1a9c/composer.lock",
+              "sha256": "be22d1d4427e19cb6f907fd9a7d6e4d577a9cb1b98c04839656c15c0ab2384a4",
+              "dest": "composer.lock"
+            }
+          ],
+          "vendor": {
+            "commands": [
+              "rm -rf vendor",
+              "composer install --no-dev --no-scripts --no-interaction --no-ansi --prefer-dist"
+            ],
+            "dir": "vendor",
+            "sha256": "698430c1ab49fc11d1367e81d6e3b460280a3859f5744bd475589da2308007ee"
+          },
+          "build": [
+            "mkdir -p /opt/kanboard",
+            "cp -r app assets libs vendor cli index.php jsonrpc.php config.default.php favicon.ico robots.txt LICENSE ChangeLog /opt/kanboard/"
+          ],
+          "shell": "msys2"
+        }
+      ]
+    }
+  ],
   "stages": [
     {
-      "name": "kanboard",
+      "name": "base",
       "sources": [
-        { "url": "https://github.com/kanboard/kanboard/archive/refs/tags/v1.2.57.tar.gz", "sha256": "4f0e6d07ddf17361d2ccfa0d3910a18c3e8334816744cf1b220bff4a181fa5f4", "strip": 1 },
-        { "url": "https://raw.githubusercontent.com/kanboard/kanboard/2ddb31bf72d355727d0639fc3423630f3bae1a9c/composer.json", "sha256": "48da225091408b7ccb372ff6699050af937784fca05a6d6015e659c329413295", "dest": "composer.json" },
-        { "url": "https://raw.githubusercontent.com/kanboard/kanboard/2ddb31bf72d355727d0639fc3423630f3bae1a9c/composer.lock", "sha256": "be22d1d4427e19cb6f907fd9a7d6e4d577a9cb1b98c04839656c15c0ab2384a4", "dest": "composer.lock" }
-      ],
-      "vendor": {
-        "commands": ["rm -rf vendor", "composer install --no-dev --no-scripts --no-interaction --no-ansi --prefer-dist"],
-        "dir": "vendor",
-        "sha256": "698430c1ab49fc11d1367e81d6e3b460280a3859f5744bd475589da2308007ee"
-      },
-      "build": [
-        "mkdir -p \"$PREFIX/kanboard\"",
-        "cp -r app assets libs vendor cli index.php jsonrpc.php config.default.php favicon.ico robots.txt LICENSE ChangeLog \"$PREFIX/kanboard/\""
+        {
+          "image": "php:8.5-cli@sha256:c183ab9beef301a13bc4751455f77843871a45fc03c690ee87318826f8d6f69c"
+        }
       ]
     },
     {
-      "name": "quasidock",
+      "name": "app",
       "sources": [
-        { "path": "kanboard/serve.php", "dest": "serve.php" },
-        { "path": "kanboard/router.php", "dest": "router.php" }
+        {
+          "build": {
+            "name": "vendor",
+            "paths": [
+              "opt/kanboard"
+            ]
+          },
+          "dest": "opt/kanboard/"
+        },
+        {
+          "path": "kanboard/serve.php",
+          "dest": "opt/serve.php"
+        },
+        {
+          "path": "kanboard/router.php",
+          "dest": "opt/router.php"
+        }
+      ],
+      "shell": "msys2",
+      "build": [
+        "mkdir -p /var/lib/kanboard/plugins"
       ]
     }
   ]

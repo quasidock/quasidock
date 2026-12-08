@@ -13,6 +13,21 @@ import (
 	"github.com/quasidock/quasidock/internal/mounts"
 )
 
+// CygdrivePath expresses a host path under the "/" cygdrive prefix used in
+// both build and container mount tables. POSIX programs can open this path
+// without interpreting a Windows drive letter as a URI scheme.
+func CygdrivePath(hostPath string) string {
+	p := filepath.ToSlash(hostPath)
+	if strings.HasPrefix(p, "//?/UNC/") {
+		return "//" + strings.TrimPrefix(p, "//?/UNC/")
+	}
+	p = strings.TrimPrefix(p, "//?/")
+	if len(p) >= 3 && p[1:3] == ":/" {
+		return "/" + strings.ToLower(p[:1]) + p[2:]
+	}
+	return p
+}
+
 // MaxMounts is Cygwin/MSYS2's hard mount table limit (excluding cygdrive).
 // Entries past 64 are silently dropped by the runtime, so quasidock enforces
 // the limit at both create and start time.

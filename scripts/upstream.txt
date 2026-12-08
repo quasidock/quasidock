@@ -101,9 +101,12 @@ python-nuget page https://api.nuget.org/v3-flatcontainer/python/index.json "{ver
   https://www.nuget.org/api/v2/package/python/{version}
 perl-strawberry git https://github.com/StrawberryPerl/Perl-Dist-Strawberry SP_{version}_64bit series=0
   https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_{version}_64bit/strawberry-perl-*-64bit-portable.zip
-php page https://downloads.php.net/~windows/releases/archives/ php-{version}-nts-Win32-vs17-x64.zip osv=https://github.com/php/php-src,php-{version} osv-thin
-  https://downloads.php.net/~windows/releases/archives/php-devel-pack-{version}-nts-Win32-vs17-x64.zip
-  https://downloads.php.net/~windows/releases/archives/php-{version}-nts-Win32-vs17-x64.zip
+php git https://github.com/php/php-src php-{version} series=2 osv=https://github.com/php/php-src,php-{version} osv-thin
+  https://www.php.net/distributions/php-{version}.tar.xz
+libsodium git https://github.com/jedisct1/libsodium {version}-RELEASE
+  https://github.com/jedisct1/libsodium/releases/download/{version}-RELEASE/libsodium-*.tar.gz
+libzip git https://github.com/nih-at/libzip v{version}
+  https://github.com/nih-at/libzip/releases/download/v{version}/libzip-*.tar.xz
 composer page https://getcomposer.org/download/ /download/{version}/composer.phar series=1 osv=Packagist:composer/composer
   https://getcomposer.org/download/{version}/composer.phar
 temurin git https://github.com/adoptium/temurin25-binaries jdk-{version} ver=[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9]+
@@ -128,34 +131,6 @@ gradle page https://services.gradle.org/versions/all gradle-{version}-bin.zip ve
 # PHP's list of what its 8.5 builds use decides for those, not what's newest in the
 # directory it downloads them from, which is often ahead (sqlite3).
 
-php-deps/icu page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt ICU-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/ICU-{version}-vs17-x64.zip
-php-deps/brotli page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt brotli-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/brotli-{version}-vs17-x64.zip
-php-deps/glib page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt glib-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/glib-{version}-vs17-x64.zip
-php-deps/libenchant2 page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libenchant2-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libenchant2-{version}-vs17-x64.zip
-php-deps/libiconv page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libiconv-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libiconv-{version}-vs17-x64.zip
-php-deps/libpq page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libpq-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libpq-{version}-vs17-x64.zip
-php-deps/libsasl page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libsasl-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libsasl-{version}-vs17-x64.zip
-php-deps/libsodium page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libsodium-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libsodium-{version}-vs17-x64.zip
-php-deps/libssh2 page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libssh2-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libssh2-{version}-vs17-x64.zip
-php-deps/libxml2 page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt libxml2-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/libxml2-{version}-vs17-x64.zip
-php-deps/nghttp2 page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt nghttp2-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/nghttp2-{version}-vs17-x64.zip
-php-deps/openssl page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt openssl-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/openssl-{version}-vs17-x64.zip
-php-deps/sqlite3 page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt sqlite3-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/sqlite3-{version}-vs17-x64.zip
-php-deps/zlib page https://downloads.php.net/~windows/php-sdk/deps/series/packages-8.5-vs17-x64-stable.txt zlib-{version}-vs17-x64.zip series=0 latest
-  https://downloads.php.net/~windows/php-sdk/deps/vs17/x64/zlib-{version}-vs17-x64.zip
 
 # --- GNOME's and GTK's ---------------------------------------------------------
 

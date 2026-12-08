@@ -81,8 +81,6 @@ func TestPackagedSDKCommands(t *testing.T) {
 		"maven":      {{"mvn", `runtime\java.exe`, "QUASIDOCK_MAVEN_JAVA", nil}},
 		"gradle":     {{"gradle", `runtime\java.exe`, "QUASIDOCK_GRADLE_JAVA", nil}, {"gradle-vendor", `runtime\java.exe`, "QUASIDOCK_GRADLE_JAVA", []string{`%QUASIDOCK_SDK_DIR%\quasidock\GradleVendor.java`}}},
 		"meson":      {{"meson", "python.exe", "", nil}, {"pkg-config", `bin\pkgconf.exe`, "", nil}, {"ninja", "ninja.exe", "", nil}},
-		"composer":   {{"composer", `runtime\php.exe`, "QUASIDOCK_COMPOSER_PHP", nil}},
-		"php-sdk":    {{"php-ext", "php.exe", "", []string{`%QUASIDOCK_SDK_DIR%\dev\quasidock\php-ext.php`}}},
 		"make":       {{"gmake", `bin\make.exe`, "", nil}},
 	}
 	for sdk, commands := range cases {

@@ -224,10 +224,10 @@ func encodeCygwinUTF16Symlink(target string) []byte {
 func TestCleanMSYS2BuildPrefixMaterializesSymlinks(t *testing.T) {
 	prefix := t.TempDir()
 	for rel, body := range map[string]string{
-		"etc/fstab":             "temp-fstab",
-		"usr/bin/gawk.exe":      "gawk-binary",
+		"etc/fstab":               "temp-fstab",
+		"usr/bin/gawk.exe":        "gawk-binary",
 		"usr/local/bin/phar.phar": "#!/usr/local/bin/php\n",
-		"usr/share/real/a.txt":  "hello",
+		"usr/share/real/a.txt":    "hello",
 	} {
 		full := filepath.Join(prefix, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -288,46 +288,9 @@ func TestResolveDockerfileMSYS2BasePHPMappings(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := &context.Context{Store: st, Env: map[string]string{}}
-	work := t.TempDir()
-	pkg := filepath.Join(work, "min.pkg.tar.zst")
-	writeTarZst(t, pkg, []struct {
-		hdr  tar.Header
-		body string
-	}{
-		{hdr: tar.Header{Name: "usr/bin/msys-2.0.dll"}, body: "msys"},
-		{hdr: tar.Header{Name: "usr/bin/bash.exe"}, body: "bash"},
-	})
-	for _, id := range []string{"php-cli", "php-fpm", "composer"} {
-		rp := filepath.Join(work, id+".json")
-		body := `{"id":"` + id + `","version":"8.5.13","rootfs":"msys2","entrypoint":["/usr/bin/bash"],"path":["usr/bin"],"stages":[{"name":"s","sources":[{"path":"min.pkg.tar.zst"}]}]}`
-		if err := os.WriteFile(rp, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		img, err := Build(ctx, rp, Options{})
-		if err != nil {
-			t.Fatalf("build %s: %v", id, err)
-		}
-		if err := st.RegisterImage(store.Ref{ID: id, Version: "8.5.13", Manifest: img.ManifestDigest}, "", true); err != nil {
-			t.Fatalf("register %s: %v", id, err)
-		}
-	}
-
-	cases := map[string]string{
-		"php:8.5-cli":          "php-cli",
-		"php:8.5":              "php-cli",
-		"docker.io/library/php:8.5-fpm-bookworm": "php-fpm",
-		"php:fpm":              "php-fpm",
-		"composer:2":           "composer",
-		"php-cli":              "php-cli",
-		"php-fpm":              "php-fpm",
-	}
-	for from, wantID := range cases {
-		got, err := resolveDockerfileMSYS2Base(ctx, from)
-		if err != nil {
-			t.Fatalf("resolve %q: %v", from, err)
-		}
-		if got.Config.ID != wantID {
-			t.Fatalf("resolve %q -> %q, want %q", from, got.Config.ID, wantID)
+	for _, from := range []string{"php:8.4-fpm", "php:8.4-cli", "composer:2"} {
+		if _, err := resolveDockerfileMSYS2Base(ctx, from); err == nil || !strings.Contains(err.Error(), from) {
+			t.Fatalf("missing %s: %v", from, err)
 		}
 	}
 }
@@ -354,6 +317,7 @@ func TestResolveDockerfileMSYS2BaseMultiTagRepo(t *testing.T) {
 		tags        []string
 	}{
 		{"php", "8.5.13", []string{"php:8.5.13", "php:8.5-cli", "php:cli", "php:8.5", "php:latest"}},
+		{"php", "8.4.28-fpm", []string{"php:8.4-fpm"}},
 		{"php", "8.5.13-fpm", []string{"php:8.5.13-fpm", "php:8.5-fpm", "php:fpm"}},
 		{"msys2", "20261120", []string{"msys2:20261120", "msys2:base", "msys2:latest"}},
 		{"msys2", "3.6.12-1-minimal", []string{"msys2:3.6.12-1-minimal", "msys2:minimal"}},
@@ -384,6 +348,7 @@ func TestResolveDockerfileMSYS2BaseMultiTagRepo(t *testing.T) {
 		"php:8.5-fpm":                            {"php", "8.5.13-fpm"},
 		"docker.io/library/php:8.5-fpm-bookworm": {"php", "8.5.13-fpm"},
 		"php:8.5-cli-alpine3.21":                 {"php", "8.5.13"},
+		"php:8.4-fpm-alpine3.24":                 {"php", "8.4.28-fpm"},
 		"php:8.5-bookworm-slim":                  {"php", "8.5.13"},
 		"msys2:base":                             {"msys2", "20261120"},
 		"msys2:minimal":                          {"msys2", "3.6.12-1-minimal"},
@@ -400,4 +365,10 @@ func TestResolveDockerfileMSYS2BaseMultiTagRepo(t *testing.T) {
 			t.Fatalf("resolve %q -> %s:%s, want %s:%s", from, got.Config.ID, got.Config.Version, want.id, want.version)
 		}
 	}
+	for _, missing := range []string{"php:8.3-fpm", "somewhere.test/team/php:8.5-fpm", "php:8.5-fpm@sha256:" + strings.Repeat("a", 64)} {
+		if image, err := resolveDockerfileMSYS2Base(ctx, missing); err == nil {
+			t.Fatalf("missing %s unexpectedly resolved to %s", missing, image.Reference)
+		}
+	}
+
 }

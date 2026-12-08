@@ -1,13 +1,14 @@
-/* quasidock's test extension: PHP's C API, as an extension that php-ext builds
- * with zig uses it from PHP's official build, which MSVC builds. test.php
- * calls each function. */
+/* Exercise PHP's extension API from a downstream phpize build. */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 #include "php.h"
 #include "php_ini.h"
 #include "ext/standard/info.h"
 #include "zend_exceptions.h"
 #include "zend_smart_str.h"
 #include "zend_interfaces.h"
-#include "greet.h"
+#include "src/greet.h"
 
 ZEND_BEGIN_MODULE_GLOBALS(zprobe)
 	zend_long calls;
@@ -61,6 +62,8 @@ PHP_FUNCTION(zprobe_compiler)
 	ZPROBE_G(calls)++;
 #if defined(__clang__)
 	RETURN_STRING("clang " __clang_version__);
+#elif defined(__GNUC__)
+	RETURN_STRING("gcc " __VERSION__);
 #elif defined(_MSC_VER)
 	RETURN_STR(zend_strpprintf(0, "MSVC %d", _MSC_VER));
 #else

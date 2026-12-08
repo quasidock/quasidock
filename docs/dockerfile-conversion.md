@@ -1,7 +1,7 @@
 # Dockerfile conversion
 
 `quasidock convert` translates a supported Linux Dockerfile, including multi-stage
-builds, into a native Windows recipe. Review the generated JSON, then build and run it:
+builds, into a Quasidock recipe. Review the generated JSON, then build and run it:
 
 ```powershell
 quasidock convert . --id my-app
@@ -9,7 +9,7 @@ quasidock build .
 quasidock run --rm my-app
 ```
 
-Conversion parses commands, resolves native image metadata, and checks the paths
+Conversion parses commands, resolves Quasidock image metadata, and checks the paths
 selected by context COPY instructions without reading or hashing their contents.
 Application commands execute during `build`. Application code, npm scripts, and
 dependencies must themselves work on Windows; conversion success does not verify them.
@@ -41,10 +41,10 @@ recipe requires `--force`; conversion errors leave it unchanged.
 | `FROM node[:VERSION]` | Native `node` base |
 | `FROM golang[:VERSION]` | Native `go` base; present at runtime when used by the selected target |
 | `FROM python[:VERSION]` | Native `python-sdk` base with pip and normal Python import paths |
-| `FROM php[:VERSION[-cli][-DISTRO]]` | Native `php` CLI base; Apache, FPM, and ZTS variants are unsupported |
-| `FROM composer[:VERSION]` | Composer's PHAR with a separately selected native PHP interpreter |
+| `FROM php[:VERSION[-cli\|-fpm][-DISTRO]]` | Selected MSYS2 PHP stream, including its extension helpers and FPM service |
+| `FROM composer[:VERSION]` | MSYS2 Composer image with its PHP runtime |
 | `FROM ubuntu[:TAG]` / `debian[:TAG]` | Distro metadata with native tools selected by supported apt installs |
-| Multiple `FROM` stages | Isolated native build units; `--target NAME` selects the final image stage, defaulting to the last stage |
+| Multiple `FROM` stages | Isolated build units; `--target NAME` selects the final image stage, defaulting to the last stage |
 | `FROM <earlier-stage>` | Inherit files, scoped variables, labels, workdir, and startup configuration |
 | `FROM scratch` | Empty app filesystem with explicit native executable startup |
 | Numeric tags with Alpine, slim, bullseye, bookworm, or trixie suffixes | Match the numeric version against native images; report the substitution |
@@ -56,8 +56,8 @@ recipe requires `--force`; conversion errors leave it unchanged.
 | `RUN go mod download` / `go build -o NAME ...` | Native Windows build; carry `.exe` substitutions through stage copies and startup paths |
 | `RUN pip install ...` / `python -m pip install ...` | Install Windows wheels into the app's `.python` directory; expose it through `PYTHONPATH` |
 | `RUN node ...` / `python ...` | Native interpreter execution, including scripts, `-c`/`-e`, and Python modules |
-| `RUN php ...` / `composer ...` | Native PHP scripts, lint, inline code, built-in server, and local Composer project commands |
-| `RUN apt/apt-get update/install/clean/autoclean` | Translate the package catalog below into pinned native dependencies |
+| `RUN php ...` / `composer ...` | PHP scripts, lint, inline code, built-in server, and local Composer project commands |
+| `RUN apt/apt-get update/install/clean/autoclean` | Select pinned dependencies using the package catalog below |
 | `RUN git/make/cmake/ninja` | Native tools with common directory/file options mapped into the app tree |
 | `RUN gcc/g++/clang/clang++/cc/c++` | Native Clang; object compilation and explicit `-o` executable linking with `.exe` mappings |
 | `RUN cd/mkdir/cp/mv/rm/touch` | App-local filesystem operations; preserve known native executable names through copies, moves, and removal |
@@ -77,9 +77,7 @@ match their specified components: `24` matches `24.x`, while `3.14.10` requires
 that patch version. Cached matching images are preferred; otherwise the registry's
 highest matching numeric tag is resolved. Omitted tags and `latest` select the
 current image. All generated dependencies use fully qualified manifest digest pins.
-PHP additionally accepts `cli` and versioned `-cli` tags with Debian or Alpine
-suffixes. Native PHP packaging revisions such as `8.5.12-1` match Docker's
-`8.5.12` version; the highest matching revision is preferred.
+PHP accepts CLI and FPM tags with Debian or Alpine suffixes. These select the corresponding Quasidock MSYS2 stream. Minor, patch and digest selections are resolved explicitly.
 
 If a requested numeric version has no native match, or the Dockerfile uses an
 unknown tag or Linux image digest, select an explicit native replacement:
@@ -88,9 +86,7 @@ unknown tag or Linux image digest, select an explicit native replacement:
 quasidock convert . --id my-app --base node:24.22.2
 ```
 
-The replacement must be a standalone native image of the expected family, except
-Composer, whose own layer is imported as application files. The
-converter reports the chosen image and version. `QUASIDOCK_REGISTRY` and existing
+Select a replacement image of the expected family. `QUASIDOCK_REGISTRY` and existing
 registry credentials apply. No Linux image layers are downloaded.
 
 `--base` replaces only the selected target's concrete external base. Repeatable
@@ -122,7 +118,7 @@ independently. Generated references are pinned to manifest digests.
 | `nodejs`, `npm` | `node` | `node` |
 | `golang`, `golang-go` | `go` | `go` |
 | `php`, `php-cli` | `php` | `php` |
-| `composer` | `composer` (own layer) and `php` | `composer`, `php` |
+| `composer` | the Composer MSYS2 stream | `composer`, `php` |
 | `git` | `mingit` | `git` |
 | `make` | `make` | `make` |
 | `cmake`, `ninja-build` | `cmake` (includes Ninja) | `cmake` |
@@ -175,7 +171,7 @@ Inherited tools keep their ancestor's selection. Unknown aliases/selectors,
 duplicate name/index aliases, and conflicting base/tool selections fail
 conversion. Known unused selections are reported without resolving them. Native
 images must match the catalog's image ID and have no base images of their own,
-except Composer's source image.
+with PHP family selections resolved by stream.
 Distro bases use tool options rather than `--base` or `--stage-base`; existing
 language-base options remain available.
 
@@ -205,10 +201,7 @@ Ninja with CMake.
 
 ## PHP and Composer
 
-PHP commands map script paths and the file options `-c`, `-f`, `-F`, and `-t`
-(including attached and long forms) into the app tree. Inline PHP code, INI
-definitions, server addresses, and script arguments remain literal data. For
-example, with `public/index.php` in the build context:
+Current PHP and Composer stages execute commands with their MSYS2 shell and POSIX filesystem paths. For example, with `public/index.php` in the build context:
 
 ```dockerfile
 FROM php:8.5-cli-bookworm
@@ -218,19 +211,9 @@ RUN php -l /app/public/index.php
 CMD ["php", "-S", "0.0.0.0:8080", "-t", "/app/public"]
 ```
 
-PHP uses the native image's bundled configuration and extensions. Linux PHP
-configuration locations, `.so` extensions, `docker-php-ext-*`, `phpize`, PECL
-install commands, `install-php-extensions`, Apache helpers, and FPM need manual
-native packaging. Conversion does not replace Apache with PHP's built-in server.
+Use `docker-php-ext-configure`, `docker-php-ext-install` and `docker-php-ext-enable` for bundled extensions. External extensions must build for the selected MSYS2 PHP ABI. FPM images inherit the `fpm` FastCGI service on port 9000. Apache and ZTS variants have no published stream.
 
-Composer imports its pinned image's own layer under the app's `.composer`
-directory and runs `composer.phar` with the stage's native PHP. Its image's
-bundled PHP is not added as a runtime. `FROM composer` supplies both tools;
-Debian-derived PHP stages can add Composer with `RUN apt install composer`.
-Select versions independently with `--tool php=php:VERSION` and
-`--tool composer=composer:VERSION`, or their stage-specific equivalents.
-Composer's `-d` / `--working-dir` paths are mapped; global commands and
-self-update are unsupported.
+`FROM composer:2` supplies Composer and PHP. `apt install composer` in a Debian-derived PHP stage adds the pinned Composer executable to the selected PHP root. `--tool php=php:VERSION` and `--tool composer=composer:VERSION` select their versions independently. Use `--stage-tool` to scope an override to one stage.
 
 Composer builders can pass installed dependencies to a PHP target:
 
@@ -246,8 +229,7 @@ COPY --from=vendor /app /app
 CMD ["php", "/app/main.php"]
 ```
 
-Composer scripts and dependencies must support Windows. Builder tools and the
-root-level `.composer` directory stay in the builder when only `/app` is copied.
+Composer scripts and dependencies must support MSYS2. Copying `/app` passes the installed project to the PHP runtime.
 Copies from external images, such as `COPY --from=composer:2 /usr/bin/composer`,
 remain unsupported; use a named Composer build stage or the apt mapping.
 
