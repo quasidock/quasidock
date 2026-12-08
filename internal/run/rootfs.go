@@ -5,8 +5,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
+	"github.com/quasidock/quasidock/internal/acl"
+	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/rootfs"
 )
@@ -161,4 +164,68 @@ func winToPOSIXPath(table *rootfs.MountTable, winPath string) string {
 		return bestPOSIX
 	}
 	return filepath.ToSlash(clean)
+}
+
+func removeExecUserRoots(containerDir string) {
+	dir := filepath.Join(containerDir, "root-u")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			_ = acl.Unprotect(filepath.Join(dir, entry.Name(), "usr", "bin"))
+		}
+	}
+	_ = mounts.RemoveTree(dir)
+}
+
+func applyIdentityEnv(env *[]environment.Var, user rootfs.ResolvedUser, table *rootfs.MountTable, backend rootfs.IdentityBackend, clearUnnamed bool) {
+	if backend == nil {
+		backend = rootfs.DefaultIdentityBackend()
+	}
+	if clearUnnamed && user.Name == "" {
+		kept := (*env)[:0]
+		for _, kv := range *env {
+			if strings.EqualFold(kv.Name, "USER") || strings.EqualFold(kv.Name, "LOGNAME") {
+				continue
+			}
+			kept = append(kept, kv)
+		}
+		*env = kept
+	}
+	vars := backend.EnvVars(user, table)
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		environment.Set(env, k, vars[k])
+	}
+}
+
+func rewriteEnvUsrBinPath(env *[]environment.Var, oldUsrBin, newUsrBin string) {
+	cleanOld := filepath.Clean(oldUsrBin)
+	cleanNew := filepath.Clean(newUsrBin)
+	if strings.EqualFold(cleanOld, cleanNew) {
+		return
+	}
+	for i := range *env {
+		if !strings.EqualFold((*env)[i].Name, "PATH") {
+			continue
+		}
+		parts := filepath.SplitList((*env)[i].Value)
+		changed := false
+		for j, p := range parts {
+			if strings.EqualFold(filepath.Clean(p), cleanOld) {
+				parts[j] = cleanNew
+				changed = true
+			}
+		}
+		if changed {
+			(*env)[i].Value = strings.Join(parts, string(os.PathListSeparator))
+		}
+		return
+	}
 }

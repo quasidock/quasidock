@@ -113,6 +113,7 @@ type ContainerRunSpec struct {
 	Env          []string           `json:"Env,omitempty"`
 	HostCwd      string             `json:"HostCwd,omitempty"`
 	Workdir      string             `json:"Workdir,omitempty"`
+	User         string             `json:"User,omitempty"`
 	UserSID      string             `json:"UserSID,omitempty"`
 }
 
@@ -351,6 +352,16 @@ func (s *Store) deleteContainerDirNoLock(id string) error {
 	rootUsrBin := filepath.Join(dir, "root", "usr", "bin")
 	if Exists(rootUsrBin) {
 		_ = acl.Unprotect(rootUsrBin)
+	}
+	if entries, rdErr := os.ReadDir(filepath.Join(dir, "root-u")); rdErr == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				subUsrBin := filepath.Join(dir, "root-u", entry.Name(), "usr", "bin")
+				if Exists(subUsrBin) {
+					_ = acl.Unprotect(subUsrBin)
+				}
+			}
+		}
 	}
 	trash := s.TmpPath("trash-container")
 	var removeErr error
@@ -798,8 +809,8 @@ func (s *Store) ContainerUsingImage(manifest string) (*ContainerRecord, error) {
 }
 
 func containerDirSize(root string) uint64 {
-	// Exclude root/ so hardlinked MSYS2 usr/bin files aren't counted per container.
-	size, err := diskTreeSize(root, map[string]bool{"root": true})
+	// Exclude root/ and root-u/ so hardlinked MSYS2 usr/bin files aren't counted per container.
+	size, err := diskTreeSize(root, map[string]bool{"root": true, "root-u": true})
 	if err != nil {
 		return 0
 	}

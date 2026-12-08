@@ -158,7 +158,7 @@ func validateWorkdir(app, data, workdir string, rootfsKind oci.Rootfs) error {
 	if rootfsKind == oci.RootfsMSYS2 && strings.HasPrefix(workdir, "/") {
 		clean := path.Clean(workdir)
 		switch clean {
-		case "/", "/etc", "/var", "/tmp", "/home", "/home/user", "/dev/shm", "/dev/mqueue":
+		case "/", "/etc", "/var", "/root", "/tmp", "/home", "/home/user", "/dev/shm", "/dev/mqueue":
 			return nil
 		}
 		table, err := rootfs.BuildMountTable(app, app, data, nil)

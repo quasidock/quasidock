@@ -34,8 +34,8 @@ func CygdrivePath(hostPath string) string {
 const MaxMounts = 64
 
 // FixedMountCount is the number of non-cygdrive fixed mount lines in fstab:
-// /, /usr/bin, /bin, /etc, /var, /tmp, /home, /home/user, /dev/shm, /dev/mqueue.
-const FixedMountCount = 10
+// /, /usr/bin, /bin, /etc, /var, /root, /tmp, /home, /home/user, /dev/shm, /dev/mqueue.
+const FixedMountCount = 11
 
 // MountEntry represents one non-cygdrive line in root/etc/fstab.
 type MountEntry struct {
@@ -62,6 +62,7 @@ type MountTable struct {
 var replaceableFixedTargets = map[string]bool{
 	"/etc":       true,
 	"/var":       true,
+	"/root":      true,
 	"/tmp":       true,
 	"/home/user": true,
 }
@@ -219,6 +220,7 @@ func BuildMountTable(deployDir, rootDir, dataDir string, volumeMounts []VolumeMo
 		{Source: rootUsrBin, Target: "/bin"},
 		{Source: filepath.Join(posixData, "etc"), Target: "/etc"},
 		{Source: filepath.Join(posixData, "var"), Target: "/var"},
+		{Source: filepath.Join(posixData, "root"), Target: "/root"},
 		{Source: filepath.Join(posixData, "tmp"), Target: "/tmp"},
 		{Source: filepath.Join(posixData, "home"), Target: "/home"},
 		{Source: filepath.Join(dataDir, "home"), Target: "/home/user"},
@@ -293,6 +295,7 @@ func BuildMountTable(deployDir, rootDir, dataDir string, volumeMounts []VolumeMo
 
 		underWritableFixed := strings.HasPrefix(vm.POSIXTarget, "/etc/") ||
 			strings.HasPrefix(vm.POSIXTarget, "/var/") ||
+			strings.HasPrefix(vm.POSIXTarget, "/root/") ||
 			strings.HasPrefix(vm.POSIXTarget, "/tmp/") ||
 			strings.HasPrefix(vm.POSIXTarget, "/home/user/")
 
@@ -400,6 +403,17 @@ func (t *MountTable) TranslatePOSIX(posixPath string) (string, bool) {
 		return entry.Source, true
 	}
 	return filepath.Join(entry.Source, filepath.FromSlash(rel)), true
+}
+
+// EtcSource returns the Windows directory mounted at /etc (normally
+// containers\<id>\data\posix\etc, or a mounted volume replacing /etc).
+func (t *MountTable) EtcSource() string {
+	for _, e := range t.Entries {
+		if e.Target == "/etc" {
+			return e.Source
+		}
+	}
+	return filepath.Join(t.DataDir, "posix", "etc")
 }
 
 // RootUsrBin returns the container's hardlinked usr\bin directory.

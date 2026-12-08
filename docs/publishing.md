@@ -59,10 +59,10 @@ On each push, the planner compares `dev` with the source commit in
 compares the two snapshots. If GitHub no longer serves the commit, dispatch a
 full publish to establish a new baseline. The planner selects new recipes,
 changed recipes, recipes with changed local source files or build contexts, and
-their transitive dependents. Use the run summary to see which recipes it selected
-and why. A documentation-only or builder-only push skips the builds and
-promotion. Removing an allowlist entry updates the catalog while retaining the
-image's existing registry tags.
+their transitive dependents. Changes to code that assembles MSYS2 root filesystems
+or runs MSYS2 build stages also select the recipes that use those features. Use
+the run summary to see which recipes it selected and why. Removing an allowlist
+entry updates the catalog while retaining the image's existing registry tags.
 
 Each selected job waits for any selected dependencies, then refreshes those
 pins from their verified build reports in a temporary copy of the recipe tree.
@@ -98,7 +98,7 @@ The frozen plan, individual reports, and build logs are retained separately.
 
 When `pins.patch` is nonempty, review it, apply it with `git apply --check pins.patch`
 followed by `git apply pins.patch`, and commit it. This synchronizes checked-in
-recipes with the already-published images so Reproduce can rebuild the same digests.
+recipes with the already-published images for future builds and Reproduce runs.
 An empty patch requires no commit. When a push only applies the reviewed patch,
 the planner recognizes the prepared recipe hashes and skips the builds.
 
@@ -121,9 +121,10 @@ the applications. The Release workflow checks the bundled key and anonymous
 published pins before packaging Quasidock.
 
 On a `dev` push, Reproduce waits for the matching Publish images run before its
-registry checks. A missing or private release stops the `pins` job and leaves
-the Windows build and application suites skipped. The local image and container
-integration job runs independently.
+registry checks. Its pin checks and independent recipe builds apply that run's
+pin patch to their CI checkouts. A missing or private release stops the `pins`
+job and leaves the Windows build and application suites skipped. The local image
+and container integration job runs independently.
 Use Publish images to create missing release tags.
 
 ## Local maintenance and verification

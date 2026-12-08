@@ -127,6 +127,9 @@ func WriteContents(st *store.Store, w io.Writer, manifest oci.Manifest, cfg oci.
 	if cfg.Rootfs != "" {
 		WriteLine(w, "rootfs", string(cfg.Rootfs))
 	}
+	if cfg.User != "" {
+		WriteLine(w, "user", cfg.User)
+	}
 
 	if len(cfg.Entrypoint) > 0 {
 		WriteLine(w, "entrypoint", strings.Join(cfg.Entrypoint, " "))

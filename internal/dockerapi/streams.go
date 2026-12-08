@@ -468,6 +468,7 @@ type execRecord struct {
 	containerID  string
 	cmd          []string
 	env          []string
+	user         string
 	workingDir   string
 	attachStdin  bool
 	attachStdout bool
@@ -489,6 +490,7 @@ func (s *Server) handleExecCreate(w http.ResponseWriter, r *http.Request) {
 		Tty          bool     `json:"Tty"`
 		Env          []string `json:"Env"`
 		Cmd          []string `json:"Cmd"`
+		User         string   `json:"User"`
 		WorkingDir   string   `json:"WorkingDir"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -525,6 +527,7 @@ func (s *Server) handleExecCreate(w http.ResponseWriter, r *http.Request) {
 		containerID:  rec.ID,
 		cmd:          append([]string(nil), body.Cmd...),
 		env:          append([]string(nil), body.Env...),
+		user:         body.User,
 		workingDir:   body.WorkingDir,
 		attachStdin:  body.AttachStdin,
 		attachStdout: body.AttachStdout,
@@ -604,6 +607,7 @@ func (s *Server) handleExecStart(w http.ResponseWriter, r *http.Request) {
 		Container:   ex.containerID,
 		Args:        ex.cmd,
 		Env:         ex.env,
+		User:        ex.user,
 		Workdir:     ex.workingDir,
 		Detach:      body.Detach,
 		Interactive: ex.attachStdin && !body.Detach,
@@ -718,6 +722,7 @@ func (s *Server) handleExecInspect(w http.ResponseWriter, r *http.Request) {
 		"ProcessConfig": map[string]any{
 			"privileged": false,
 			"tty":        ex.tty,
+			"user":       ex.user,
 			"entrypoint": entrypoint,
 			"arguments":  args,
 		},

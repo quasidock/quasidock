@@ -22,13 +22,13 @@ import (
 )
 
 func TestParseExecOptions(t *testing.T) {
-	for _, flags := range [][]string{{"-dit", "-e", "A=one", "-eB", "-w", "relative"}, {"--detach", "--interactive", "--tty", "--env=A=one", "--env", "B", "--workdir=relative"}} {
+	for _, flags := range [][]string{{"-dit", "-e", "A=one", "-eB", "-u", "www-data:staff", "-w", "relative"}, {"--detach", "--interactive", "--tty", "--env=A=one", "--env", "B", "--user=www-data:staff", "--workdir=relative"}} {
 		opts, err := parseExecOptions(context.New(), append(flags, "target", "app", "--tty", "literal"))
-		if err != nil || !opts.Detach || !opts.Interactive || !opts.TTY || opts.Workdir != "relative" || !reflect.DeepEqual(opts.Env, []string{"A=one", "B"}) || !reflect.DeepEqual(opts.Args, []string{"app", "--tty", "literal"}) {
+		if err != nil || !opts.Detach || !opts.Interactive || !opts.TTY || opts.User != "www-data:staff" || opts.Workdir != "relative" || !reflect.DeepEqual(opts.Env, []string{"A=one", "B"}) || !reflect.DeepEqual(opts.Args, []string{"app", "--tty", "literal"}) {
 			t.Fatalf("%v: %+v %v", flags, opts, err)
 		}
 	}
-	for _, args := range [][]string{nil, {"target"}, {"target", ""}, {"-x", "target", "app"}, {"--mount=x", "target", "app"}, {"--detach=invalid", "target", "app"}, {"--workdir=", "target", "app"}, {"-e"}, {"-w"}} {
+	for _, args := range [][]string{nil, {"target"}, {"target", ""}, {"-x", "target", "app"}, {"--mount=x", "target", "app"}, {"--detach=invalid", "target", "app"}, {"--workdir=", "target", "app"}, {"--user=", "target", "app"}, {"-u", "a\x00b", "target", "app"}, {"-e"}, {"-u"}, {"-w"}} {
 		if _, err := parseExecOptions(context.New(), args); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

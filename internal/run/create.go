@@ -68,9 +68,21 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 	if len(opts.Links) != 0 && (SandboxOf(opts.Settings, cfg.Permissions) != oci.SandboxAppContainer || !effectiveNetworkGrant(opts.Settings, cfg.Permissions)) {
 		return nil, errors.New("--link requires an AppContainer source with image network permission or --share=network")
 	}
-	userSID, err := resolveContainerUser(opts.User)
-	if err != nil {
-		return nil, err
+	var userSID string
+	effectiveUser := opts.User
+	if cfg.Rootfs == oci.RootfsMSYS2 {
+		if effectiveUser == "" {
+			effectiveUser = cfg.User
+		}
+		if err := rootfs.ValidateUserSpec(effectiveUser); err != nil {
+			return nil, fmt.Errorf("--user: %w", err)
+		}
+	} else {
+		var err error
+		userSID, err = resolveContainerUser(opts.User)
+		if err != nil {
+			return nil, err
+		}
 	}
 	bindings, err := services.NormalizePublishing(cfg, opts.Publish, opts.Settings.Ports)
 	if err != nil {
@@ -127,7 +139,7 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			Cmd:         append([]string(nil), opts.Args...),
 			Env:         append([]string(nil), opts.Settings.Env...),
 			WorkingDir:  opts.Workdir,
-			User:        opts.User,
+			User:        effectiveUser,
 			Labels:      labels,
 			StopSignal:  string(opts.StopSignal),
 			StopTimeout: opts.StopTimeout,
@@ -155,6 +167,7 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			Env:        append([]string(nil), opts.Settings.Env...),
 			HostCwd:    hostCwd,
 			Workdir:    opts.Workdir,
+			User:       effectiveUser,
 			UserSID:    userSID,
 		},
 	}

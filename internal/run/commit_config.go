@@ -28,6 +28,9 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 	cfg.FormatVersion, cfg.Build = 4, nil
 	if cfg.Rootfs != "" {
 		cfg.FormatVersion = 5
+		if c.RunSpec.User != "" {
+			cfg.User = c.RunSpec.User
+		}
 	}
 	if cfg.Env == nil {
 		cfg.Env = map[string]string{}
@@ -149,7 +152,7 @@ func CommitConfiguration(ctx *context.Context, c *store.ContainerRecord, img *st
 	// resolveCommand only contributes fixed image-entrypoint arguments. Keep their
 	// original placeholders rather than its expanded values.
 	fixed := []string{}
-	if len(cmd.Args) > 0 {
+	if len(cmd.Args) > 0 && len(img.Config.Entrypoint) > 1 {
 		fixed = append(fixed, img.Config.Entrypoint[1:]...)
 	}
 	args := opts.Args

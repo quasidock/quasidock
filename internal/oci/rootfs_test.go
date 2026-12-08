@@ -89,6 +89,33 @@ func TestRootfsConfigV5(t *testing.T) {
 	if _, err := ParseConfig("msys2-base", MediaTypeConfigV5, brBytes); err == nil {
 		t.Fatal("expected unknown rootfs value to be rejected")
 	}
+
+	// Valid POSIX user on v5 msys2 config.
+	withUser := cfg
+	withUser.User = "www-data:staff"
+	wuBytes, _ := json.Marshal(withUser)
+	parsedUser, err := ParseConfig("msys2-base", MediaTypeConfigV5, wuBytes)
+	if err != nil {
+		t.Fatalf("expected valid user on v5 msys2 config: %v", err)
+	}
+	if parsedUser.User != "www-data:staff" {
+		t.Fatalf("parsed User = %q, want www-data:staff", parsedUser.User)
+	}
+
+	// Reject user on non-msys2 config or invalid syntax.
+	nonMSYS2 := AppConfig{FormatVersion: 5, ID: "native", Version: "1.0", Entrypoint: []string{"app.exe"}, User: "www-data"}
+	nmBytes, _ := json.Marshal(nonMSYS2)
+	if _, err := ParseConfig("native", MediaTypeConfigV5, nmBytes); err == nil {
+		t.Fatal("expected user on non-msys2 config to be rejected")
+	}
+	for _, bad := range []string{":1000", "a:b:c", "bad user"} {
+		badU := cfg
+		badU.User = bad
+		buBytes, _ := json.Marshal(badU)
+		if _, err := ParseConfig("msys2-base", MediaTypeConfigV5, buBytes); err == nil {
+			t.Fatalf("expected invalid user %q to be rejected", bad)
+		}
+	}
 }
 
 func TestHighEntropyASLRPermissions(t *testing.T) {

@@ -215,6 +215,103 @@ func GetTokenUserSid(token HANDLE) ([]byte, PSID, error) {
 	return sidData, uintptr(unsafe.Pointer(&sidData[0])), nil
 }
 
+// GetTokenPrimaryGroupSidString returns the string form of TokenPrimaryGroup.
+func GetTokenPrimaryGroupSidString(token HANDLE) (string, error) {
+	var lenBuf DWORD
+	_ = GetTokenInformation(token, TokenPrimaryGroup, nil, 0, &lenBuf)
+	if lenBuf == 0 {
+		return "", errors.New("process token has no primary group information")
+	}
+	buf := make([]byte, lenBuf)
+	if err := GetTokenInformation(token, TokenPrimaryGroup, unsafe.Pointer(&buf[0]), lenBuf, &lenBuf); err != nil {
+		return "", fmt.Errorf("GetTokenInformation(TokenPrimaryGroup): %w", err)
+	}
+	info := (*TOKEN_PRIMARY_GROUP)(unsafe.Pointer(&buf[0]))
+	sid, err := ConvertSidToStringSid(info.PrimaryGroup)
+	runtime.KeepAlive(buf)
+	return sid, err
+}
+
+// GetTokenGroupSidStrings returns the string SIDs of enabled, non-integrity,
+// non-deny-only groups in TokenGroups, in token order.
+func GetTokenGroupSidStrings(token HANDLE) ([]string, error) {
+	var lenBuf DWORD
+	_ = GetTokenInformation(token, TokenGroups, nil, 0, &lenBuf)
+	if lenBuf == 0 {
+		return nil, nil
+	}
+	buf := make([]byte, lenBuf)
+	if err := GetTokenInformation(token, TokenGroups, unsafe.Pointer(&buf[0]), lenBuf, &lenBuf); err != nil {
+		return nil, fmt.Errorf("GetTokenInformation(TokenGroups): %w", err)
+	}
+	info := (*TOKEN_GROUPS)(unsafe.Pointer(&buf[0]))
+	count := int(info.GroupCount)
+	if count == 0 {
+		runtime.KeepAlive(buf)
+		return nil, nil
+	}
+	entries := unsafe.Slice(&info.Groups[0], count)
+	seen := make(map[string]bool, count)
+	out := make([]string, 0, count)
+	for _, g := range entries {
+		if g.Attributes&SE_GROUP_ENABLED == 0 {
+			continue
+		}
+		if g.Attributes&(SE_GROUP_INTEGRITY|SE_GROUP_INTEGRITY_ENABLED|SE_GROUP_USE_FOR_DENY_ONLY|SE_GROUP_LOGON_ID) != 0 {
+			continue
+		}
+		sid, err := ConvertSidToStringSid(g.Sid)
+		if err != nil || sid == "" || sid == "S-1-1-0" || seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		out = append(out, sid)
+	}
+	runtime.KeepAlive(buf)
+	return out, nil
+}
+
+// GetTokenIdentitySIDs reads the user SID, primary group SID, and distinct
+// enabled supplementary group SIDs (excluding user and primary group SIDs)
+// from token, or from the current process token when token is 0.
+func GetTokenIdentitySIDs(token HANDLE) (userSID, primaryGroupSID string, supplementaryGroupSIDs []string, err error) {
+	own := false
+	if token == 0 {
+		token, err = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("opening process token: %w", err)
+		}
+		own = true
+	}
+	if own {
+		defer CloseHandle(token)
+	}
+	sidBytes, psid, err := GetTokenUserSid(token)
+	if err != nil {
+		return "", "", nil, err
+	}
+	userSID, err = ConvertSidToStringSid(psid)
+	runtime.KeepAlive(sidBytes)
+	if err != nil {
+		return "", "", nil, err
+	}
+	primaryGroupSID, err = GetTokenPrimaryGroupSidString(token)
+	if err != nil {
+		return "", "", nil, err
+	}
+	allGroups, err := GetTokenGroupSidStrings(token)
+	if err != nil {
+		return "", "", nil, err
+	}
+	for _, g := range allGroups {
+		if g == userSID || g == primaryGroupSID {
+			continue
+		}
+		supplementaryGroupSIDs = append(supplementaryGroupSIDs, g)
+	}
+	return userSID, primaryGroupSID, supplementaryGroupSIDs, nil
+}
+
 func GetTokenIntegrityRid(token HANDLE) (DWORD, error) {
 	var buf [128]byte
 	var lenBuf DWORD

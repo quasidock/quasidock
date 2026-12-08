@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ type ExecStreamOptions struct {
 	Container   string
 	Args        []string
 	Env         []string
+	User        string
 	Workdir     string
 	Detach      bool
 	Interactive bool
@@ -42,6 +44,9 @@ type ExecStream struct {
 func StartExecStream(ctx *context.Context, opts ExecStreamOptions) (*ExecStream, error) {
 	if len(opts.Args) == 0 || opts.Args[0] == "" {
 		return nil, errors.New("exec requires a command")
+	}
+	if strings.ContainsRune(opts.User, 0) {
+		return nil, errors.New("--user must not contain NUL")
 	}
 	env, err := execEnvironment(ctx.Env, opts.Env)
 	if err != nil {
@@ -69,6 +74,7 @@ func StartExecStream(ctx *context.Context, opts ExecStreamOptions) (*ExecStream,
 		RunID:       rec.State.RunID,
 		Args:        opts.Args,
 		Env:         env,
+		User:        opts.User,
 		Workdir:     opts.Workdir,
 		Detach:      opts.Detach,
 		Interactive: opts.Interactive,

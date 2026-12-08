@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -18,6 +19,13 @@ func bindExecFlags(fs *pflag.FlagSet, ctx *context.Context, opts *run.ExecOption
 		opts.Env = append(opts.Env, val)
 		return nil
 	}), "env", "e", "Set or inherit environment variables")
+	fs.VarP(newFuncValue("USER", func(val string) error {
+		if val == "" || strings.ContainsRune(val, 0) {
+			return errors.New("--user needs a nonempty value without NUL")
+		}
+		opts.User = val
+		return nil
+	}), "user", "u", "Username or UID (format: <name|uid>[:<group|gid>])")
 	fs.VarP(newFuncValue("DIR", func(val string) error {
 		if val == "" {
 			return errors.New("--workdir needs a nonempty directory")

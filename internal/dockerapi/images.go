@@ -346,6 +346,7 @@ func (s *Server) handleImageInspect(w http.ResponseWriter, _ *http.Request, name
 		"Size":         sz,
 		"VirtualSize":  sz,
 		"Config": map[string]any{
+			"User":         img.Config.User,
 			"Env":          envList,
 			"Cmd":          img.Config.Cmd,
 			"Entrypoint":   img.Config.Entrypoint,

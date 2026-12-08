@@ -21,20 +21,35 @@ const MaxAccountFileSize = 1 << 20 // 1 MiB cap for container-controlled account
 // Hooks allow unit tests to inject error conditions (such as ERROR_TOO_MANY_LINKS
 // or failed Protect/Pin preconditions) without mocking Win32 globally.
 type Hooks struct {
-	Protect    func(string) error
-	PinTree    func(string) error
-	PinFile    func(string) error
-	IsPinned   func(string) (bool, error)
-	HardLink   func(linkPath, existingPath string) error
+	Protect  func(string) error
+	PinTree  func(string) error
+	PinFile  func(string) error
+	IsPinned func(string) (bool, error)
+	HardLink func(linkPath, existingPath string) error
 }
 
-// PrepareOptions describes the paths for preparing a per-container MSYS2 root.
+// PrepareOptions describes the paths and logical identity for preparing a
+// per-container MSYS2 root (or an isolated exec -u alt-root).
 type PrepareOptions struct {
 	DeployDir    string
 	ContainerDir string
+	RootDir      string // Optional override; defaults to filepath.Join(ContainerDir, "root")
 	DataDir      string
 	Table        *MountTable
+	User         *ResolvedUser
+	Host         HostIdentity
+	Backend      IdentityBackend
 	Hooks        Hooks
+}
+
+func resolveRootDir(opts PrepareOptions) string {
+	if opts.RootDir != "" {
+		return filepath.Clean(opts.RootDir)
+	}
+	if opts.Table != nil && opts.Table.RootDir != "" {
+		return filepath.Clean(opts.Table.RootDir)
+	}
+	return filepath.Join(filepath.Clean(opts.ContainerDir), "root")
 }
 
 // Prepare ensures the deployment's usr\bin files are protected and pinned,
@@ -77,7 +92,7 @@ func EnsureRoot(opts PrepareOptions) error {
 
 	deployDir := filepath.Clean(opts.DeployDir)
 	containerDir := filepath.Clean(opts.ContainerDir)
-	rootDir := filepath.Join(containerDir, "root")
+	rootDir := resolveRootDir(opts)
 	deployUsrBin := filepath.Join(deployDir, "usr", "bin")
 	deployDll := filepath.Join(deployUsrBin, "msys-2.0.dll")
 
@@ -113,11 +128,16 @@ func EnsureRoot(opts PrepareOptions) error {
 		}
 	}
 
-	// Build or refresh containers\<id>\root if missing or stale (redeployed image).
+	// Build or refresh root if missing, stale (redeployed image), or missing account shims.
 	rootDll := filepath.Join(rootDir, "usr", "bin", "msys-2.0.dll")
 	upToDate, err := win32.SameFile(rootDll, deployDll)
+	if err == nil && upToDate {
+		if _, shimErr := os.Stat(filepath.Join(rootDir, "usr", "bin", "useradd")); shimErr != nil {
+			upToDate = false
+		}
+	}
 	if err != nil || !upToDate {
-		if err := buildRootDir(deployUsrBin, containerDir, rootDir, protectFn, pinFileFn, hardLinkFn); err != nil {
+		if err := buildRootDir(deployUsrBin, rootDir, protectFn, pinFileFn, hardLinkFn); err != nil {
 			return err
 		}
 	}
@@ -130,14 +150,24 @@ func FinalizeStart(opts PrepareOptions) error {
 	if opts.Table == nil {
 		return errors.New("rootfs finalize requires a mount table")
 	}
-	containerDir := filepath.Clean(opts.ContainerDir)
 	dataDir := filepath.Clean(opts.DataDir)
-	rootDir := filepath.Join(containerDir, "root")
+	rootDir := resolveRootDir(opts)
 
 	if err := EnsureDataDirs(dataDir, opts.Table.MissingParentDirs); err != nil {
 		return err
 	}
-	if err := SyncAccountFiles(filepath.Join(dataDir, "posix", "etc"), filepath.Join(rootDir, "etc")); err != nil {
+	etcSrc := opts.Table.EtcSource()
+	var user ResolvedUser
+	if opts.User != nil {
+		user = *opts.User
+	} else {
+		var err error
+		user, err = ResolveUserFromEtc(etcSrc, "")
+		if err != nil {
+			return err
+		}
+	}
+	if err := SyncAccountFilesWithIdentity(etcSrc, filepath.Join(rootDir, "etc"), user, opts.Host, opts.Backend); err != nil {
 		return err
 	}
 	if err := writeAtomic(filepath.Join(rootDir, "etc", "fstab"), []byte(opts.Table.RenderFstab())); err != nil {
@@ -147,12 +177,16 @@ func FinalizeStart(opts PrepareOptions) error {
 }
 
 func buildRootDir(
-	deployUsrBin, containerDir, rootDir string,
+	deployUsrBin, rootDir string,
 	protectFn func(string) error,
 	pinFileFn func(string) error,
 	hardLinkFn func(string, string) error,
 ) error {
-	tmpRoot := filepath.Join(containerDir, "root.tmp-"+randHex())
+	parentDir := filepath.Dir(rootDir)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return err
+	}
+	tmpRoot := filepath.Join(parentDir, filepath.Base(rootDir)+".tmp-"+randHex())
 	tmpUsrBin := filepath.Join(tmpRoot, "usr", "bin")
 	tmpEtc := filepath.Join(tmpRoot, "etc")
 	cleanup := true
@@ -172,13 +206,16 @@ func buildRootDir(
 	if err := linkTree(deployUsrBin, tmpUsrBin, pinFileFn, hardLinkFn); err != nil {
 		return err
 	}
+	if err := EnsureShimsInUsrBin(tmpUsrBin); err != nil {
+		return err
+	}
 	if err := protectFn(tmpUsrBin); err != nil {
 		return fmt.Errorf("protecting container root usr\\bin: %w", err)
 	}
 
 	var staleRoot string
 	if _, err := os.Stat(rootDir); err == nil {
-		staleRoot = filepath.Join(containerDir, "root.old-"+randHex())
+		staleRoot = filepath.Join(parentDir, filepath.Base(rootDir)+".old-"+randHex())
 		if err := os.Rename(rootDir, staleRoot); err != nil {
 			return fmt.Errorf("replacing stale root directory: %w", err)
 		}
@@ -268,6 +305,7 @@ func EnsureDataDirs(dataDir string, missingParents []string) error {
 		filepath.Join(dataDir, "home"),
 		filepath.Join(posix, "etc"),
 		filepath.Join(posix, "var"),
+		filepath.Join(posix, "root"),
 		filepath.Join(posix, "tmp"),
 		filepath.Join(posix, "home", "user"),
 		filepath.Join(posix, "dev", "shm"),
@@ -282,37 +320,50 @@ func EnsureDataDirs(dataDir string, missingParents []string) error {
 	return nil
 }
 
-// SyncAccountFiles copies passwd, group, and nsswitch.conf from container-writable
-// data\posix\etc into root\etc without following reparse points and enforcing a
-// size limit. nsswitch.conf always carries db_home: /home/user.
+// SyncAccountFiles projects passwd, group, and nsswitch.conf from srcEtcDir
+// into dstEtcDir using the default root user and empty host identity.
 func SyncAccountFiles(srcEtcDir, dstEtcDir string) error {
-	if err := os.MkdirAll(dstEtcDir, 0o755); err != nil {
-		return err
-	}
-	for _, name := range []string{"passwd", "group"} {
-		src := filepath.Join(srcEtcDir, name)
-		dst := filepath.Join(dstEtcDir, name)
-		data, exists, err := readAccountFileSafe(src)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			_ = win32.UnlinkFile(dst)
-			continue
-		}
-		if err := writeAtomic(dst, data); err != nil {
-			return fmt.Errorf("syncing %s: %w", name, err)
-		}
-	}
-
-	nssSrc := filepath.Join(srcEtcDir, "nsswitch.conf")
-	nssDst := filepath.Join(dstEtcDir, "nsswitch.conf")
-	nssData, _, err := readAccountFileSafe(nssSrc)
+	user, err := ResolveUserFromEtc(srcEtcDir, "")
 	if err != nil {
 		return err
 	}
-	normalized := normalizeNsswitch(nssData)
-	if err := writeAtomic(nssDst, normalized); err != nil {
+	return SyncAccountFilesWithIdentity(srcEtcDir, dstEtcDir, user, HostIdentity{}, nil)
+}
+
+// SyncAccountFilesWithIdentity safely reads container-controlled passwd, group,
+// and nsswitch.conf from srcEtcDir (without following reparse points and under
+// MaxAccountFileSize), projects user via backend and host SIDs, and writes the
+// resulting files atomically into dstEtcDir.
+func SyncAccountFilesWithIdentity(srcEtcDir, dstEtcDir string, user ResolvedUser, host HostIdentity, backend IdentityBackend) error {
+	if backend == nil {
+		backend = DefaultIdentityBackend()
+	}
+	if err := os.MkdirAll(dstEtcDir, 0o755); err != nil {
+		return err
+	}
+	pwData, _, err := readAccountFileSafe(filepath.Join(srcEtcDir, "passwd"))
+	if err != nil {
+		return err
+	}
+	grData, _, err := readAccountFileSafe(filepath.Join(srcEtcDir, "group"))
+	if err != nil {
+		return err
+	}
+	nssData, _, err := readAccountFileSafe(filepath.Join(srcEtcDir, "nsswitch.conf"))
+	if err != nil {
+		return err
+	}
+	outPw, outGr, outNss, err := backend.RenderAccountFiles(pwData, grData, nssData, user, host)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(dstEtcDir, "passwd"), outPw); err != nil {
+		return fmt.Errorf("syncing passwd: %w", err)
+	}
+	if err := writeAtomic(filepath.Join(dstEtcDir, "group"), outGr); err != nil {
+		return fmt.Errorf("syncing group: %w", err)
+	}
+	if err := writeAtomic(filepath.Join(dstEtcDir, "nsswitch.conf"), outNss); err != nil {
 		return fmt.Errorf("syncing nsswitch.conf: %w", err)
 	}
 	return nil
@@ -360,31 +411,49 @@ func readAccountFileSafe(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
+// NormalizeNsswitchConf normalizes /etc/nsswitch.conf so MSYS2 resolves
+// accounts exclusively from /etc/passwd and /etc/group without leaking host
+// Windows accounts or groups, while keeping db_home pinned for fallback safety.
+func NormalizeNsswitchConf(content []byte) []byte {
+	return normalizeNsswitch(content)
+}
+
 func normalizeNsswitch(content []byte) []byte {
+	const defaultNss = "passwd: files\ngroup: files\ndb_enum: files\ndb_home: /home/user\n"
 	if len(content) == 0 {
-		return []byte("passwd: files db\ngroup: files db\ndb_enum: cache builtin\ndb_home: /home/user\n")
+		return []byte(defaultNss)
 	}
 	text := strings.ReplaceAll(string(content), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
-	replaced := false
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	want := []struct {
+		key  string
+		line string
+		seen bool
+	}{
+		{"passwd:", "passwd: files", false},
+		{"group:", "group: files", false},
+		{"db_enum:", "db_enum: files", false},
+		{"db_home:", "db_home: /home/user", false},
+	}
 	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "db_home:") {
-			lines[i] = "db_home: /home/user"
-			replaced = true
+		trimmed := strings.TrimSpace(line)
+		for j := range want {
+			if strings.HasPrefix(trimmed, want[j].key) {
+				lines[i] = want[j].line
+				want[j].seen = true
+				break
+			}
 		}
 	}
-	if !replaced {
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = append(lines[:len(lines)-1], "db_home: /home/user", "")
-		} else {
-			lines = append(lines, "db_home: /home/user")
+	for _, w := range want {
+		if !w.seen {
+			lines = append(lines, w.line)
 		}
 	}
-	out := strings.Join(lines, "\n")
-	if !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return []byte(out)
+	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
 func writeAtomic(dest string, data []byte) error {

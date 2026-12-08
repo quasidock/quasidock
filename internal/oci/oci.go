@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Media types
@@ -186,6 +187,7 @@ type Build struct {
 type AppConfig struct {
 	FormatVersion int                `json:"-"`
 	Rootfs        Rootfs             `json:"rootfs,omitempty"`
+	User          string             `json:"user,omitempty"`
 	DataLayer     string             `json:"dataLayer,omitempty"`
 	Labels        map[string]string  `json:"labels,omitempty"`
 	UnsetEnv      []string           `json:"unsetEnv,omitempty"`
@@ -274,6 +276,9 @@ func ParseConfig(what, configType string, data []byte) (*AppConfig, error) {
 	}
 	if cfg.Rootfs != "" && cfg.FormatVersion < 5 {
 		return nil, fmt.Errorf("%s: rootfs requires a v5 app config", what)
+	}
+	if cfg.User != "" && cfg.FormatVersion < 5 {
+		return nil, fmt.Errorf("%s: user requires a v5 app config", what)
 	}
 	if cfg.FormatVersion < 4 && (cfg.DataLayer != "" || len(cfg.Labels) != 0 || len(cfg.UnsetEnv) != 0) {
 		return nil, fmt.Errorf("%s: dataLayer, labels and unsetEnv require a v4 app config", what)
@@ -759,6 +764,27 @@ func ValidateConfig(what string, c *AppConfig) error {
 	return nil
 }
 
+// IsValidPOSIXUser reports whether s is a valid non-empty Docker/POSIX
+// [user|uid][:group|gid] specification without control characters or whitespace.
+func IsValidPOSIXUser(s string) bool {
+	if s == "" || strings.ContainsAny(s, "\x00\r\n") {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	userPart, groupPart, hasGroup := strings.Cut(s, ":")
+	if userPart == "" {
+		return false
+	}
+	if hasGroup && strings.Contains(groupPart, ":") {
+		return false
+	}
+	return true
+}
+
 func ValidateEntryPoints(what string, c *AppConfig, aliases []string) error {
 	if c.Rootfs != "" {
 		if c.Rootfs != RootfsMSYS2 {
@@ -769,6 +795,14 @@ func ValidateEntryPoints(what string, c *AppConfig, aliases []string) error {
 		}
 		if c.Permissions.Sandbox == SandboxAppContainer {
 			return fmt.Errorf("%s: appcontainer sandbox is unsupported with rootfs %q", what, c.Rootfs)
+		}
+	}
+	if c.User != "" {
+		if c.Rootfs != RootfsMSYS2 {
+			return fmt.Errorf("%s: user is only supported with rootfs %q", what, RootfsMSYS2)
+		}
+		if !IsValidPOSIXUser(c.User) {
+			return fmt.Errorf("%s: invalid user %q; expected user[:group] or uid[:gid]", what, c.User)
 		}
 	}
 	dataWorkdir := c.FormatVersion >= 4 && isValidAnchoredPath(c.Workdir, Anchors{App: true, Data: true}, true) && !strings.ContainsRune(c.Workdir, 0)

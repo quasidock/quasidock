@@ -609,15 +609,17 @@ func launchContainer(
 	}
 
 	dataDir := created.DataDir
+	containerDir := ctx.Store.ContainerDir(created.ID)
 	var rootfsTable *rootfs.MountTable
 	if cfg.Rootfs == oci.RootfsMSYS2 {
-		rootfsTable, err = buildRootfsMountTable(ctx.Store.ContainerDir(created.ID), img.DeployDir, dataDir, created.Mounts)
+		removeExecUserRoots(containerDir)
+		rootfsTable, err = buildRootfsMountTable(containerDir, img.DeployDir, dataDir, created.Mounts)
 		if err != nil {
 			return 1, false, err
 		}
 		if err := rootfs.EnsureRoot(rootfs.PrepareOptions{
 			DeployDir:    img.DeployDir,
-			ContainerDir: ctx.Store.ContainerDir(created.ID),
+			ContainerDir: containerDir,
 			DataDir:      dataDir,
 			Table:        rootfsTable,
 		}); err != nil {
@@ -639,14 +641,39 @@ func launchContainer(
 	if err != nil {
 		return 1, false, err
 	}
+	var activeUser rootfs.ResolvedUser
+	var hostIdentity rootfs.HostIdentity
+	var identityBackend rootfs.IdentityBackend
+	var accountWatcher *rootfs.AccountWatcher
 	if rootfsTable != nil {
+		effectiveUserSpec := created.RunSpec.User
+		if effectiveUserSpec == "" {
+			effectiveUserSpec = cfg.User
+		}
+		identityBackend = rootfs.DefaultIdentityBackend()
+		hostIdentity, err = rootfs.CurrentHostIdentity(0)
+		if err != nil {
+			return 1, false, fmt.Errorf("reading Windows token identity: %w", err)
+		}
+		activeUser, err = rootfs.ResolveUserFromEtc(rootfsTable.EtcSource(), effectiveUserSpec)
+		if err != nil {
+			return 1, false, err
+		}
 		if err := rootfs.FinalizeStart(rootfs.PrepareOptions{
 			DeployDir:    img.DeployDir,
-			ContainerDir: ctx.Store.ContainerDir(created.ID),
+			ContainerDir: containerDir,
 			DataDir:      dataDir,
 			Table:        rootfsTable,
+			User:         &activeUser,
+			Host:         hostIdentity,
+			Backend:      identityBackend,
 		}); err != nil {
 			return 1, false, err
+		}
+		if aw, awErr := rootfs.StartAccountWatcher(rootfsTable.EtcSource()); awErr == nil {
+			aw.Register(filepath.Join(containerDir, "root", "etc"), effectiveUserSpec, activeUser, hostIdentity, identityBackend)
+			accountWatcher = aw
+			defer accountWatcher.Close()
 		}
 	}
 	profile := environment.NewProfile(dataDir)
@@ -803,6 +830,7 @@ func launchContainer(
 	if rootfsTable != nil {
 		environment.Set(&appEnv, "MSYS2_PATH_TYPE", "inherit")
 		environment.Set(&appEnv, "CHERE_INVOKING", "1")
+		applyIdentityEnv(&appEnv, activeUser, rootfsTable, identityBackend, false)
 	}
 	for i, r := range rt.own {
 		alias := rt.aliases[i]
@@ -1280,8 +1308,12 @@ func launchContainer(
 	live := &execRuntime{
 		primary: hProcess, job: job, token: token, security: security, mitigations: mitigations,
 		env: envVars, cwd: cwd, systemRoot: systemRoot, placeholders: placeholders,
-		rootfsTable: rootfsTable,
-		links:       links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
+		rootfsTable:  rootfsTable,
+		containerDir: containerDir, deployDir: img.DeployDir, dataDir: dataDir,
+		containerMounts: append([]mounts.Mount(nil), created.Mounts...),
+		activeUser:      activeUser, hostIdentity: hostIdentity, identityBackend: identityBackend,
+		accountWatcher: accountWatcher,
+		links:          links, baseEnv: baseEnv, explicitEnv: settings.Env, sourceName: created.Name,
 		terminal: terminal,
 	}
 	live.network = runNetwork

@@ -151,6 +151,7 @@ type Stage struct {
 	Build   []string          `json:"build,omitempty"`
 	Shell   Shell             `json:"shell,omitempty"`
 	Workdir string            `json:"workdir,omitempty"`
+	User    string            `json:"user,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Network bool              `json:"network,omitempty"`
 	Vendor  *Vendor           `json:"vendor,omitempty"`
@@ -185,6 +186,7 @@ func (l LayerKind) Format() format.Format {
 
 type Recipe struct {
 	Rootfs        oci.Rootfs        `json:"rootfs,omitempty"`
+	User          string            `json:"user,omitempty"`
 	Workdir       string            `json:"workdir,omitempty"`
 	ID            string            `json:"id"`
 	Version       string            `json:"version"`
@@ -237,21 +239,22 @@ func (r Recipe) AppConfig(from map[string]oci.Runtime, build *oci.Build) (*oci.A
 	return &oci.AppConfig{
 		FormatVersion: formatVersion,
 		Rootfs:        r.Rootfs,
+		User:          r.User,
 		Workdir:       r.Workdir,
 		ID:            r.ID,
-		Version:     r.Version,
-		Name:        r.Name,
-		Summary:     r.Summary,
-		Homepage:    r.Homepage,
-		License:     r.License,
-		Entrypoint:  []string(r.Entrypoint),
-		Cmd:         r.Cmd,
-		Path:        p,
-		Env:         r.Env,
-		Permissions: r.Permissions,
-		Registry:    r.Registry,
-		From:        from,
-		Build:       b,
+		Version:       r.Version,
+		Name:          r.Name,
+		Summary:       r.Summary,
+		Homepage:      r.Homepage,
+		License:       r.License,
+		Entrypoint:    []string(r.Entrypoint),
+		Cmd:           r.Cmd,
+		Path:          p,
+		Env:           r.Env,
+		Permissions:   r.Permissions,
+		Registry:      r.Registry,
+		From:          from,
+		Build:         b,
 	}, nil
 }
 
@@ -385,11 +388,19 @@ func validateStages(fileName string, stages []Stage) error {
 		if len(m.Sources) == 0 && len(m.Build) == 0 {
 			return fmt.Errorf("%s: stage %s has neither sources nor build commands", fileName, m.Name)
 		}
-		if len(m.Build) == 0 && (m.Network || len(m.Env) > 0 || m.Workdir != "") {
-			return fmt.Errorf("%s: stage %s sets \"network\", \"env\" or \"workdir\", which only apply to build commands", fileName, m.Name)
+		if len(m.Build) == 0 && (m.Network || len(m.Env) > 0 || m.Workdir != "" || m.User != "") {
+			return fmt.Errorf("%s: stage %s sets \"network\", \"env\", \"workdir\" or \"user\", which only apply to build commands", fileName, m.Name)
 		}
 		if m.Shell != "" && m.Shell != ShellSh && m.Shell != ShellCmd && m.Shell != ShellMSYS2 {
 			return fmt.Errorf("%s: stage %s has unknown shell %q", fileName, m.Name, m.Shell)
+		}
+		if m.User != "" {
+			if m.Shell != ShellMSYS2 {
+				return fmt.Errorf("%s: stage %s sets \"user\", which requires \"shell\": \"msys2\"", fileName, m.Name)
+			}
+			if !oci.IsValidPOSIXUser(m.User) {
+				return fmt.Errorf("%s: stage %s has invalid user %q", fileName, m.Name, m.User)
+			}
 		}
 		if m.Workdir != "" && !oci.IsSafePOSIXPath(m.Workdir) && !oci.IsSafeRelPath(m.Workdir) {
 			return fmt.Errorf("%s: stage %s workdir %q must be a safe POSIX or relative path", fileName, m.Name, m.Workdir)

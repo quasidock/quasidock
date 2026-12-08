@@ -42,34 +42,10 @@ func stripMSYS2HostFiles(t *tree.Tree) {
 	}
 }
 
-// NormalizeNsswitchConf ensures db_home is pinned to /home/user so container
-// processes see a consistent home path across hosts and account names.
+// NormalizeNsswitchConf normalizes /etc/nsswitch.conf so MSYS2 resolves
+// accounts from /etc/passwd and /etc/group without leaking host accounts.
 func NormalizeNsswitchConf(content []byte) []byte {
-	if len(content) == 0 {
-		return []byte("passwd: files db\ngroup: files db\ndb_enum: cache builtin\ndb_home: /home/user\n")
-	}
-	text := strings.ReplaceAll(string(content), "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	replaced := false
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "db_home:") {
-			lines[i] = "db_home: /home/user"
-			replaced = true
-		}
-	}
-	if !replaced {
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = append(lines[:len(lines)-1], "db_home: /home/user", "")
-		} else {
-			lines = append(lines, "db_home: /home/user")
-		}
-	}
-	out := strings.Join(lines, "\n")
-	if !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	return []byte(out)
+	return rootfs.NormalizeNsswitchConf(content)
 }
 
 func prepareMSYS2DataLayer(ctx *context.Context, recipePath string, appTree *tree.Tree) (*tree.Tree, oci.Descriptor, error) {
@@ -79,6 +55,51 @@ func prepareMSYS2DataLayer(ctx *context.Context, recipePath string, appTree *tre
 	}
 	if !appTree.IsFile("usr/bin/msys-2.0.dll") {
 		return nil, oci.Descriptor{}, fmt.Errorf("%s: rootfs \"msys2\" requires usr/bin/msys-2.0.dll in the app tree", recipePath)
+	}
+
+	// Ensure POSIX account management shims exist in the image unless already provided.
+	for _, shim := range rootfs.AccountShims() {
+		if appTree.IsFile(shim.RelPath) {
+			continue
+		}
+		if err := appTree.AddFile(shim.RelPath, tree.Content{
+			Kind: tree.ContentBytes,
+			Data: []byte(shim.Content),
+		}); err != nil {
+			return nil, oci.Descriptor{}, fmt.Errorf("%s: installing %s: %w", recipePath, shim.RelPath, err)
+		}
+	}
+
+	// Seed default /etc/passwd and /etc/group if absent, and strip any host
+	// Windows SIDs so built OCI layers remain deterministic and host-independent.
+	existingPasswd, hasPasswd, err := appTree.ReadBytes("etc/passwd")
+	if err != nil {
+		return nil, oci.Descriptor{}, fmt.Errorf("%s: reading etc/passwd: %w", recipePath, err)
+	}
+	passwdBytes := rootfs.DefaultPasswd()
+	if hasPasswd {
+		passwdBytes = rootfs.StripHostSIDsFromPasswd(existingPasswd)
+	}
+	if err := appTree.AddFile("etc/passwd", tree.Content{
+		Kind: tree.ContentBytes,
+		Data: passwdBytes,
+	}); err != nil {
+		return nil, oci.Descriptor{}, fmt.Errorf("%s: setting etc/passwd: %w", recipePath, err)
+	}
+
+	existingGroup, hasGroup, err := appTree.ReadBytes("etc/group")
+	if err != nil {
+		return nil, oci.Descriptor{}, fmt.Errorf("%s: reading etc/group: %w", recipePath, err)
+	}
+	groupBytes := rootfs.DefaultGroup()
+	if hasGroup {
+		groupBytes = rootfs.StripHostSIDsFromGroup(existingGroup)
+	}
+	if err := appTree.AddFile("etc/group", tree.Content{
+		Kind: tree.ContentBytes,
+		Data: groupBytes,
+	}); err != nil {
+		return nil, oci.Descriptor{}, fmt.Errorf("%s: setting etc/group: %w", recipePath, err)
 	}
 
 	existingNss, _, err := appTree.ReadBytes("etc/nsswitch.conf")
@@ -94,19 +115,21 @@ func prepareMSYS2DataLayer(ctx *context.Context, recipePath string, appTree *tre
 	}
 
 	dataTree := tree.New()
-	etcTree, err := appTree.ExtractSubtree("etc", "posix/etc")
-	if err != nil {
-		return nil, oci.Descriptor{}, fmt.Errorf("%s: splitting etc/: %w", recipePath, err)
-	}
-	if err := dataTree.AddTree(etcTree, ""); err != nil {
-		return nil, oci.Descriptor{}, err
-	}
-	varTree, err := appTree.ExtractSubtree("var", "posix/var")
-	if err != nil {
-		return nil, oci.Descriptor{}, fmt.Errorf("%s: splitting var/: %w", recipePath, err)
-	}
-	if err := dataTree.AddTree(varTree, ""); err != nil {
-		return nil, oci.Descriptor{}, err
+	for _, sub := range []struct {
+		src, dst string
+	}{
+		{"etc", "posix/etc"},
+		{"var", "posix/var"},
+		{"root", "posix/root"},
+		{"home", "posix/home"},
+	} {
+		extracted, err := appTree.ExtractSubtree(sub.src, sub.dst)
+		if err != nil {
+			return nil, oci.Descriptor{}, fmt.Errorf("%s: splitting %s/: %w", recipePath, sub.src, err)
+		}
+		if err := dataTree.AddTree(extracted, ""); err != nil {
+			return nil, oci.Descriptor{}, err
+		}
 	}
 
 	// Ensure standard writable runtime directories exist in the seed so fresh
@@ -114,7 +137,9 @@ func prepareMSYS2DataLayer(ctx *context.Context, recipePath string, appTree *tre
 	for _, dir := range []string{
 		"posix/etc",
 		"posix/var",
+		"posix/root",
 		"posix/tmp",
+		"posix/home",
 		"posix/home/user",
 		"posix/dev/shm",
 		"posix/dev/mqueue",
@@ -147,14 +172,14 @@ func checkMSYS2Workdir(recipePath string, appTree, dataTree *tree.Tree, workdir 
 	}
 	if strings.HasPrefix(workdir, "/") {
 		clean := path.Clean(workdir)
-		if clean == "/" || clean == "/tmp" || clean == "/home" || clean == "/home/user" || clean == "/etc" || clean == "/var" || clean == "/dev/shm" || clean == "/dev/mqueue" {
+		if clean == "/" || clean == "/tmp" || clean == "/home" || clean == "/home/user" || clean == "/etc" || clean == "/var" || clean == "/root" || clean == "/dev/shm" || clean == "/dev/mqueue" {
 			return nil
 		}
 		if strings.HasPrefix(clean, "/home/user/") {
 			return nil
 		}
 		rel := strings.TrimPrefix(clean, "/")
-		if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/var/") || strings.HasPrefix(clean, "/tmp/") {
+		if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/var/") || strings.HasPrefix(clean, "/root/") || strings.HasPrefix(clean, "/home/") || strings.HasPrefix(clean, "/tmp/") {
 			if dataTree != nil && dataTree.IsDir("posix/"+rel) {
 				return nil
 			}
@@ -203,7 +228,7 @@ func checkMSYS2Command(appTree, dataTree *tree.Tree, placeholders oci.Placeholde
 		}
 		return false
 	}
-	if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/var/") {
+	if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/var/") || strings.HasPrefix(clean, "/root/") || strings.HasPrefix(clean, "/home/") {
 		if checkIn(dataTree, "posix/"+rel) {
 			return nil
 		}
@@ -370,6 +395,7 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 		buildHome,
 		filepath.Join(realPrefix, "etc"),
 		filepath.Join(realPrefix, "var"),
+		filepath.Join(realPrefix, "root"),
 		filepath.Join(realPrefix, "tmp"),
 		filepath.Join(realPrefix, "home", "user"),
 		filepath.Join(realPrefix, "dev", "shm"),
@@ -407,10 +433,24 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	if err := os.WriteFile(filepath.Join(realPrefix, "etc", "fstab"), []byte(fstab), 0o644); err != nil {
 		return fmt.Errorf("stage %s: writing build fstab: %w", m.Name, err)
 	}
-	nssPath := filepath.Join(realPrefix, "etc", "nsswitch.conf")
-	existingNss, _ := os.ReadFile(nssPath)
-	if err := os.WriteFile(nssPath, NormalizeNsswitchConf(existingNss), 0o644); err != nil {
-		return fmt.Errorf("stage %s: writing build nsswitch.conf: %w", m.Name, err)
+	if err := rootfs.EnsureShimsInPrefix(realPrefix); err != nil {
+		return fmt.Errorf("stage %s: %w", m.Name, err)
+	}
+	etcDir := filepath.Join(realPrefix, "etc")
+	if err := rootfs.EnsureDefaultAccountFiles(etcDir); err != nil {
+		return fmt.Errorf("stage %s: %w", m.Name, err)
+	}
+	resolvedUser, err := rootfs.ResolveUserFromEtc(etcDir, m.User)
+	if err != nil {
+		return fmt.Errorf("stage %s: resolving user %q: %w", m.Name, m.User, err)
+	}
+	hostIdentity, err := rootfs.CurrentHostIdentity(0)
+	if err != nil {
+		return fmt.Errorf("stage %s: reading Windows token identity: %w", m.Name, err)
+	}
+	identityBackend := rootfs.DefaultIdentityBackend()
+	if err := rootfs.SyncAccountFilesWithIdentity(etcDir, etcDir, resolvedUser, hostIdentity, identityBackend); err != nil {
+		return fmt.Errorf("stage %s: configuring build user %q: %w", m.Name, m.User, err)
 	}
 
 	var pathDirs []string
@@ -441,6 +481,15 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	environment.Set(&vars, "CHERE_INVOKING", "1")
 	environment.Set(&vars, "SOURCE_DATE_EPOCH", sourceDateEpoch)
 	environment.Set(&vars, "QUASIDOCK_BUILD", "1")
+	identityEnv := identityBackend.EnvVars(resolvedUser, nil)
+	identityKeys := make([]string, 0, len(identityEnv))
+	for k := range identityEnv {
+		identityKeys = append(identityKeys, k)
+	}
+	sort.Strings(identityKeys)
+	for _, k := range identityKeys {
+		environment.Set(&vars, k, identityEnv[k])
+	}
 	if step == stepBuild && !m.Network {
 		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
 			environment.Set(&vars, name, "http://127.0.0.1:9")
@@ -535,6 +584,16 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 func cleanMSYS2BuildPrefix(prefix string) error {
 	_ = win32.UnlinkFile(filepath.Join(prefix, "etc", "fstab"))
 	_ = win32.UnlinkFile(filepath.Join(prefix, "etc", "mtab"))
+	if pwPath := filepath.Join(prefix, "etc", "passwd"); store.Exists(pwPath) {
+		if data, err := os.ReadFile(pwPath); err == nil {
+			_ = os.WriteFile(pwPath, rootfs.StripHostSIDsFromPasswd(data), 0o644)
+		}
+	}
+	if grPath := filepath.Join(prefix, "etc", "group"); store.Exists(grPath) {
+		if data, err := os.ReadFile(grPath); err == nil {
+			_ = os.WriteFile(grPath, rootfs.StripHostSIDsFromGroup(data), 0o644)
+		}
+	}
 
 	symlinks := map[string]string{} // lower rel POSIX path -> target
 	origRel := map[string]string{}  // lower rel POSIX path -> original rel POSIX path

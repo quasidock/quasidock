@@ -17,6 +17,7 @@ import (
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/environment"
+	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
 	"github.com/quasidock/quasidock/internal/rootfs"
@@ -55,6 +56,7 @@ type ExecOptions struct {
 	Container                string
 	Args                     []string
 	Env                      []string
+	User                     string
 	Workdir                  string
 	Detach, Interactive, TTY bool
 }
@@ -64,6 +66,7 @@ type execRequest struct {
 	RunID                    string
 	Args                     []string
 	Env                      map[string]*string
+	User                     string `json:",omitempty"`
 	Workdir                  string
 	Detach, Interactive, TTY bool
 	Terminal                 int          `json:",omitempty"`
@@ -102,6 +105,9 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 	if len(opts.Args) == 0 || opts.Args[0] == "" {
 		return 1, errors.New("exec requires a command")
 	}
+	if strings.ContainsRune(opts.User, 0) {
+		return 1, errors.New("--user must not contain NUL")
+	}
 	env, err := execEnvironment(ctx.Env, opts.Env)
 	if err != nil {
 		return 1, err
@@ -125,7 +131,7 @@ func Exec(ctx *context.Context, opts ExecOptions) (uint32, error) {
 	}
 	request := execRequest{
 		Protocol: execProtocol, RunID: rec.State.RunID, Args: opts.Args, Env: env,
-		Workdir: opts.Workdir, Detach: opts.Detach, Interactive: opts.Interactive, TTY: opts.TTY,
+		User: opts.User, Workdir: opts.Workdir, Detach: opts.Detach, Interactive: opts.Interactive, TTY: opts.TTY,
 	}
 	outputHandle := terminalOutputHandle(ctx.Stdout)
 	input := io.Reader(os.Stdin)
@@ -339,6 +345,16 @@ type execRuntime struct {
 	cwd, systemRoot     string
 	placeholders        oci.Placeholders
 	rootfsTable         *rootfs.MountTable
+	containerDir        string
+	deployDir           string
+	dataDir             string
+	containerMounts     []mounts.Mount
+	activeUser          rootfs.ResolvedUser
+	hostIdentity        rootfs.HostIdentity
+	identityBackend     rootfs.IdentityBackend
+	accountWatcher      *rootfs.AccountWatcher
+	execRootMu          sync.Mutex
+	execRoots           map[string]*rootfs.MountTable
 	connections         map[*execStream]struct{}
 	children            map[*process.Child]struct{}
 }
@@ -417,6 +433,36 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 		}
 	}
 	env := append([]environment.Var(nil), r.env...)
+	effectiveTable := r.rootfsTable
+	if r.rootfsTable != nil && r.accountWatcher != nil {
+		// Ensure any account changes written by earlier commands are synced
+		// before starting a new exec process.
+		r.accountWatcher.SyncAll()
+	}
+	if req.User != "" {
+		if r.rootfsTable == nil {
+			if _, err := resolveContainerUser(req.User); err != nil {
+				return process.SpawnSpec{}, err
+			}
+		} else {
+			execUser, err := rootfs.ResolveUserFromEtc(r.rootfsTable.EtcSource(), req.User)
+			if err != nil {
+				return process.SpawnSpec{}, fmt.Errorf("exec user: %w", err)
+			}
+			backend := r.identityBackend
+			if backend == nil {
+				backend = rootfs.DefaultIdentityBackend()
+			}
+			if !execUser.Equal(r.activeUser) && backend.NeedsIsolatedExecRoot() {
+				effectiveTable, err = r.ensureExecUserRoot(req.User, execUser, backend)
+				if err != nil {
+					return process.SpawnSpec{}, fmt.Errorf("preparing exec user root: %w", err)
+				}
+				rewriteEnvUsrBinPath(&env, r.rootfsTable.RootUsrBin(), effectiveTable.RootUsrBin())
+			}
+			applyIdentityEnv(&env, execUser, effectiveTable, backend, true)
+		}
+	}
 	for name, value := range req.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") || (value != nil && strings.ContainsRune(*value, 0)) {
 			return process.SpawnSpec{}, errors.New("invalid exec environment setting")
@@ -436,7 +482,7 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	cwd := r.cwd
 	if req.Workdir != "" {
 		var err error
-		cwd, err = resolveWorkdirWithRootfs(r.placeholders, r.rootfsTable, r.cwd, req.Workdir)
+		cwd, err = resolveWorkdirWithRootfs(r.placeholders, effectiveTable, r.cwd, req.Workdir)
 		if err != nil {
 			return process.SpawnSpec{}, fmt.Errorf("exec workdir: %w", err)
 		}
@@ -465,12 +511,12 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	// System32 is already part of the effective PATH; an override may remove it.
 	var executable string
 	var ok bool
-	if r.rootfsTable != nil && strings.HasPrefix(name, "/") {
-		executable, ok = findPOSIXCommand(r.rootfsTable, name)
+	if effectiveTable != nil && strings.HasPrefix(name, "/") {
+		executable, ok = findPOSIXCommand(effectiveTable, name)
 	} else {
-		executable, ok = findExecCommand(cwd, name, search, r.rootfsTable != nil)
-		if ok && r.rootfsTable != nil {
-			executable = r.rootfsTable.RewriteUsrBin(executable)
+		executable, ok = findExecCommand(cwd, name, search, effectiveTable != nil)
+		if ok && effectiveTable != nil {
+			executable = effectiveTable.RewriteUsrBin(executable)
 		}
 	}
 	if !ok {
@@ -480,7 +526,7 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 	args := cmd.Args
 	if cmd.Batch {
 		executable = filepath.Join(r.systemRoot, "System32", "cmd.exe")
-	} else if interp, newArgs, ok := resolveShebang(r.rootfsTable, executable, args); ok {
+	} else if interp, newArgs, ok := resolveShebang(effectiveTable, executable, args); ok {
 		executable = interp
 		args = newArgs
 	}
@@ -503,6 +549,48 @@ func (r *execRuntime) command(req execRequest) (process.SpawnSpec, error) {
 		CreationFlags:          win32.CREATE_NEW_PROCESS_GROUP,
 		PreserveConsoleHandler: true,
 	}, nil
+}
+
+func (r *execRuntime) ensureExecUserRoot(userSpec string, user rootfs.ResolvedUser, backend rootfs.IdentityBackend) (*rootfs.MountTable, error) {
+	key := user.RootKey()
+	r.execRootMu.Lock()
+	defer r.execRootMu.Unlock()
+
+	if r.execRoots == nil {
+		r.execRoots = make(map[string]*rootfs.MountTable)
+	}
+	if existing, ok := r.execRoots[key]; ok {
+		if err := rootfs.SyncAccountFilesWithIdentity(existing.EtcSource(), filepath.Join(existing.RootDir, "etc"), user, r.hostIdentity, backend); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+	altRootDir := filepath.Join(r.containerDir, "root-u", key)
+	altTable, err := buildRootfsMountTableWithRoot(altRootDir, r.deployDir, r.dataDir, r.containerMounts)
+	if err != nil {
+		return nil, err
+	}
+	prepOpts := rootfs.PrepareOptions{
+		DeployDir:    r.deployDir,
+		ContainerDir: r.containerDir,
+		RootDir:      altRootDir,
+		DataDir:      r.dataDir,
+		Table:        altTable,
+		User:         &user,
+		Host:         r.hostIdentity,
+		Backend:      backend,
+	}
+	if err := rootfs.EnsureRoot(prepOpts); err != nil {
+		return nil, err
+	}
+	if err := rootfs.FinalizeStart(prepOpts); err != nil {
+		return nil, err
+	}
+	if r.accountWatcher != nil {
+		r.accountWatcher.Register(filepath.Join(altRootDir, "etc"), userSpec, user, r.hostIdentity, backend)
+	}
+	r.execRoots[key] = altTable
+	return altTable, nil
 }
 
 func findExecCommand(cwd, name string, search []string, posix bool) (string, bool) {

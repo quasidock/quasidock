@@ -100,8 +100,11 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      publication: ${{ steps.publication.outputs.run }}
     steps:
       - name: Wait for image publication for this push
+        id: publication
         if: github.repository == 'quasidock/quasidock' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
         timeout-minutes: 180
         env:
@@ -135,10 +138,28 @@ jobs:
               *) echo "Publish images concluded with $conclusion"; exit 1 ;;
             esac
           done
+          artifact=$(gh_retry api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
+            -f name=publishing-result --jq '.artifacts[] | select(.expired == false) | .id')
+          if [ -n "$artifact" ]; then
+            echo "run=$run" >>"$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           submodules: true
+
+      - name: Apply the dependency pins used for publication
+        if: steps.publication.outputs.run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_RUN: ${{ steps.publication.outputs.run }}
+        run: |
+          gh run download "$PUBLISH_RUN" -R "$GITHUB_REPOSITORY" -n publishing-result -D out/publication
+          test -f out/publication/pins.patch
+          if [ -s out/publication/pins.patch ]; then
+            git apply out/publication/pins.patch
+          fi
 
       - name: The published recipes' pins, on the registry
         run: bash scripts/check-pins.sh
@@ -196,6 +217,10 @@ jobs:
   published:
     needs: [groups, pins]
     name: published (${{ matrix.group }})
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -207,6 +232,19 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+
+      - name: Apply the dependency pins used for publication
+        if: needs.pins.outputs.publication != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_RUN: ${{ needs.pins.outputs.publication }}
+        run: |
+          gh run download "$PUBLISH_RUN" -R "$GITHUB_REPOSITORY" -n publishing-result -D out/publication
+          test -f out/publication/pins.patch
+          if [ -s out/publication/pins.patch ]; then
+            git apply out/publication/pins.patch
+          fi
 
       - uses: actions/setup-go@v6
         with:

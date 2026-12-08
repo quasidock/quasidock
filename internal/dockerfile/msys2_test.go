@@ -229,3 +229,75 @@ COPY index.php /var/www/html/index.php
 		t.Fatalf("expected inherited workdir /var/www/html, got %q", r.Workdir)
 	}
 }
+
+func TestCompileMSYS2UserDirectiveAndInheritance(t *testing.T) {
+	dir := t.TempDir()
+	df := filepath.Join(dir, "Dockerfile")
+	src := `FROM msys2-minimal AS base
+ARG APP_USER=appuser
+RUN useradd -m $APP_USER
+USER $APP_USER:staff
+RUN whoami > /home/appuser/who.txt
+
+FROM base AS child
+COPY --chown=www-data:www-data hello.txt /home/appuser/hello.txt
+RUN id > /home/appuser/id.txt
+USER 1001:1001
+CMD ["id"]
+`
+	res, err := CompileMSYS2([]byte(src), MSYS2Options{
+		Context:     dir,
+		Dockerfile:  df,
+		ID:          "user-app",
+		ResolveBase: fakeMSYS2Resolver(t),
+	})
+	if err != nil {
+		t.Fatalf("CompileMSYS2: %v", err)
+	}
+	r := res.Recipe
+	if r.User != "1001:1001" {
+		t.Fatalf("final recipe User = %q, want 1001:1001", r.User)
+	}
+	// Base unit should have first RUN as default ("") and second RUN as "appuser:staff".
+	if len(r.Builds) != 1 {
+		t.Fatalf("expected 1 build unit, got %d", len(r.Builds))
+	}
+	var baseRuns []recipe.Stage
+	for _, st := range r.Builds[0].Stages {
+		if st.Shell == recipe.ShellMSYS2 {
+			baseRuns = append(baseRuns, st)
+		}
+	}
+	if len(baseRuns) != 2 || baseRuns[0].User != "" || baseRuns[1].User != "appuser:staff" {
+		t.Fatalf("unexpected base run users: %+v", baseRuns)
+	}
+	// Child stage inherits "appuser:staff" for its RUN before switching to "1001:1001".
+	var childRuns []recipe.Stage
+	for _, st := range r.Stages {
+		if st.Shell == recipe.ShellMSYS2 {
+			childRuns = append(childRuns, st)
+		}
+	}
+	if len(childRuns) != 1 || childRuns[0].User != "appuser:staff" {
+		t.Fatalf("unexpected child run users: %+v", childRuns)
+	}
+
+	// Invalid USER syntax fails compilation.
+	badSrc := "FROM msys2-minimal\nUSER :1000\nCMD [\"id\"]\n"
+	if _, err := CompileMSYS2([]byte(badSrc), MSYS2Options{Context: dir, Dockerfile: df, ResolveBase: fakeMSYS2Resolver(t)}); err == nil {
+		t.Fatal("expected invalid USER :1000 to fail compilation")
+	}
+
+	// USER in FROM scratch is noted and ignored without failing schema validation.
+	scratchSrc := "FROM msys2-base AS b\nRUN echo x > /app.exe\nFROM scratch\nCOPY --from=b /app.exe /app.exe\nUSER 1000\nENTRYPOINT [\"/app.exe\"]\n"
+	scratchRes, err := CompileMSYS2([]byte(scratchSrc), MSYS2Options{Context: dir, Dockerfile: df, ResolveBase: fakeMSYS2Resolver(t)})
+	if err != nil {
+		t.Fatalf("scratch USER should warn and succeed: %v", err)
+	}
+	if scratchRes.Recipe.User != "" {
+		t.Fatalf("scratch recipe should not carry User, got %q", scratchRes.Recipe.User)
+	}
+	if !strings.Contains(strings.Join(scratchRes.Notes, "\n"), "USER 1000 ignored") {
+		t.Fatalf("expected scratch USER ignore note, got %v", scratchRes.Notes)
+	}
+}
