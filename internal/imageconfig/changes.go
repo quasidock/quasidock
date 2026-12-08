@@ -109,8 +109,20 @@ func applyChange(cfg *oci.AppConfig, change string) error {
 			}
 			cfg.Labels[pair.Key] = value
 		}
+	case *instructions.UserCommand:
+		if cfg.Rootfs != oci.RootfsMSYS2 {
+			return fmt.Errorf("USER is only supported for MSYS2 rootfs images")
+		}
+		value, err := literal(c.User)
+		if err != nil {
+			return err
+		}
+		if !oci.IsValidPOSIXUser(value) {
+			return fmt.Errorf("invalid USER %q; expected user[:group] or uid[:gid]", value)
+		}
+		cfg.User = value
 	default:
-		return fmt.Errorf("unsupported instruction %s; supported: CMD, ENTRYPOINT, ENV, WORKDIR, LABEL", strings.ToUpper(node.Value))
+		return fmt.Errorf("unsupported instruction %s; supported: CMD, ENTRYPOINT, ENV, WORKDIR, LABEL, USER", strings.ToUpper(node.Value))
 	}
 	return nil
 }

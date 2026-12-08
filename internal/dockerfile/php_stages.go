@@ -189,6 +189,7 @@ func (g *stageGraph) convertPHPStage(st *dockerStage, opts Options, compiled map
 		}
 		base.Config.Entrypoint, base.Config.Cmd = composer.Config.Entrypoint, composer.Config.Cmd
 		base.Config.Workdir = composer.Config.Workdir
+		base.Config.User = composer.Config.User
 		base.Config.Env = maps.Clone(base.Config.Env)
 		if base.Config.Env == nil {
 			base.Config.Env = map[string]string{}

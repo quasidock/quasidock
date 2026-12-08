@@ -552,6 +552,106 @@ func TestNetworksWithUnavailableAndMockHCN(t *testing.T) {
 	}
 }
 
+func TestDockerAPIMSYS2UserConfig(t *testing.T) {
+	env := startTestServer(t, nil)
+
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	for _, f := range []struct{ name, body string }{
+		{"usr/bin/msys-2.0.dll", "dll"},
+		{"usr/bin/bash.exe", "bash"},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o755, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(f.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	layerDesc, err := env.store.PutBlob(archive.Bytes(), oci.MediaTypeLayerTar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := oci.AppConfig{
+		FormatVersion: 5,
+		Rootfs:        oci.RootfsMSYS2,
+		User:          "www-data",
+		ID:            "msys-api-app",
+		Version:       "1.0",
+		Entrypoint:    []string{"/usr/bin/bash"},
+		Path:          []string{"usr/bin"},
+		Permissions:   oci.Permissions{Sandbox: oci.SandboxLow},
+	}
+	cfgBytes, err := oci.ToJSON(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDesc, err := env.store.PutBlob(cfgBytes, oci.MediaTypeConfigV5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := oci.Manifest{
+		SchemaVersion: 2,
+		MediaType:     oci.MediaTypeManifest,
+		Config:        cfgDesc,
+		Layers:        []oci.Descriptor{layerDesc},
+	}
+	mBytes, err := oci.ToJSON(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mDesc, err := env.store.PutBlob(mBytes, oci.MediaTypeManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.RegisterImage(store.Ref{ID: cfg.ID, Version: cfg.Version, Manifest: mDesc.Digest}, env.reg.Host()+"/quasidock/msys-api-app:1.0", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Image inspect exposes Config.User.
+	resp, data := env.doJSON(http.MethodGet, "/v1.47/images/msys-api-app/json", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"User":"www-data"`) {
+		t.Fatalf("GET /images/msys-api-app/json = %d %s", resp.StatusCode, data)
+	}
+
+	// Container create inherits image User when omitted.
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/create?name=u-default", map[string]any{
+		"Image": "msys-api-app",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create default user = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/containers/u-default/json", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"User":"www-data"`) {
+		t.Fatalf("inspect default user = %d %s", resp.StatusCode, data)
+	}
+
+	// Container create accepts explicit POSIX User override.
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/create?name=u-override", map[string]any{
+		"Image": "msys-api-app",
+		"User":  "1001:50",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create override user = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/containers/u-override/json", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"User":"1001:50"`) {
+		t.Fatalf("inspect override user = %d %s", resp.StatusCode, data)
+	}
+
+	// Invalid POSIX user syntax is rejected on create.
+	resp, _ = env.doJSON(http.MethodPost, "/v1.47/containers/create?name=u-bad", map[string]any{
+		"Image": "msys-api-app",
+		"User":  ":1000",
+	})
+	if resp.StatusCode == http.StatusCreated {
+		t.Fatal("expected invalid POSIX user ':1000' to be rejected")
+	}
+}
+
 // Keep unused imports check clean if helper builds are added later.
 var (
 	_ = exec.Command

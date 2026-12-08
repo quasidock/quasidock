@@ -160,6 +160,7 @@ func SanitizeImageID(name string) string {
 type msys2StageState struct {
 	phpTools       map[string]int // Stage index that introduced each PHP-family tool.
 	rootfs         oci.Rootfs
+	user           string
 	workdir        string // Always clean POSIX path ("/" or "/app")
 	workdirTouched bool
 	args           map[string]string
@@ -200,6 +201,7 @@ func compileMSYS2Stage(
 		parent := compiled[st.parent]
 		s.phpTools = maps.Clone(parent.phpTools)
 		s.rootfs = parent.rootfs
+		s.user = parent.user
 		s.workdir = parent.workdir
 		s.env = maps.Clone(parent.env)
 		s.pathDirs = append([]string(nil), parent.pathDirs...)
@@ -231,6 +233,7 @@ func compileMSYS2Stage(
 			*notes = append(*notes, base.Note)
 		}
 		s.rootfs = base.Rootfs
+		s.user = base.Config.User
 		if base.Config.Workdir != "" && strings.HasPrefix(base.Config.Workdir, "/") {
 			s.workdir = path.Clean(base.Config.Workdir)
 		}
@@ -446,6 +449,7 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		s.addStage("run", recipe.Stage{
 			Shell:   recipe.ShellMSYS2,
 			Workdir: s.workdir,
+			User:    s.user,
 			Env:     stageEnv,
 			Network: true,
 			Build:   []string{script},
@@ -475,7 +479,18 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		return nil
 
 	case *instructions.UserCommand:
-		*notes = append(*notes, fmt.Sprintf("note: %s:%d: USER %s ignored (Quasidock runs containers as the current Windows user)", s.opts.Dockerfile, inst.node.StartLine, c.User))
+		userVal, err := s.expand(c.User)
+		if err != nil {
+			return err
+		}
+		if s.rootfs != oci.RootfsMSYS2 {
+			*notes = append(*notes, fmt.Sprintf("note: %s:%d: USER %s ignored (FROM scratch runs as the current Windows user)", s.opts.Dockerfile, inst.node.StartLine, userVal))
+			return nil
+		}
+		if !oci.IsValidPOSIXUser(userVal) {
+			return fmt.Errorf("invalid USER %q; expected user[:group] or uid[:gid]", userVal)
+		}
+		s.user = userVal
 		return nil
 
 	case *instructions.ExposeCommand, *instructions.LabelCommand, *instructions.VolumeCommand,
@@ -522,6 +537,15 @@ func isDefaultMSYS2Shell(cmd string) bool {
 }
 
 func (s *msys2StageState) applyCopy(graph *stageGraph, st *dockerStage, command *instructions.CopyCommand, node *parser.Node) error {
+	if command.Chown != "" {
+		chownVal, err := s.expand(command.Chown)
+		if err != nil {
+			return err
+		}
+		if !oci.IsValidPOSIXUser(chownVal) {
+			return fmt.Errorf("invalid COPY --chown=%q; expected user[:group] or uid[:gid]", chownVal)
+		}
+	}
 	destRaw, err := s.expand(command.DestPath)
 	if err != nil {
 		return err
@@ -751,6 +775,7 @@ func (final *msys2StageState) recipe(id, version string) (*recipe.Recipe, error)
 		ID:      id,
 		Version: version,
 		Rootfs:  final.rootfs,
+		User:    final.user,
 		Workdir: final.finalWorkdir(),
 		Env:     final.finalEnv(),
 		Path:    final.finalPath(),

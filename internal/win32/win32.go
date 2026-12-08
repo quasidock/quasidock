@@ -104,13 +104,18 @@ const (
 	TOKEN_ADJUST_DEFAULT              DWORD = 0x0080
 
 	TokenUser             int32 = 1
+	TokenGroups           int32 = 2
+	TokenPrimaryGroup     int32 = 5
 	TokenIntegrityLevel   int32 = 25
 	TokenIsAppContainer   int32 = 29
 	SecurityImpersonation int32 = 2
 	TokenPrimary          int32 = 1
 
-	SE_GROUP_INTEGRITY DWORD = 0x00000020
-	SE_GROUP_ENABLED   DWORD = 0x00000004
+	SE_GROUP_ENABLED           DWORD = 0x00000004
+	SE_GROUP_USE_FOR_DENY_ONLY DWORD = 0x00000010
+	SE_GROUP_INTEGRITY         DWORD = 0x00000020
+	SE_GROUP_INTEGRITY_ENABLED DWORD = 0x00000040
+	SE_GROUP_LOGON_ID          DWORD = 0xC0000000
 
 	SECURITY_MANDATORY_LOW_RID    DWORD = 0x1000
 	SECURITY_MANDATORY_MEDIUM_RID DWORD = 0x2000
@@ -125,13 +130,13 @@ const (
 	PROTECTED_DACL_SECURITY_INFORMATION DWORD  = 0x80000000
 	SE_DACL_PROTECTED                   uint16 = 0x1000
 	SYSTEM_MANDATORY_LABEL_NO_WRITE_UP  DWORD  = 0x1
-	ACCESS_ALLOWED_ACE_TYPE            uint8 = 0x0
-	ACCESS_DENIED_ACE_TYPE             uint8 = 0x1
-	SYSTEM_MANDATORY_LABEL_ACE_TYPE    uint8 = 0x11
-	OBJECT_INHERIT_ACE                 uint8 = 0x1
-	CONTAINER_INHERIT_ACE              uint8 = 0x2
-	INHERITED_ACE                      uint8 = 0x10
-	ACL_REVISION                       DWORD = 2
+	ACCESS_ALLOWED_ACE_TYPE             uint8  = 0x0
+	ACCESS_DENIED_ACE_TYPE              uint8  = 0x1
+	SYSTEM_MANDATORY_LABEL_ACE_TYPE     uint8  = 0x11
+	OBJECT_INHERIT_ACE                  uint8  = 0x1
+	CONTAINER_INHERIT_ACE               uint8  = 0x2
+	INHERITED_ACE                       uint8  = 0x10
+	ACL_REVISION                        DWORD  = 2
 
 	SE_FILE_OBJECT   int32 = 1
 	SE_REGISTRY_KEY  int32 = 4
@@ -354,6 +359,15 @@ type TOKEN_MANDATORY_LABEL struct {
 
 type TOKEN_USER struct {
 	User SID_AND_ATTRIBUTES
+}
+
+type TOKEN_PRIMARY_GROUP struct {
+	PrimaryGroup PSID
+}
+
+type TOKEN_GROUPS struct {
+	GroupCount DWORD
+	Groups     [1]SID_AND_ATTRIBUTES
 }
 
 type ACL struct {

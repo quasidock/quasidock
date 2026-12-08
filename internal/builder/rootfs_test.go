@@ -178,10 +178,13 @@ func TestBuildMSYS2RootfsFromTarZst(t *testing.T) {
 	if !strings.Contains(string(nss), "db_home: /home/user") {
 		t.Fatalf("nsswitch.conf missing db_home: /home/user:\n%s", string(nss))
 	}
-	// Standard writable dirs + seeded files must exist in DataLayer.
+	// Standard writable dirs + seeded account files + shims must exist.
 	for _, want := range []string{
 		"posix/etc/hosts",
+		"posix/etc/passwd",
+		"posix/etc/group",
 		"posix/var/lib/pacman/local/marker",
+		"posix/root",
 		"posix/tmp",
 		"posix/home/user",
 		"posix/dev/shm",
@@ -190,6 +193,14 @@ func TestBuildMSYS2RootfsFromTarZst(t *testing.T) {
 		if !store.Exists(filepath.Join(dataDir, filepath.FromSlash(want))) {
 			t.Fatalf("missing %s in data layer", want)
 		}
+	}
+	for _, shim := range []string{"usr/bin/useradd", "usr/bin/groupadd", "usr/bin/adduser", "usr/bin/addgroup", "usr/bin/usermod", "usr/bin/userdel", "usr/bin/groupdel", "usr/sbin/nologin"} {
+		if !store.Exists(filepath.Join(appDir, filepath.FromSlash(shim))) {
+			t.Fatalf("missing %s shim in app layer", shim)
+		}
+	}
+	if !strings.Contains(string(nss), "passwd: files") || !strings.Contains(string(nss), "db_enum: files") {
+		t.Fatalf("nsswitch.conf missing files-only settings:\n%s", string(nss))
 	}
 }
 
@@ -225,6 +236,8 @@ func TestCleanMSYS2BuildPrefixMaterializesSymlinks(t *testing.T) {
 	prefix := t.TempDir()
 	for rel, body := range map[string]string{
 		"etc/fstab":               "temp-fstab",
+		"etc/passwd":              "root:x:0:0:root,S-1-5-21-1-2-3-1002:/root:/usr/bin/bash\n",
+		"etc/group":               "root:S-1-5-21-1-2-3-513:0:\n",
 		"usr/bin/gawk.exe":        "gawk-binary",
 		"usr/local/bin/phar.phar": "#!/usr/local/bin/php\n",
 		"usr/share/real/a.txt":    "hello",
@@ -252,6 +265,12 @@ func TestCleanMSYS2BuildPrefixMaterializesSymlinks(t *testing.T) {
 
 	if store.Exists(filepath.Join(prefix, "etc", "fstab")) {
 		t.Fatal("etc/fstab should be removed")
+	}
+	if pw, err := os.ReadFile(filepath.Join(prefix, "etc", "passwd")); err != nil || strings.Contains(string(pw), "S-1-5-") {
+		t.Fatalf("cleanMSYS2BuildPrefix leaked SID in etc/passwd: %q (%v)", string(pw), err)
+	}
+	if gr, err := os.ReadFile(filepath.Join(prefix, "etc", "group")); err != nil || strings.Contains(string(gr), "S-1-5-") || !strings.Contains(string(gr), "root:x:0:") {
+		t.Fatalf("cleanMSYS2BuildPrefix leaked SID in etc/group: %q (%v)", string(gr), err)
 	}
 	if store.Exists(filepath.Join(prefix, "var", "run", "gpg.sock")) {
 		t.Fatal("Cygwin socket should be removed")

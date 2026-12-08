@@ -28,7 +28,7 @@ func sampleRecipe(t *testing.T, id string, pins ...string) Recipe {
 
 func TestSelectAffectedRecipes(t *testing.T) {
 	old := "sha256:" + strings.Repeat("a", 64)
-	tools, err := Parse("tools.json", []byte(`{"id":"tools","version":"1","stages":[{"sources":[{"path":"shared/build scripts"}]}]}`))
+	tools, err := Parse("tools.json", []byte(`{"id":"tools","version":"1","rootfs":"msys2","stages":[{"sources":[{"path":"shared/build scripts"}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +59,8 @@ func TestSelectAffectedRecipes(t *testing.T) {
 		{"path boundary", []string{"recipes/shared-other/code.c"}, nil},
 		{"reviewed pin patch", []string{"recipes/app.json"}, nil},
 		{"pin patch and input", []string{"recipes/app.json", "recipes/shared/code.c"}, []string{"app", "child"}},
+		{"MSYS2 account support", []string{"internal/builder/rootfs.go", "internal/rootfs/shims.go"}, []string{"app", "child", "tools"}},
+		{"MSYS2 runtime only", []string{"internal/rootfs/watch.go"}, nil},
 		{"docs and toolchain", []string{"README.md", "go.mod", "internal/builder/builder.go"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -141,6 +141,7 @@ C:/.../containers/<id>/root/usr/bin          /usr/bin     ntfs binary,posix=0,no
 C:/.../containers/<id>/root/usr/bin          /bin         ntfs binary,posix=0,noacl 0 0
 C:/.../containers/<id>/data/posix/etc        /etc         ntfs binary,posix=0,noacl 0 0
 C:/.../containers/<id>/data/posix/var        /var         ntfs binary,posix=0,noacl 0 0
+C:/.../containers/<id>/data/posix/root       /root        ntfs binary,posix=0,noacl 0 0
 C:/.../containers/<id>/data/posix/tmp        /tmp         ntfs binary,posix=0,noacl 0 0
 C:/.../containers/<id>/data/posix/home       /home        ntfs binary,posix=0,noacl 0 0
 C:/.../containers/<id>/data/home             /home/user   ntfs binary,posix=0,noacl 0 0
@@ -166,8 +167,8 @@ D:/pgdata                                    /var/lib/postgresql/data  ntfs bina
 as `\040`. Targets that contain whitespace are rejected. (MSYS2's two-field form
 accepts them, but has no place for the mount options.)
 
-**Budget.** The table holds 64 entries. The fixed lines above use 10, which
-leaves 54 for volumes and the parents they need. `create` rejects a container
+**Budget.** The table holds 64 entries. The fixed lines above use 11, which
+leaves 53 for volumes and the parents they need. `create` rejects a container
 whose mounts exceed the budget. `start` checks again before it writes `fstab`,
 because some parents depend on the deployed image. Nothing may rely on the
 runtime to report overflow.
@@ -194,28 +195,48 @@ A `rootfs` image also accepts an absolute POSIX mount target, such as
   `/opt`), it mounts the first missing directory instead.
 - **Rejected targets.** `/`, `/usr/bin`, `/bin`, `/proc`, `/dev` and anything
   below them, and any target that collides with a fixed mount, except `/etc`,
-  `/var`, `/tmp` and `/home/user`, where the volume replaces the fixed line.
+  `/var`, `/root`, `/tmp` and `/home/user`, where the volume replaces the fixed line.
   `${data}` itself is also rejected, because it would hide `data\posix`.
 
 Existing `${data}/<subpath>` mounts keep their junctions. One inside
 `${data}/home` also gets an `fstab` line, but `find ~` does not descend into it.
 
-### Account files
+### Account files and virtual users
 
 The runtime ignores the mounted `/etc` for `passwd`, `group` and
-`nsswitch.conf`. On every start, before launch, quasidock copies those three
-files from `data\posix\etc` to `root\etc`:
+`nsswitch.conf`. Built MSYS2 images seed standard POSIX `/etc/passwd` and
+`/etc/group` defaults (`root`, `daemon`, `bin`, `sys`, `www-data`, `nobody`,
+plus standard groups) alongside POSIX account management shims (`useradd`,
+`adduser`, `groupadd`, `addgroup`, `usermod`, `userdel`, `groupdel`, `nologin`)
+in `/usr/bin` (and `/usr/sbin/nologin`). Missing shims are also populated in
+`root\usr\bin` for pre-existing images.
 
-- A file missing in `data` is removed from `root\etc`.
+On start (and during MSYS2 `RUN` build stages), Quasidock resolves the active
+Docker/POSIX user spec (`--user` / `USER` / default `root`) against
+`data\posix\etc\{passwd,group}` and projects it through `rootfs.IdentityBackend`
+(`StockPasswdBackend` today):
+
+- `data\posix\etc\passwd` and `data\posix\etc\group` stay host-independent and
+  never contain Windows SIDs (build cleanup strips any build-time SIDs before
+  layer capture).
+- `root\etc\passwd` and `root\etc\group` bind the current Windows token's user
+  SID, primary group SID, and available enabled supplementary group SIDs onto
+  the active POSIX user/group entries.
+- `root\etc\nsswitch.conf` uses `passwd: files`, `group: files`, and
+  `db_enum: files` so `id`, `whoami`, `getent`, and `chown` stay isolated from
+  host Windows accounts and groups.
+- `HOME`, `USER`, `LOGNAME`, `USERNAME`, and `SHELL` default to the resolved
+  user's profile (overridable by image `ENV` and `-e`).
+- An IOCP `AccountWatcher` monitors `/etc` (`data\posix\etc` or a replacement
+  mount) so runtime `useradd`/`usermod`/`groupadd` edits re-sync immediately to
+  `root\etc` and any active `exec -u` alt-roots.
+- `exec -u` with a different user on stock MSYS2 prepares a cached isolated
+  root under `containers\<id>\root-u\<key>` (excluded from `system df` and
+  cleaned up on start/`rm`) so PID 1's identity never races with the exec user.
+  A future patched `msys-2.0.dll` can replace `StockPasswdBackend` behind
+  `IdentityBackend` with `NeedsIsolatedExecRoot() == false`.
 - The sources are container-controlled, so they are opened without following
   reparse points and have a size limit.
-- `nsswitch.conf` is always written with `db_home: /home/user`. The image's seed
-  carries the same line, so both copies agree.
-
-Changes made in a running container, including replacing a file, take effect on
-its next start. `docs/` must say so. That covers the case that matters for
-Dockerfile conversion: an account added at build time must resolve for `chown`
-and `getent` at run time.
 
 Making `root\etc` a junction to `data\posix\etc` also works and needs no copy.
 It was rejected because it makes `fstab` container-writable. A package script
@@ -223,21 +244,22 @@ that rewrites `/etc/fstab` would silently remove the mounts for the next POSIX
 process tree. quasidock would also write `fstab` into a directory the container
 controls.
 
-### Seeding `/etc` and `/var`
+### Seeding `/etc`, `/var`, `/root`, and `/home`
 
 The image's `DataLayer` is the only seed. For a `rootfs` image, `build` moves
-`etc/` and `var/` out of the app layer into a data layer as `posix/etc` and
-`posix/var`. Nothing is copied from `deploy` when a container is created.
+`etc/`, `var/`, `root/`, and `home/` out of the app layer into a data layer as
+`posix/etc`, `posix/var`, `posix/root`, and `posix/home`. Nothing is copied from
+`deploy` when a container is created.
 
 - **Deletions stay deleted.** `commit` already replaces the whole data layer, so
   a file deleted from `/etc` and committed is absent from the next container.
   Filling in missing files from the app layer would bring it back.
 - **No new seeding code.** `SeedContainerData`, `ContainerDiff` and
   `DataExclusions` already share that seed. A fresh container shows no
-  differences, and mounts over `/etc` or `/var` are respected.
-- **Runtime directories.** `build` adds empty `posix/tmp`, `posix/home/user`,
-  `posix/dev/shm` and `posix/dev/mqueue` directories to the same seed. Start
-  recreates any that are missing.
+  differences, and mounts over `/etc`, `/var`, or `/root` are respected.
+- **Runtime directories.** `build` adds empty `posix/root`, `posix/tmp`,
+  `posix/home`, `posix/home/user`, `posix/dev/shm` and `posix/dev/mqueue`
+  directories to the same seed. Start recreates any that are missing.
 
 `build` also drops files that would mislead or fail in a container:
 `etc/fstab`, `etc/fstab.d`, and `etc/post-install/*.post`. The last create

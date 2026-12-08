@@ -20,6 +20,14 @@ func TestChanges(t *testing.T) {
 	if err := ApplyChanges("test image", &cfg, []string{`ENTRYPOINT ["app.exe"]`}); err != nil || len(cfg.Cmd) != 0 {
 		t.Fatalf("entrypoint did not clear cmd: %+v %v", cfg, err)
 	}
+
+	msysCfg := oci.AppConfig{FormatVersion: 5, Rootfs: oci.RootfsMSYS2, ID: "msys-fixture", Version: "1", Entrypoint: []string{"/usr/bin/bash"}}
+	if err := ApplyChanges("msys image", &msysCfg, []string{"USER www-data:staff"}); err != nil {
+		t.Fatalf("MSYS2 USER change: %v", err)
+	}
+	if msysCfg.User != "www-data:staff" {
+		t.Fatalf("msysCfg.User = %q, want www-data:staff", msysCfg.User)
+	}
 }
 
 func TestInvalidChanges(t *testing.T) {

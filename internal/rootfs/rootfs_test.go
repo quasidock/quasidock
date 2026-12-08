@@ -71,7 +71,7 @@ func TestNormalizePOSIXTarget(t *testing.T) {
 	}
 }
 
-func TestCreateMountBudget54Pass55Fail(t *testing.T) {
+func TestCreateMountBudget53Pass54Fail(t *testing.T) {
 	makeSpecs := func(n int) []mounts.Spec {
 		specs := make([]mounts.Spec, n)
 		for i := range n {
@@ -84,17 +84,21 @@ func TestCreateMountBudget54Pass55Fail(t *testing.T) {
 		return specs
 	}
 
-	if _, err := NormalizeCreateMounts(makeSpecs(54)); err != nil {
-		t.Fatalf("54 volumes should fit in 64-entry budget: %v", err)
+	maxExtra := MaxMounts - FixedMountCount
+	if _, err := NormalizeCreateMounts(makeSpecs(maxExtra)); err != nil {
+		t.Fatalf("%d volumes should fit in 64-entry budget: %v", maxExtra, err)
 	}
-	if _, err := NormalizeCreateMounts(makeSpecs(55)); err == nil {
-		t.Fatal("55 volumes should exceed 64-entry budget")
+	if _, err := NormalizeCreateMounts(makeSpecs(maxExtra + 1)); err == nil {
+		t.Fatalf("%d volumes should exceed 64-entry budget", maxExtra+1)
 	}
 
-	// Replacing a fixed mount (/etc) consumes 0 extra slots, so /etc + 54 under /var fits.
-	specs := append(makeSpecs(54), mounts.Spec{Type: "volume", Source: "etcvol", Target: "/etc"})
+	// Replacing a fixed mount (/etc, /root) consumes 0 extra slots, so /etc + /root + maxExtra under /var fits.
+	specs := append(makeSpecs(maxExtra),
+		mounts.Spec{Type: "volume", Source: "etcvol", Target: "/etc"},
+		mounts.Spec{Type: "volume", Source: "rootvol", Target: "/root"},
+	)
 	if _, err := NormalizeCreateMounts(specs); err != nil {
-		t.Fatalf("/etc + 54 volumes should fit: %v", err)
+		t.Fatalf("/etc + /root + %d volumes should fit: %v", maxExtra, err)
 	}
 }
 

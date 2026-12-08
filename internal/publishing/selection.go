@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/quasidock/quasidock/internal/catalog"
+	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/recipe"
 )
 
@@ -225,8 +226,19 @@ func (r Recipe) changedInput(changed []string, prepared string) (string, error) 
 		return "", fmt.Errorf("read local sources in %s: %w", file, err)
 	}
 	stages := slices.Clone(spec.Stages)
+	usesMSYS2 := spec.Rootfs == oci.RootfsMSYS2
 	for _, unit := range spec.Builds {
 		stages = append(stages, unit.Stages...)
+		usesMSYS2 = usesMSYS2 || unit.Rootfs == oci.RootfsMSYS2
+	}
+	if usesMSYS2 || slices.ContainsFunc(stages, func(stage recipe.Stage) bool { return stage.Shell == recipe.ShellMSYS2 }) {
+		for _, name := range changed {
+			// The builder uses these files to run MSYS2 stages and assemble image layers.
+			switch name {
+			case "internal/builder/rootfs.go", "internal/rootfs/fstab.go", "internal/rootfs/shims.go", "internal/rootfs/users.go":
+				return name + " changed", nil
+			}
+		}
 	}
 	baseDir := path.Dir(file)
 	for _, stage := range stages {

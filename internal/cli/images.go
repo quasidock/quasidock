@@ -31,6 +31,7 @@ type inspectedImage struct {
 	Config       struct {
 		Labels     map[string]string
 		UnsetEnv   []string `json:",omitempty"`
+		User       string   `json:",omitempty"`
 		WorkingDir string
 		Entrypoint []string
 		Cmd        []string
@@ -59,6 +60,7 @@ func inspectImage(ctx *context.Context, idx *store.ImageIndex, ref store.Ref) (i
 	out.Default = idx.Defaults[strings.ToLower(ref.ID)] == ref.Manifest
 	out.Config.Entrypoint = append([]string(nil), img.Config.Entrypoint...)
 	out.Config.Cmd = append([]string(nil), img.Config.Cmd...)
+	out.Config.User = img.Config.User
 	out.Config.WorkingDir = img.Config.Workdir
 	out.Config.Env = []string{}
 	for k, v := range img.Config.Env {

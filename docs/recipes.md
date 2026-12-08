@@ -56,6 +56,7 @@ For container run examples and CLI usage, see [README.md](../README.md) or run
 | `path` | No | String array of directories added to `PATH` when this image runs or provides `from`/`sdk` tools. Defaults to `["."]`. |
 | `env` | No | Map of environment variables set for the image and downstream builds; values support placeholders. |
 | `workdir` | No | `/`-separated directory relative to the app root, used for all container launches and restarts. Must exist in the built app. Requires app config v3; omission preserves existing behavior and v2 output. |
+| `user` | No | Default POSIX user (`user[:group]` or `uid[:gid]`) for `"rootfs": "msys2"` images (defaults to `root` / `0:0`). Also supported per `shell: "msys2"` build stage. Requires app config v5. |
 | `permissions` | No | Sandbox, network, filesystem, host, and service permissions object. |
 | `registry` | No | Array of `HKCU\Software\...` subkeys persisted per container (for example `"Software\\JavaSoft\\Prefs\\net\\sourceforge\\plantuml"`). Excludes `Software` itself, `Classes`, `Microsoft`, `Policies`, `Wow6432Node`, `AppDataLow`, and `quasidock`, and keys must not overlap. |
 | `from` | No | Map `{ "<alias>": "<image-ref>@sha256:..." }` of pinned base images shipped as lower OCI layers with the app. Single-level only: `from` images cannot declare `from` images of their own. |
