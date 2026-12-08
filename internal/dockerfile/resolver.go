@@ -128,3 +128,30 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 	}
 	return check(info.Target.Ref.Host+"/"+info.Target.Ref.Repository+"@"+info.ManifestDigest, *info.Config)
 }
+
+// ResolveExact reads just the image config. Convert records a fully qualified
+// manifest pin and leaves pulling the executable layers to the build.
+func (r ImageResolver) ResolveExact(ref string) (MSYS2Base, error) {
+	ctx := r.Context
+	reg := ctx.Env[remote.RegistryVar]
+	target, err := remote.Resolve(reg, ref)
+	if err != nil {
+		return MSYS2Base{}, err
+	}
+	var cfg oci.AppConfig
+	var digest string
+	if local, err := ctx.Store.ResolveLocalImage(reg, ref); err == nil {
+		img, err := ctx.Store.ReadImage(local.ID, local.Manifest)
+		if err != nil {
+			return MSYS2Base{}, err
+		}
+		digest, cfg = local.Manifest, img.Config
+	} else {
+		info, err := remote.FetchInfo(ctx.Store, reg, ref, ctx.Verbose)
+		if err != nil {
+			return MSYS2Base{}, err
+		}
+		digest, cfg = info.ManifestDigest, *info.Config
+	}
+	return MSYS2Base{Reference: target.Ref.Host + "/" + target.Ref.Repository + "@" + digest, Rootfs: cfg.Rootfs, Config: cfg}, nil
+}

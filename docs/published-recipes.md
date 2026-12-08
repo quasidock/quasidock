@@ -56,10 +56,10 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`7zip`](../recipes/7zip.json) | `26.05` | `7z.exe` | 7-Zip file archiver |
 | [`notepad-plus-plus`](../recipes/notepad-plus-plus.json) | `8.9.8.1` | `notepad++.exe` | Notepad++ source code editor |
 | [`sumatrapdf`](../recipes/sumatrapdf.json) | `3.6.1` | `SumatraPDF-3.6.1-64.exe` | Reader for PDF, EPUB, XPS, DjVu, and CHM |
-| [`php-sdk`](../recipes/php-sdk.json) | `8.5.12-1` | `php.exe` | PHP 8.5 NTS SDK with `dev\quasidock\php-ext.php` (`from: zig`, `busybox`, `node`; `soft` sandbox) |
-| [`php`](../recipes/php.json) | `8.5.12-1` | `php.exe` | PHP 8.5 NTS runtime stripped from `php-sdk` |
-| [`composer`](../recipes/composer.json) | `2.10.3` | `${php}\php.exe ${app}\composer.phar` | Composer PHP dependency manager (`from: php`) |
-| [`kanboard`](../recipes/kanboard.json) | `1.2.57` | `${php}\php.exe ${app}\serve.php` | Kanboard web app (`from: php`, `http` on `8471`, `soft` sandbox; `low` unsupported) |
+| [`msys2`](../recipes/msys2/tags.json) | `base`, `minimal`, `devel` | `bash` | MSYS2 root filesystem streams. PHP builds against `devel`. |
+| [`php`](../recipes/php/tags.json) | `8.5.13`, `8.4.28` | `php` or `php-fpm` | MSYS2 CLI and FPM streams for both minors. `latest` selects 8.5 CLI. FPM exposes FastCGI on port 9000. |
+| [`composer`](../recipes/composer/2.json) | `2.11.3` | `composer` | Composer 2 with PHP 8.5 CLI |
+| [`kanboard`](../recipes/kanboard.json) | `1.2.57-1` | `php /opt/serve.php` | Kanboard on PHP CLI with service `http` on port 8471 |
 | [`java-sdk`](../recipes/java-sdk.json) | `25.0.5_8` | `bin/java.exe` (`javac` in `bin/`) | Eclipse Temurin OpenJDK 25 JDK (`soft` sandbox) |
 | [`java`](../recipes/java.json) | `25.0.5_8` | `bin/java.exe` | Eclipse Temurin OpenJDK 25 JRE |
 | [`maven`](../recipes/maven.json) | `3.10.0` | `${java}\bin\java.exe ... Launcher` | Apache Maven build tool (`from: java-sdk`, `soft` sandbox) |
@@ -97,7 +97,7 @@ Without a command or `--entrypoint`, `quasidock run` executes the image's
 `entrypoint` followed by any default `cmd` (such as `vlc`'s suppression flags).
 Passing `COMMAND [ARG...]` after `IMAGE` looks up another executable in the
 deployed image root, the image's `path` entries (plus those of its `from` base
-images), and `System32` — **unless** `COMMAND` matches the image `id` (or the
+images), and `System32` â€” **unless** `COMMAND` matches the image `id` (or the
 entrypoint executable's stem when `entrypoint` has leading arguments), in which
 case Quasidock keeps `entrypoint` and replaces `cmd` with `[ARG...]`. Using
 `--entrypoint=COMMAND` has the same overriding effect (or preserves a
@@ -114,7 +114,7 @@ quasidock run --rm --entrypoint='${pygobject}\python.exe' gaphor -m gaphor --ver
 ```
 
 Child images reuse shared stacks through `from` base images instead of embedding
-separate copies: `node` backs `prettier`; `php` backs `composer` and `kanboard`;
+separate copies: `node` backs `prettier`;
 `java` backs `pdfbox`, `plantuml`, and `logisim-evolution`; `java-sdk` backs
 `maven`, `gradle`, and `scenebuilder`; `gtk4` (plus `gtk3`, `pygobject`, and
 `mingit` where needed) backs `gnome-text-editor`, `rnote`, `gtk3demo`,
@@ -123,13 +123,7 @@ and `ghostscript` back `texlive`; `perl` and `python` back `postgresql`; `zig`
 backs `zls`; `mingit` backs `vscodium`; and `cmake`, `meson`, `llvm-mingw`, and
 `busybox` back the GTK and Qt SDK images.
 
-Custom extension images can still be composed with `from` and built using the
-published SDKs (`php-sdk` ships `dev\quasidock\php-ext.php` and `zig` for PHP
-extensions loaded via `PHP_INI_SCAN_DIR`, while `postgresql-sdk` ships
-`pg_config` and `pgxs` for `make` and `llvm-mingw`); standalone extension
-images are no longer published separately. Note that `php` bundles a `php.ini`
-with `curl`, `fileinfo`, `gd`, `intl`, `mbstring`, `openssl`, `pdo_sqlite`,
-`sqlite3`, `sodium`, and `zip` enabled.
+PHP's CLI and FPM images ship `phpize` and the `docker-php-ext-*` helpers. They enable curl, fileinfo, GD, Intl, mbstring, OpenSSL, PDO SQLite, SQLite3, sodium, OPcache and Zip. `postgresql-sdk` ships `pg_config` and `pgxs` for PostgreSQL extensions.
 
 Six large toolchain and UI images (`llvm-mingw`, `qt6-sdk-base`, `qt6-sdk`,
 `qt6`, `texlive`, and `vscodium`) set `"layer": "estargz"` so Quasidock can
@@ -141,10 +135,10 @@ pull and materialize files lazily; the rest use gzip-compressed OCI layers. See
 Every `quasidock run` allocates an isolated `containers/<id>/data` directory
 and its own `HKCU` registry hive under `containers/<id>/registry/user.dat`,
 both removed on exit when `--rm` is passed. Images whose environment points to
-`${data}` — `node` (`NPM_CONFIG_PREFIX`), `rust` (`CARGO_HOME`), `go` (`GOPATH`),
+`${data}` â€” `node` (`NPM_CONFIG_PREFIX`), `rust` (`CARGO_HOME`), `go` (`GOPATH`),
 `java` and `java-sdk` (`user.home`), `texlive` (`TEXMFVAR`, `TEXMFCONFIG`,
-`TEXMFHOME`), `kanboard` (`DATA_DIR`, `PLUGINS_DIR`), and `postgresql` (`PGDATA`,
-`PGPASSFILE`) — keep state private to each container unless you reuse a named
+`TEXMFHOME`), and `postgresql` (`PGDATA`,
+`PGPASSFILE`) â€” keep state private to each container unless you reuse a named
 container, bind a host folder (`--mount type=bind`), or mount a named volume
 (`volumes/<name>/data`):
 
@@ -157,8 +151,7 @@ Quote `-v 'pgdata:${data}'` in PowerShell so `${data}` is not expanded before
 `quasidock` receives it. `postgresql` exposes its `postgresql` service on port
 `5432` (consumed by `osm2pgsql` via `uses` / `--port=postgresql=...`), and
 `kanboard` serves `http` on port `8471` (`KANBOARD_LISTEN`, `KANBOARD_URL`).
-Note that `kanboard` refuses to run under `--sandbox=low` because PHP's
-`is_writable()` reports false at low integrity; it defaults to `soft`. See
+To reuse Kanboard data, pass `-v kanboard-data:/var/lib/kanboard` when starting each container. See
 [networking.md](networking.md) and
 [README.md](../README.md#persistent-storage).
 
@@ -266,10 +259,7 @@ release pages and the OSV vulnerability API in batches:
   `Unreachable`.
 - `--all` adds `Current`, `Not checked`, `No advisories listed`, and `OSV has no
   record of these`.
-- `--coverage` verifies `upstream.txt` matches the recipe files (note that
-  `upstream.txt` still contains legacy `php-deps/*` lines from removed PHP
-  extension recipes; `tests/upstream.sh` checks script behavior and recipe
-  coverage).
+- `--coverage` verifies `upstream.txt` matches the recipe files. `tests/upstream.sh` checks script behavior and coverage.
 - `--new-advisories <old> <new>` extracts advisories present in `<new>` that were
   absent in `<old>`.
 

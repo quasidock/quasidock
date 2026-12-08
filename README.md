@@ -8,7 +8,7 @@ Currently it supports Docker-style container lifecycle management (`create`, `ru
 management, filesystem export, named volumes, local directory bind mounts, and Quasidock images for
 `windows/amd64`.
 
-Supported Node.js, Go, Python, PHP CLI, Composer, and Ubuntu/Debian Dockerfiles, including
+Supported Node.js, Go, Python, PHP CLI/FPM, Composer, and Ubuntu/Debian Dockerfiles, including
 multi-stage builds with `COPY --from`, can be
 [converted to native recipes](docs/dockerfile-conversion.md). The Docker Engine
 API and general Docker images are not supported.

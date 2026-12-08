@@ -27,7 +27,7 @@ rust) sdk_commands=(dlltool) ;;
 maven) sdk_commands=(mvn) ;;
 gradle) sdk_commands=(gradle) ;;
 meson) sdk_commands=(meson ninja pkg-config) ;;
-composer) sdk_commands=(composer) ;;
+
 make) sdk_commands=(gmake) ;;
 esac
 for command in "${sdk_commands[@]}"; do
@@ -42,30 +42,24 @@ case " vscodium notepad-plus-plus sumatrapdf gtk3demo scenebuilder qt6 notes " i
     exit
     ;;
 esac
-if [ "$id" = kanboard ]; then
-    port=$((20000 + RANDOM % 20000))
-    cid=$("$cli" run -d --rm --entrypoint=kanboard "$image" --no-browser --listen=127.0.0.1:$port)
-    trap '"$cli" rm -f "$cid" >/dev/null 2>&1 || true; rmdir "$scratch" 2>/dev/null || true' EXIT
-    for _ in $(seq 40); do
-        if curl -fsS -m 5 "http://127.0.0.1:$port/?controller=AuthController&action=login" 2>/dev/null | grep -q 'name="csrf_token"'; then exit 0; fi
-        sleep 0.5
-    done
-    "$cli" logs "$cid"
-    exit 1
-fi
+case $id in
+php|composer)
+    "$cli" tag "$image" "$key"
+    stream=${key#*:}
+    if [ "$id" = composer ]; then stream=composer; fi
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/tests/php/test-family.ps1")" -QuasidockExe "$(cygpath -w "$cli")" -SkipBuild -SkipRebuildCheck -Stream "$stream"
+    exit
+    ;;
+kanboard)
+    KANBOARD_IMAGE="$image" bash "$root/tests/php.sh" "$cli" --kanboard-only
+    exit
+    ;;
+esac
 entrypoint=$id
 case $key in
 msys2 | msys2:*)
     entrypoint=/usr/bin/bash
     args=(--version)
-    ;;
-php:*-fpm)
-    entrypoint=/usr/local/bin/php-fpm
-    args=(-v)
-    ;;
-php:*-cli)
-    entrypoint=/usr/local/bin/php
-    args=(-v)
     ;;
 *)
     case $id in

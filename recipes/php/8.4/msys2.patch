@@ -1,0 +1,336 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -1213,6 +1213,7 @@ AS_CASE([$host_os],
+   [darwin*], [fiber_os="mac"],
+   [aix*|os400*], [fiber_os="aix"],
+   [freebsd*], [fiber_os="freebsd"],
++  [cygwin*|msys*], [fiber_os="msys"],
+   [midipix], [fiber_os="midipix"],
+   [fiber_os="other"]
+ )
+@@ -1248,7 +1249,9 @@ elif test "$fiber_os" = 'freebsd'; then
+       fiber_asm_file="${fiber_asm_file_prefix}_elf_gas"
+       ;;
+   esac
++elif test "$fiber_os" = 'msys'; then
++  fiber_asm="no"
+ elif test "$fiber_os" = 'midipix'; then
+   case $fiber_cpu in
+     i386*)
+       fiber_asm="no"
+@@ -1599,7 +1600,7 @@ AC_PROVIDE_IFELSE([PHP_REQUIRE_CXX], [], [
+   undefine([AC_PROG_CXXCPP])
+   AC_DEFUN([AC_PROG_CXXCPP], [php_prog_cxxcpp=disabled])
+ ])
+-AC_PROG_LIBTOOL
++LT_INIT([win32-dll])
+ 
+ PHP_SET_LIBTOOL_VARIABLE([--silent])
+ 
+@@ -1702,10 +1703,25 @@ PHP_ADD_SOURCES([main/streams], m4_normalize([
+   ]),
+   [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
+ 
+-PHP_ADD_SOURCES([/main],
+-  [internal_functions.c],
+-  [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1],
+-  [sapi])
++AS_CASE([$host_alias], [*cygwin*|*msys*], [
++  LIBPHP_RPATH='$(orig_libdir)'
++  LIBPHP_EXTRA_OBJS='$(PHP_BINARY_OBJS)'
++  PHP_LIBPHP_LINK='$(top_builddir)/libphp.la'
++  PHP_LIBPHP_DEP='$(OVERALL_TARGET)'
++], [
++  PHP_ADD_SOURCES([/main],
++    [internal_functions.c],
++    [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1],
++    [sapi])
++  LIBPHP_RPATH='$(phptempdir)'
++  LIBPHP_EXTRA_OBJS=
++  PHP_LIBPHP_LINK=
++  PHP_LIBPHP_DEP=
++])
++PHP_SUBST([LIBPHP_RPATH])
++PHP_SUBST([LIBPHP_EXTRA_OBJS])
++PHP_SUBST([PHP_LIBPHP_LINK])
++PHP_SUBST([PHP_LIBPHP_DEP])
+ PHP_ADD_SOURCES_X([/main],
+   [internal_functions_cli.c],
+   [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1],
+--- a/build/php.m4
++++ b/build/php.m4
+@@ -818,7 +818,10 @@ AC_DEFUN([PHP_SHARED_MODULE],[
+   install_modules="install-modules"
+   suffix=la
+ 
+-  AS_CASE([$host_alias], [*aix*], [additional_flags="-Wl,-G"])
++  AS_CASE([$host_alias],
++    [*aix*], [additional_flags="-Wl,-G"],
++    [*cygwin*|*msys*], [additional_flags="-no-undefined"]
++  )
+ 
+   if test "x$5" = "xyes"; then
+     PHP_ZEND_EX="$PHP_ZEND_EX \$(phplibdir)/$1.$suffix"
+@@ -830,8 +833,8 @@ AC_DEFUN([PHP_SHARED_MODULE],[
+ \$(phplibdir)/$1.$suffix: $3/$1.$suffix
+ 	\$(LIBTOOL) --tag=ifelse($4,,CC,CXX) --mode=install cp $3/$1.$suffix \$(phplibdir)
+ 
+-$3/$1.$suffix: \$($2) \$(translit($1,a-z_-,A-Z__)_SHARED_DEPENDENCIES)
+-	\$(LIBTOOL) --tag=ifelse($4,,CC,CXX) --mode=link ifelse($4,,[\$(CC)],[\$(CXX)]) -shared \$(COMMON_FLAGS) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(LDFLAGS) $additional_flags -o [\$]@ -export-dynamic -avoid-version -prefer-pic -module -rpath \$(phplibdir) \$(EXTRA_LDFLAGS) \$($2) \$(translit($1,a-z_-,A-Z__)_SHARED_LIBADD)
++$3/$1.$suffix: \$($2) \$(PHP_LIBPHP_DEP) \$(translit($1,a-z_-,A-Z__)_SHARED_DEPENDENCIES)
++	\$(LIBTOOL) --tag=ifelse($4,,CC,CXX) --mode=link ifelse($4,,[\$(CC)],[\$(CXX)]) -shared \$(COMMON_FLAGS) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(LDFLAGS) $additional_flags -o [\$]@ -export-dynamic -avoid-version -prefer-pic -module -rpath \$(phplibdir) \$(EXTRA_LDFLAGS) \$($2) \$(translit($1,a-z_-,A-Z__)_SHARED_LIBADD) \$(PHP_LIBPHP_LINK)
+ 
+ EOF
+ ])
+@@ -1523,6 +1526,10 @@ AS_CASE([$host_alias],
+   [*darwin*], [
+     SHLIB_SUFFIX_NAME=dylib
+     SHLIB_DL_SUFFIX_NAME=so
++  ],
++  [*cygwin*|*msys*], [
++    SHLIB_SUFFIX_NAME=dll.a
++    SHLIB_DL_SUFFIX_NAME=dll
+   ], [
+     SHLIB_SUFFIX_NAME=so
+     SHLIB_DL_SUFFIX_NAME=$SHLIB_SUFFIX_NAME
+--- a/build/Makefile.global
++++ b/build/Makefile.global
+@@ -14,8 +14,8 @@ build-modules: $(PHP_MODULES) $(PHP_ZEND_EX)
+ 
+ build-binaries: $(PHP_BINARIES)
+ 
+-libphp.la: $(PHP_GLOBAL_OBJS) $(PHP_SAPI_OBJS)
+-	$(LIBTOOL) --tag=CC --mode=link $(CC) $(LIBPHP_CFLAGS) $(CFLAGS) $(EXTRA_CFLAGS) -rpath $(phptempdir) $(EXTRA_LDFLAGS) $(LDFLAGS) $(PHP_RPATHS) $(PHP_GLOBAL_OBJS) $(PHP_SAPI_OBJS) $(EXTRA_LIBS) $(ZEND_EXTRA_LIBS) -o $@
++libphp.la: $(PHP_GLOBAL_OBJS) $(PHP_SAPI_OBJS) $(LIBPHP_EXTRA_OBJS)
++	$(LIBTOOL) --tag=CC --mode=link $(CC) $(LIBPHP_CFLAGS) $(CFLAGS) $(EXTRA_CFLAGS) -rpath $(LIBPHP_RPATH) $(filter-out -module,$(EXTRA_LDFLAGS)) $(LDFLAGS) $(PHP_RPATHS) $(PHP_GLOBAL_OBJS) $(PHP_SAPI_OBJS) $(LIBPHP_EXTRA_OBJS) $(EXTRA_LIBS) $(ZEND_EXTRA_LIBS) -o $@
+ 	-@$(LIBTOOL) --tag=CC --mode=install cp $@ $(phptempdir)/$@ >/dev/null 2>&1
+ 
+ libphp.dylib: libphp.la
+@@ -46,7 +46,7 @@ install-modules: build-modules
+ 	@test -d modules && \
+ 	$(mkinstalldirs) $(INSTALL_ROOT)$(EXTENSION_DIR)
+ 	@echo "Installing shared extensions:     $(INSTALL_ROOT)$(EXTENSION_DIR)/"
+-	@rm -f modules/*.la >/dev/null 2>&1
++	@rm -f modules/*.la modules/*.a >/dev/null 2>&1
+ 	@$(INSTALL) modules/* $(INSTALL_ROOT)$(EXTENSION_DIR)
+ 
+ install-headers:
+--- a/sapi/embed/config.m4
++++ b/sapi/embed/config.m4
+@@ -10,12 +10,20 @@ AC_MSG_CHECKING([for embedded SAPI library support])
+ if test "$PHP_EMBED" != "no"; then
+   AS_CASE([$PHP_EMBED],
+     [yes|shared], [
+-      LIBPHP_CFLAGS="-shared"
+       AS_CASE(["$host_alias"], [*darwin*], [
++        LIBPHP_CFLAGS="-shared"
+         SAPI_SHARED="libs/libphp.dylib"
+         PHP_EMBED_TYPE=shared-dylib
+-      ], [PHP_EMBED_TYPE=shared])
+-      INSTALL_IT="\$(mkinstalldirs) \$(INSTALL_ROOT)\$(orig_libdir); \$(INSTALL) -m 0755 $SAPI_SHARED \$(INSTALL_ROOT)\$(orig_libdir)"
++        INSTALL_IT="\$(mkinstalldirs) \$(INSTALL_ROOT)\$(orig_libdir); \$(INSTALL) -m 0755 $SAPI_SHARED \$(INSTALL_ROOT)\$(orig_libdir)"
++      ], [*cygwin*|*msys*], [
++        LIBPHP_CFLAGS="-shared -no-undefined -avoid-version -bindir \$(bindir) -Wl,--export-all-symbols"
++        PHP_EMBED_TYPE=shared
++        INSTALL_IT="\$(mkinstalldirs) \$(INSTALL_ROOT)\$(orig_libdir) \$(INSTALL_ROOT)\$(bindir); \$(LIBTOOL) --tag=CC --mode=install \$(INSTALL) libphp.la \$(INSTALL_ROOT)\$(orig_libdir)/libphp.la"
++      ], [
++        LIBPHP_CFLAGS="-shared"
++        PHP_EMBED_TYPE=shared
++        INSTALL_IT="\$(mkinstalldirs) \$(INSTALL_ROOT)\$(orig_libdir); \$(INSTALL) -m 0755 $SAPI_SHARED \$(INSTALL_ROOT)\$(orig_libdir)"
++      ])
+     ],
+     [static], [
+       LIBPHP_CFLAGS="-static"
+--- a/sapi/cli/config.m4
++++ b/sapi/cli/config.m4
+@@ -27,7 +27,9 @@ if test "$PHP_CLI" != "no"; then
+   PHP_ADD_MAKEFILE_FRAGMENT([$abs_srcdir/sapi/cli/Makefile.frag])
+ 
+   dnl Set filename.
+-  SAPI_CLI_PATH=sapi/cli/php
++  AS_CASE([$host_alias],
++    [*cygwin*|*msys*], [SAPI_CLI_PATH=sapi/cli/php.exe],
++    [SAPI_CLI_PATH=sapi/cli/php])
+ 
+   dnl Select SAPI.
+   PHP_SELECT_SAPI([cli],
+@@ -45,7 +47,10 @@ if test "$PHP_CLI" != "no"; then
+     ],
+     [*darwin*], [
+       BUILD_CLI="\$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(NATIVE_RPATHS) \$(PHP_GLOBAL_OBJS:.lo=.o) \$(PHP_BINARY_OBJS:.lo=.o) \$(PHP_CLI_OBJS:.lo=.o) \$(PHP_FRAMEWORKS) \$(EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_CLI_PATH)"
+-    ], [
++    ],
++    [*cygwin*|*msys*], [
++      BUILD_CLI="\$(LIBTOOL) --tag=CC --mode=link \$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \$(PHP_CLI_OBJS) libphp.la \$(EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_CLI_PATH)"
++    ], [
+       BUILD_CLI="\$(LIBTOOL) --tag=CC --mode=link \$(CC) -export-dynamic \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \$(PHP_GLOBAL_OBJS:.lo=.o) \$(PHP_BINARY_OBJS:.lo=.o) \$(PHP_CLI_OBJS:.lo=.o) \$(EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_CLI_PATH)"
+     ])
+ 
+--- a/sapi/cli/Makefile.frag
++++ b/sapi/cli/Makefile.frag
+@@ -1,6 +1,6 @@
+ cli: $(SAPI_CLI_PATH)
+ 
+-$(SAPI_CLI_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)
++$(SAPI_CLI_PATH): $(PHP_LIBPHP_DEP) $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)
+ 	$(BUILD_CLI)
+ 
+ install-cli: $(SAPI_CLI_PATH)
+--- a/sapi/cgi/config9.m4
++++ b/sapi/cgi/config9.m4
+@@ -22,7 +22,7 @@ if test "$PHP_CGI" != "no"; then
+ 
+   dnl Set filename.
+   AS_CASE([$host_alias],
+-    [*cygwin*], [SAPI_CGI_PATH=sapi/cgi/php-cgi.exe],
++    [*cygwin*|*msys*], [SAPI_CGI_PATH=sapi/cgi/php-cgi.exe],
+     [SAPI_CGI_PATH=sapi/cgi/php-cgi])
+ 
+   dnl Select SAPI.
+@@ -41,7 +41,10 @@ if test "$PHP_CGI" != "no"; then
+     ],
+     [*darwin*], [
+       BUILD_CGI="\$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(NATIVE_RPATHS) \$(PHP_GLOBAL_OBJS:.lo=.o) \$(PHP_BINARY_OBJS:.lo=.o) \$(PHP_FASTCGI_OBJS:.lo=.o) \$(PHP_CGI_OBJS:.lo=.o) \$(PHP_FRAMEWORKS) \$(EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_CGI_PATH)"
+-    ], [
++    ],
++    [*cygwin*|*msys*], [
++      BUILD_CGI="\$(LIBTOOL) --tag=CC --mode=link \$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \$(PHP_FASTCGI_OBJS) \$(PHP_CGI_OBJS) libphp.la \$(EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_CGI_PATH)"
++    ], [
+       BUILD_CGI="\$(LIBTOOL) --tag=CC --mode=link \$(CC) -export-dynamic \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \$(PHP_GLOBAL_OBJS:.lo=.o) \$(PHP_BINARY_OBJS:.lo=.o) \$(PHP_FASTCGI_OBJS:.lo=.o) \$(PHP_CGI_OBJS:.lo=.o) \$(EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_CGI_PATH)"
+     ])
+ 
+--- a/sapi/cgi/Makefile.frag
++++ b/sapi/cgi/Makefile.frag
+@@ -1,6 +1,6 @@
+ cgi: $(SAPI_CGI_PATH)
+ 
+-$(SAPI_CGI_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_FASTCGI_OBJS) $(PHP_CGI_OBJS)
++$(SAPI_CGI_PATH): $(PHP_LIBPHP_DEP) $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_FASTCGI_OBJS) $(PHP_CGI_OBJS)
+ 	$(BUILD_CGI)
+ 
+ install-cgi: $(SAPI_CGI_PATH)
+--- a/sapi/fpm/config.m4
++++ b/sapi/fpm/config.m4
+@@ -520,7 +520,9 @@ if test "$PHP_FPM" != "no"; then
+   ])
+   PHP_ADD_MAKEFILE_FRAGMENT([$abs_srcdir/sapi/fpm/Makefile.frag])
+ 
+-  SAPI_FPM_PATH=sapi/fpm/php-fpm
++  AS_CASE([$host_alias],
++    [*cygwin*|*msys*], [SAPI_FPM_PATH=sapi/fpm/php-fpm.exe],
++    [SAPI_FPM_PATH=sapi/fpm/php-fpm])
+ 
+   AS_VAR_IF([fpm_trace_type],,,
+     [AS_IF([test -f "$abs_srcdir/sapi/fpm/fpm/fpm_trace_$fpm_trace_type.c"],
+@@ -566,7 +568,10 @@ if test "$PHP_FPM" != "no"; then
+     ],
+     [*darwin*], [
+       BUILD_FPM="\$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(NATIVE_RPATHS) \$(PHP_GLOBAL_OBJS:.lo=.o) \$(PHP_BINARY_OBJS:.lo=.o) \$(PHP_FASTCGI_OBJS:.lo=.o) \$(PHP_FPM_OBJS:.lo=.o) \$(PHP_FRAMEWORKS) \$(EXTRA_LIBS) \$(FPM_EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_FPM_PATH)"
+-    ], [
++    ],
++    [*cygwin*|*msys*], [
++      BUILD_FPM="\$(LIBTOOL) --tag=CC --mode=link \$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \$(PHP_FASTCGI_OBJS) \$(PHP_FPM_OBJS) libphp.la \$(EXTRA_LIBS) \$(FPM_EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_FPM_PATH)"
++    ], [
+       BUILD_FPM="\$(LIBTOOL) --tag=CC --mode=link \$(CC) -export-dynamic \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \$(PHP_GLOBAL_OBJS:.lo=.o) \$(PHP_BINARY_OBJS:.lo=.o) \$(PHP_FASTCGI_OBJS:.lo=.o) \$(PHP_FPM_OBJS:.lo=.o) \$(EXTRA_LIBS) \$(FPM_EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) -o \$(SAPI_FPM_PATH)"
+     ])
+ 
+--- a/sapi/fpm/Makefile.frag
++++ b/sapi/fpm/Makefile.frag
+@@ -1,6 +1,6 @@
+ fpm: $(SAPI_FPM_PATH)
+ 
+-$(SAPI_FPM_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_FASTCGI_OBJS) $(PHP_FPM_OBJS)
++$(SAPI_FPM_PATH): $(PHP_LIBPHP_DEP) $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_FASTCGI_OBJS) $(PHP_FPM_OBJS)
+ 	$(BUILD_FPM)
+ 
+ install-fpm: $(SAPI_FPM_PATH)
+--- a/sapi/phpdbg/config.m4
++++ b/sapi/phpdbg/config.m4
+@@ -90,19 +90,28 @@ if test "$PHP_PHPDBG" != "no"; then
+     ]),
+     [$PHP_PHPDBG_CFLAGS])
+ 
+-  BUILD_BINARY="sapi/phpdbg/phpdbg"
++  AS_CASE([$host_alias],
++    [*cygwin*|*msys*], [BUILD_BINARY="sapi/phpdbg/phpdbg.exe"],
++    [BUILD_BINARY="sapi/phpdbg/phpdbg"])
+   BUILD_SHARED="sapi/phpdbg/libphpdbg.la"
+ 
+-  BUILD_PHPDBG="\$(LIBTOOL) --tag=CC --mode=link \
+-        \$(CC) -export-dynamic \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \
+-                \$(PHP_GLOBAL_OBJS:.lo=.o) \
+-                \$(PHP_BINARY_OBJS:.lo=.o) \
+-                \$(PHP_PHPDBG_OBJS:.lo=.o) \
+-                \$(EXTRA_LIBS) \
+-                \$(PHPDBG_EXTRA_LIBS) \
+-                \$(ZEND_EXTRA_LIBS) \
+-                \$(PHP_FRAMEWORKS) \
+-         -o \$(BUILD_BINARY)"
++  AS_CASE([$host_alias],
++    [*cygwin*|*msys*], [
++      BUILD_PHPDBG="\$(LIBTOOL) --tag=CC --mode=link \
++        \$(CC) \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \
++                \$(PHP_PHPDBG_OBJS) libphp.la \$(EXTRA_LIBS) \$(PHPDBG_EXTRA_LIBS) \$(ZEND_EXTRA_LIBS) \$(PHP_FRAMEWORKS) -o \$(BUILD_BINARY)"
++    ], [
++      BUILD_PHPDBG="\$(LIBTOOL) --tag=CC --mode=link \
++        \$(CC) -export-dynamic \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \
++                \$(PHP_GLOBAL_OBJS:.lo=.o) \
++                \$(PHP_BINARY_OBJS:.lo=.o) \
++                \$(PHP_PHPDBG_OBJS:.lo=.o) \
++                \$(EXTRA_LIBS) \
++                \$(PHPDBG_EXTRA_LIBS) \
++                \$(ZEND_EXTRA_LIBS) \
++                \$(PHP_FRAMEWORKS) \
++         -o \$(BUILD_BINARY)"
++    ])
+ 
+   BUILD_PHPDBG_SHARED="\$(LIBTOOL) --tag=CC --mode=link \
+         \$(CC) -shared -Wl,-soname,libphpdbg.so -export-dynamic \$(CFLAGS_CLEAN) \$(EXTRA_CFLAGS) \$(EXTRA_LDFLAGS_PROGRAM) \$(LDFLAGS) \$(PHP_RPATHS) \
+--- a/sapi/phpdbg/Makefile.frag
++++ b/sapi/phpdbg/Makefile.frag
+@@ -5,7 +5,7 @@ phpdbg-shared: $(BUILD_SHARED)
+ $(BUILD_SHARED): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_PHPDBG_OBJS)
+ 	$(BUILD_PHPDBG_SHARED)
+ 
+-$(BUILD_BINARY): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_PHPDBG_OBJS)
++$(BUILD_BINARY): $(PHP_LIBPHP_DEP) $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_PHPDBG_OBJS)
+ 	$(BUILD_PHPDBG)
+ 
+ %.c: %.y
+--- a/scripts/phpize.m4
++++ b/scripts/phpize.m4
+@@ -147,23 +147,32 @@ AC_PROVIDE_IFELSE([PHP_REQUIRE_CXX], [], [
+   undefine([AC_PROG_CXXCPP])
+   AC_DEFUN([AC_PROG_CXXCPP], [php_prog_cxxcpp=disabled])
+ ])
+-AC_PROG_LIBTOOL
++LT_INIT([win32-dll])
+ 
+ all_targets='$(PHP_MODULES) $(PHP_ZEND_EX)'
+ install_targets="install-modules install-headers"
+ CPPFLAGS="$CPPFLAGS -DHAVE_CONFIG_H"
+ CFLAGS_CLEAN='$(CFLAGS) -D_GNU_SOURCE'
+-CXXFLAGS_CLEAN='$(CXXFLAGS)'
++CXXFLAGS_CLEAN='$(CXXFLAGS) -D_GNU_SOURCE'
+ 
+ AS_VAR_IF([prefix], [NONE], [prefix=/usr/local])
+ AS_VAR_IF([exec_prefix], [NONE], [exec_prefix='$(prefix)'])
+ 
+ AS_VAR_IF([cross_compiling], [yes],
+   [AC_CHECK_PROGS([BUILD_CC], [gcc clang c99 c89 cc cl], [none])
+     AC_MSG_CHECKING([for native build C compiler])
+     AC_MSG_RESULT([$BUILD_CC])],
+   [BUILD_CC=$CC])
+ 
++AS_CASE([$host_alias], [*cygwin*|*msys*], [
++  PHP_LIBPHP_LINK="-L${prefix}/lib -lphp"
++  PHP_LIBPHP_DEP=
++], [
++  PHP_LIBPHP_LINK=
++  PHP_LIBPHP_DEP=
++])
++PHP_SUBST([PHP_LIBPHP_LINK])
++PHP_SUBST([PHP_LIBPHP_DEP])
+ PHP_SUBST([PHP_MODULES])
+ PHP_SUBST([PHP_ZEND_EX])
+ PHP_SUBST([all_targets])

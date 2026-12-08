@@ -7,7 +7,7 @@ param(
   [string]$QuasidockExe = '',
   [string]$StoreDir     = '',
   [switch]$SkipBuild,
-  [switch]$SkipLivePacman,
+  [ValidateSet('8.4-cli', '8.4-fpm', '8.5-cli', '8.5-fpm', 'composer')][string]$Stream,
   [switch]$SkipRebuildCheck
 )
 
@@ -36,6 +36,7 @@ function Assert-Ok([string]$Label, [int]$ExitCode, [string]$Output = '') {
 
 function Invoke-QD {
   param([string[]]$ArgsList)
+  $ErrorActionPreference = 'Continue'
   $out = & $QuasidockExe @ArgsList 2>&1 | Out-String
   return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
 }
@@ -167,19 +168,14 @@ function Wait-FastCgiResponse([string]$HostAddr, [int]$Port, [string]$ScriptFile
   throw "FastCGI request failed after $Retries attempts: $lastErr"
 }
 
-try {
-  Write-Host "Using QUASIDOCK_HOME=$env:QUASIDOCK_HOME"
+function Get-FreePort {
+  $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $socket.Start()
+  try { return $socket.LocalEndpoint.Port } finally { $socket.Stop() }
+}
 
-  if (-not $SkipBuild) {
-    foreach ($relPath in @('recipes\msys2\base.json', 'recipes\msys2\devel.json', 'run-msys2\recipes\php-cli.json', 'run-msys2\recipes\php-fpm.json', 'run-msys2\recipes\composer.json')) {
-      $path = Join-Path $repoRoot $relPath
-      Write-Host "Building $relPath ..."
-      $res = Invoke-QD @('build', $path)
-      Assert-Ok "build $relPath" $res.ExitCode $res.Output
-    }
-  }
-
-  # 1. php-cli smoke checks under low sandbox
+function Test-PHPCLI([string]$minor) {
+  $cli = "php:$minor-cli"
   $cliDir = Join-Path $workTemp 'cli-smoke'
   New-Item -ItemType Directory -Force -Path $cliDir | Out-Null
   Write-LFFile (Join-Path $cliDir 'check.sh') @'
@@ -194,9 +190,10 @@ pear version
 pecl version
 test -x /usr/local/bin/phar.phar
 out="$(php -r '
-foreach (["curl", "iconv", "mbstring", "mysqlnd", "openssl", "pdo_sqlite", "Phar", "sodium", "sqlite3", "Zend OPcache"] as $e) {
-    if (!extension_loaded($e)) { fwrite(STDERR, "missing $e\n"); exit(1); }
+foreach (["curl", "fileinfo", "gd", "intl", "zip", "iconv", "mbstring", "mysqlnd", "openssl", "pdo_sqlite", "Phar", "sodium", "sqlite3", "Zend OPcache"] as $e) {
+  if (!extension_loaded($e)) { fwrite(STDERR, "missing $e\n"); exit(1); }
 }
+if (!str_contains(file_get_contents(ini_get("openssl.cafile")), "BEGIN CERTIFICATE")) { fwrite(STDERR, "missing trust bundle\n"); exit(1); }
 if (!is_writable("/tmp")) { fwrite(STDERR, "/tmp not writable\n"); exit(1); }
 if (preg_match("/^[0-7]*$/", "013060") !== 1) { fwrite(STDERR, "preg_match failed\n"); exit(1); }
 if (strlen(sodium_crypto_generichash("quasidock")) !== 32) { fwrite(STDERR, "sodium failed\n"); exit(1); }
@@ -221,23 +218,46 @@ echo "CLI_SMOKE_OK";
 ')"
 test "$out" = "CLI_SMOKE_OK"
 '@
-  $res = Invoke-QD @('run', '--rm', '-v', "${cliDir}:/work", 'php-cli', 'sh', '/work/check.sh')
-  Assert-Ok 'php-cli low-sandbox smoke' $res.ExitCode $res.Output
+  foreach ($sandbox in 'soft','low') {
+    $res = Invoke-QD @('run', '--rm', "--sandbox=$sandbox", '-v', "${cliDir}:/work", $cli, 'sh', '/work/check.sh')
+    Assert-Ok "$cli $sandbox smoke" $res.ExitCode $res.Output
+  }
+  $res = Invoke-QD @('run','--rm','--sandbox=appcontainer',$cli,'php','-v')
+  if ($res.ExitCode -eq 0 -or $res.Output -notmatch '(?i)appcontainer') { throw "unexpected AppContainer response for $cli $($res.Output)" }
 
-  # 2. php-fpm config test + live FastCGI TCP request
-  $res = Invoke-QD @('run', '--rm', 'php-fpm', 'sh', '-c', 'PHP_FPM_LISTEN=127.0.0.1:9000 php-fpm -O -R -t')
+  $extDir = Join-Path $workTemp "php-ext-$minor"
+  Copy-Item "$repoRoot/run-msys2/testdata/dockerfiles/php-ext" $extDir -Recurse
+  Write-LFFile "$extDir/Dockerfile" ((Get-Content -Raw "$extDir/Dockerfile").Replace('php:8.5-cli',$cli))
+  try {
+    $res = Invoke-QD @('build', $extDir)
+    Assert-Ok "Dockerfile build php-ext ($cli)" $res.ExitCode $res.Output
+    $res = Invoke-QD @('run', '--rm', "php-ext-$minor")
+    Assert-Ok 'Dockerfile run php-ext' $res.ExitCode $res.Output
+    if ($res.Output -notmatch '5\.79') {
+      throw "Unexpected php-ext output:`n$($res.Output)"
+    }
+  } finally {
+    [void](Invoke-QD @('rmi', "php-ext-$minor"))
+  }
+
+  & "$PSScriptRoot/test-extension.ps1" -QuasidockExe $QuasidockExe -Minor $minor
+}
+
+function Test-PHPFPM([string]$minor, [string]$version) {
+  $fpm = "php:$minor-fpm"
+  $res = Invoke-QD @('run', '--rm', $fpm, 'sh', '-c', 'PHP_FPM_LISTEN=127.0.0.1:9000 php-fpm -O -R -t')
   Assert-Ok 'php-fpm -O -R -t config test' $res.ExitCode $res.Output
 
   $fpmHtml = Join-Path $workTemp 'fpm-html'
   New-Item -ItemType Directory -Force -Path $fpmHtml | Out-Null
   Write-LFFile (Join-Path $fpmHtml 'index.php') '<?php header("Content-Type: text/plain"); echo "FPM_OK:" . PHP_VERSION . ":" . PHP_SAPI;'
   $fpmName = 'test-php-fpm-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-  $fpmPort = 19123
+  $fpmPort = Get-FreePort
   try {
-    $res = Invoke-QD @('run', '-d', '--name', $fpmName, '-p', "${fpmPort}:fpm", '-v', "${fpmHtml}:/var/www/html", 'php-fpm')
+    $res = Invoke-QD @('run', '-d', '--name', $fpmName, '-p', "${fpmPort}:fpm", '-v', "${fpmHtml}:/var/www/html", $fpm)
     Assert-Ok 'php-fpm detached start' $res.ExitCode $res.Output
     $fcgi = Wait-FastCgiResponse '127.0.0.1' $fpmPort '/var/www/html/index.php'
-    if ($fcgi.Stdout -notmatch 'FPM_OK:8\.5\.13:fpm-fcgi') {
+    if ($fcgi.Stdout -notlike "*FPM_OK:$($version):fpm-fcgi*") {
       throw "Unexpected FastCGI response:`nSTDOUT: $($fcgi.Stdout)`nSTDERR: $($fcgi.Stderr)"
     }
     Write-Host "PASS: php-fpm live FastCGI response ($($fcgi.Stdout.Trim() -replace "`r?`n", ' | '))"
@@ -247,106 +267,86 @@ test "$out" = "CLI_SMOKE_OK"
     [void](Invoke-QD @('rm', '-f', $fpmName))
   }
 
-  # 3. composer checks (bz2, zip, offline install against tests/php/composer)
-  $res = Invoke-QD @('run', '--rm', 'composer', 'composer', '--version')
+  $appDir = Join-Path $workTemp "php-fpm-app-$minor"
+  Copy-Item "$repoRoot/run-msys2/testdata/dockerfiles/php-fpm-app" $appDir -Recurse
+  Write-LFFile "$appDir/Dockerfile" ((Get-Content -Raw "$appDir/Dockerfile").Replace('php:8.5-fpm',$fpm))
+  $appName = 'test-fpm-app-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+  $appPort = Get-FreePort
+  try {
+    $res = Invoke-QD @('build', $appDir)
+    Assert-Ok "Dockerfile build php-fpm-app ($fpm)" $res.ExitCode $res.Output
+    $res = Invoke-QD @('run', '-d', '--name', $appName, '-p', "${appPort}:fpm", "php-fpm-app-$minor")
+    Assert-Ok 'Dockerfile run php-fpm-app detached' $res.ExitCode $res.Output
+    $fcgi = Wait-FastCgiResponse '127.0.0.1' $appPort '/var/www/html/index.php'
+    if ($fcgi.Stdout -notlike "*Hello from PHP-FPM $version (fpm-fcgi)*") {
+      throw "Unexpected php-fpm-app FastCGI response:`nSTDOUT: $($fcgi.Stdout)`nSTDERR: $($fcgi.Stderr)"
+    }
+    Write-Host 'PASS: php-fpm-app live FastCGI response'
+  } finally {
+    [void](Invoke-QD @('rm', '-f', $appName))
+    [void](Invoke-QD @('rmi', "php-fpm-app-$minor"))
+  }
+}
+
+function Test-Composer([string]$version) {
+  $res = Invoke-QD @('run', '--rm', 'composer:2', 'composer', '--version')
   Assert-Ok 'composer --version' $res.ExitCode $res.Output
-  if ($res.Output -notmatch 'Composer version 2\.11\.3') {
+  if ($res.Output -notlike "*Composer version $version*") {
     throw "Unexpected composer --version output:`n$($res.Output)"
   }
 
   $compDir = Join-Path $workTemp 'composer-proj'
   Copy-Item -Recurse -Force (Join-Path $repoRoot 'tests\php\composer') $compDir
   Write-LFFile (Join-Path $compDir 'check_autoload.php') "<?php`nrequire __DIR__ . '/vendor/autoload.php';`necho Quasidock\Hello\Hello::hi() . PHP_EOL;`n"
-  $res = Invoke-QD @('run', '--rm', '-v', "${compDir}:/app", '-w', '/app', 'composer', 'composer', 'install', '--no-interaction', '--no-progress')
+  $res = Invoke-QD @('run', '--rm', '-v', "${compDir}:/app", '-w', '/app', 'composer:2', 'composer', 'install', '--no-interaction', '--no-progress')
   Assert-Ok 'composer offline install' $res.ExitCode $res.Output
-  $res = Invoke-QD @('run', '--rm', '-v', "${compDir}:/app", '-w', '/app', 'composer', 'php', '/app/check_autoload.php')
+  $res = Invoke-QD @('run', '--rm', '-v', "${compDir}:/app", '-w', '/app', 'composer:2', 'php', '/app/check_autoload.php')
   Assert-Ok 'composer autoload check' $res.ExitCode $res.Output
   if ($res.Output -notmatch 'hello from a package Composer installed') {
     throw "Unexpected composer autoload output:`n$($res.Output)"
   }
-  $res = Invoke-QD @('run', '--rm', '-v', "${compDir}:/app", '-w', '/app', 'composer', 'composer', 'run-script', 'which')
+  $res = Invoke-QD @('run', '--rm', '-v', "${compDir}:/app", '-w', '/app', 'composer:2', 'composer', 'run-script', 'which')
   Assert-Ok 'composer run-script which' $res.ExitCode $res.Output
+}
 
-  # 4. Downstream Dockerfile: php-ext (FROM php:8.5-cli + docker-php-ext-install bcmath exif)
-  $extDir = Join-Path $repoRoot 'run-msys2\testdata\dockerfiles\php-ext'
-  try {
-    $res = Invoke-QD @('build', $extDir)
-    Assert-Ok 'Dockerfile build php-ext (FROM php:8.5-cli)' $res.ExitCode $res.Output
-    $res = Invoke-QD @('run', '--rm', 'php-ext')
-    Assert-Ok 'Dockerfile run php-ext' $res.ExitCode $res.Output
-    if ($res.Output -notmatch '5\.79') {
-      throw "Unexpected php-ext output:`n$($res.Output)"
-    }
-  } finally {
-    [void](Invoke-QD @('rmi', 'php-ext'))
-    [void](Invoke-QD @('prune'))
-  }
-
-  # 5. Downstream Dockerfile: php-fpm-app (FROM php:8.5-fpm inheriting fpm:9000)
-  $appDir = Join-Path $repoRoot 'run-msys2\testdata\dockerfiles\php-fpm-app'
-  $appName = 'test-fpm-app-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-  $appPort = 19124
-  try {
-    $res = Invoke-QD @('build', $appDir)
-    Assert-Ok 'Dockerfile build php-fpm-app (FROM php:8.5-fpm)' $res.ExitCode $res.Output
-    $res = Invoke-QD @('run', '-d', '--name', $appName, '-p', "${appPort}:fpm", 'php-fpm-app')
-    Assert-Ok 'Dockerfile run php-fpm-app detached' $res.ExitCode $res.Output
-    $fcgi = Wait-FastCgiResponse '127.0.0.1' $appPort '/var/www/html/index.php'
-    if ($fcgi.Stdout -notmatch 'Hello from PHP-FPM 8\.5\.13 \(fpm-fcgi\)') {
-      throw "Unexpected php-fpm-app FastCGI response:`nSTDOUT: $($fcgi.Stdout)`nSTDERR: $($fcgi.Stderr)"
-    }
-    Write-Host 'PASS: php-fpm-app live FastCGI response'
-  } finally {
-    [void](Invoke-QD @('rm', '-f', $appName))
-    [void](Invoke-QD @('rmi', 'php-fpm-app'))
-    [void](Invoke-QD @('prune'))
-  }
-
-  # 6. Live pacman -Sy smoke check (verify /var/lib/pacman/local has zero conflicts + C++ intl build)
-  if (-not $SkipLivePacman) {
-    $intlDir = Join-Path $workTemp 'test-php-intl'
-    New-Item -ItemType Directory -Force -Path $intlDir | Out-Null
-    Write-LFFile (Join-Path $intlDir 'Dockerfile') @'
-FROM php:8.5-cli
-RUN pacman-key --init && \
-    pacman-key --populate msys2 && \
-    pacman -Sy --noconfirm icu-devel && \
-    docker-php-ext-install -j"$(nproc)" intl && \
-    pacman -Scc --noconfirm
-CMD ["php", "-r", "echo extension_loaded('intl') ? Locale::getPrimaryLanguage('en_US') . PHP_EOL : 'FAIL' . PHP_EOL;"]
-'@
-    try {
-      $res = Invoke-QD @('build', $intlDir)
-      Assert-Ok 'live pacman -Sy icu-devel + docker-php-ext-install intl' $res.ExitCode $res.Output
-      $res = Invoke-QD @('run', '--rm', 'test-php-intl')
-      Assert-Ok 'run test-php-intl' $res.ExitCode $res.Output
-      if ($res.Output -notmatch '\ben\b') {
-        throw "Unexpected intl output:`n$($res.Output)"
-      }
-    } finally {
-      [void](Invoke-QD @('rmi', 'test-php-intl'))
-      [void](Invoke-QD @('prune'))
+try {
+  $phpTags = Get-Content -Raw "$repoRoot/recipes/php/tags.json" | ConvertFrom-Json
+  $composer = Get-Content -Raw "$repoRoot/recipes/composer/2.json" | ConvertFrom-Json
+  if (-not $SkipBuild) {
+    $paths = @('msys2/base.json', 'msys2/devel.json')
+    $paths += @($phpTags.streams | ForEach-Object { 'php/' + $_.recipe })
+    $paths += @('composer/2.json', 'kanboard.json')
+    foreach ($path in $paths) {
+      $res = Invoke-QD @('build', "$repoRoot/recipes/$path")
+      Assert-Ok "build $path" $res.ExitCode $res.Output
     }
   }
+  foreach ($item in $phpTags.streams) {
+    if ($Stream -and $Stream -ne $item.name) { continue }
+    $minor, $sapi = $item.name.Split('-')
+    if ($sapi -eq 'cli') {
+      Test-PHPCLI $minor
+    } else {
+      $php = Get-Content -Raw "$repoRoot/recipes/php/$($item.recipe)" | ConvertFrom-Json
+      Test-PHPFPM $minor $php.env.PHP_VERSION
+    }
+  }
+  if (!$Stream -or $Stream -eq 'composer') { Test-Composer $composer.version }
 
-  # 7. Reproducibility rebuild check on msys2:devel
   if (-not $SkipRebuildCheck) {
-    $develPath = Join-Path $repoRoot 'recipes\msys2\devel.json'
-    $r1 = Invoke-QD @('build', $develPath)
-    Assert-Ok 'msys2:devel digest read' $r1.ExitCode $r1.Output
-    $r2 = Invoke-QD @('build', '--rebuild', $develPath)
-    Assert-Ok 'msys2:devel --rebuild' $r2.ExitCode $r2.Output
-    $m1 = ([regex]::Match($r1.Output, 'manifest (sha256:[0-9a-f]+)')).Groups[1].Value
-    $m2 = ([regex]::Match($r2.Output, 'manifest (sha256:[0-9a-f]+)')).Groups[1].Value
-    if (-not $m1 -or $m1 -ne $m2) {
-      throw "Reproducibility mismatch for msys2:devel: first=$m1 rebuild=$m2"
+    foreach ($rel in (@($phpTags.streams | ForEach-Object { 'php/' + $_.recipe }) + @('composer/2.json','kanboard.json'))) {
+      $path = "$repoRoot/recipes/$rel"
+      $old = Invoke-QD @('build',$path)
+      $new = Invoke-QD @('build','--rebuild',$path)
+      Assert-Ok "baseline $rel" $old.ExitCode $old.Output
+      Assert-Ok "rebuild $rel" $new.ExitCode $new.Output
+      $digest = [regex]::Match($old.Output,'manifest (sha256:[0-9a-f]{64})').Groups[1].Value
+      if (!$digest -or !$new.Output.Contains("manifest $digest")) { throw "Manifest changed rebuilding $rel" }
     }
-    Write-Host "PASS: msys2:devel reproducible manifest ($m1)"
   }
-
-  Write-Host "`nALL PHP FAMILY CHECKS PASSED!"
+  Write-Host 'PHP family checks passed'
 } finally {
-  if (Test-Path $workTemp) {
-    Remove-Item -Recurse -Force $workTemp -ErrorAction SilentlyContinue
+  if ((Resolve-Path -LiteralPath $workTemp).Path -eq $workTemp -and (Split-Path $workTemp -Parent) -eq $env:TEMP) {
+    Remove-Item -LiteralPath $workTemp -Recurse -Force
   }
 }

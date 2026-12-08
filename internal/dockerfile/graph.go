@@ -125,7 +125,7 @@ func parseStageGraph(parsed *parser.Result, opts Options) (*stageGraph, []Diagno
 
 func externalBaseName(base string) bool {
 	switch base {
-	case "node", "golang", "python", "scratch", "ubuntu", "debian":
+	case "node", "golang", "python", "php", "composer", "scratch", "ubuntu", "debian":
 		return true
 	}
 	return false

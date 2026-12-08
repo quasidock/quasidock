@@ -143,3 +143,44 @@ func composerArgumentPaths(args []commandWord) (map[int]string, error) {
 	}
 	return paths, nil
 }
+
+// PHPFamilyReference maps official Docker names to exact Quasidock stream references.
+func PHPFamilyReference(base string) (ref, id string, ok bool) {
+	short := strings.TrimPrefix(strings.TrimPrefix(base, "docker.io/"), "library/")
+	nameTag, digest, pinned := strings.Cut(short, "@")
+	name, tag, tagged := strings.Cut(nameTag, ":")
+	switch name {
+	case "php", "composer":
+	case "php-cli", "php-fpm":
+		if tagged || pinned {
+			return "", "", false
+		}
+		tag, tagged, name = strings.TrimPrefix(name, "php-"), true, "php"
+	default:
+		return "", "", false
+	}
+	ref = name
+	if tagged {
+		tag = StripDistroTagSuffix(tag)
+		if distroTagSuffix.MatchString("-"+tag) && !strings.Contains(tag, "-") {
+			tag = "latest"
+		}
+		ref += ":" + tag
+	}
+	if pinned {
+		ref += "@" + digest
+	}
+	return ref, name, true
+}
+
+var distroTagSuffix = regexp.MustCompile(`-(alpine(?:[0-9]+(?:\.[0-9]+)*)?|slim|trixie|bookworm|bullseye|buster|noble|jammy|focal)$`)
+
+func StripDistroTagSuffix(tag string) string {
+	for {
+		next := distroTagSuffix.ReplaceAllString(tag, "")
+		if next == "" || next == tag {
+			return tag
+		}
+		tag = next
+	}
+}

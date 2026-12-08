@@ -16,7 +16,7 @@
       "name": "base",
       "sources": [
         {
-          "image": "msys2:base@sha256:1e7d7c77d44c49cf1ec888d4fd387e1c9a7cbc961f761fbabfefd00141790604"
+          "image": "msys2:base@sha256:1fbca8711f0d37641ae04f2d7272c336e14424bd3b7786957f1f8c5023fb14ff"
         }
       ]
     },

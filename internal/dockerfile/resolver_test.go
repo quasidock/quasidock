@@ -160,7 +160,7 @@ func TestPHPVersionsAndComposerMetadata(t *testing.T) {
 	}
 	opts := options(t)
 	opts.Tools = map[string]string{"php": "php:8.5.12-10"}
-	result, err := Convert([]byte("FROM composer:2\nRUN composer --version\nCMD [\"php\",\"-v\"]"), opts, resolver)
+	result, err := Convert([]byte("FROM composer:2.10.3\nRUN composer --version\nCMD [\"php\",\"-v\"]"), opts, resolver)
 	if err != nil {
 		t.Fatalf("%v: %v", err, result.Diagnostics)
 	}

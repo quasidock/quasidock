@@ -236,11 +236,7 @@ for run flags and examples.
 
 Containers run at `low` integrity unless the recipe or `--sandbox` selects
 another mode ([sandboxes](../README.md#windows-sandbox-and-quasidock-extensions)).
-Apps that fail under low integrity request `"soft"`, such as
-[kanboard.json](../recipes/kanboard.json) (where PHP reports files as not
-writable at low integrity) and toolchains like `zig`, `rust`, `node`, and SDKs
-(because Windows starts a low-labelled executable at low integrity and labels
-files it writes low). Omitting `sandbox` leaves it out of the image config and
+Toolchains such as `zig`, `rust` and `node` request `"soft"` because Windows starts a low-labelled executable at low integrity and labels the files it writes low. Omitting `sandbox` leaves it out of the image config and
 defaults to `"low"`.
 
 `quasidock pull` runs non-interactively and prints signature status alongside
@@ -254,7 +250,7 @@ An image can explain which sandboxes do not work with `unsupported`:
 "permissions": {
   "sandbox": "soft",
   "unsupported": {
-    "low": "PHP's is_writable() is false for everything at low integrity, so Kanboard says its data can't be written"
+    "low": "this toolchain needs to write medium-integrity executables"
   }
 }
 ```
@@ -679,10 +675,7 @@ Key build mechanics:
 - **Tool commands**: SDK recipes package their own executables in `sdk-bin`,
   listed first in the image's `path`. Zig supplies `cc.exe`, `c++.exe`, `ar.exe`,
   `ranlib.exe`, `rc.exe` and `as.exe`; LLVM supplies the corresponding compiler
-  and binutils commands. Maven, Gradle, Meson and Composer provide `mvn.exe`,
-  `gradle.exe`/`gradle-vendor.exe`, `meson.exe`/`pkg-config.exe`, and
-  `composer.exe`. Rust supplies its `dlltool.exe` driver, PHP's SDK supplies
-  `php-ext.exe`, and GNU Make supplies `gmake.exe`. These are ordinary image
+  and binutils commands. Maven, Gradle and Meson provide `mvn.exe`, `gradle.exe`/`gradle-vendor.exe` and `meson.exe`/`pkg-config.exe`. Rust supplies its `dlltool.exe` driver and GNU Make supplies `gmake.exe`. These are ordinary image
   files built from [launcher.c](../recipes/sdk-tools/launcher.c) and each SDK's
   `commands.h`; they resolve deployed SDK/runtime paths and preserve arguments,
   working directory and child exit status. Quasidock does not interpret these
@@ -1520,41 +1513,11 @@ published image in the `apache` group and runs the suite in the seeded store.
 
 ### PHP
 
-- **[recipes/php-sdk.json](../recipes/php-sdk.json)** (`8.5.12-1`, `"from": {
-  "zig": "...", "busybox": "...", "node": "..." }`) pairs upstream MSVC-built
-  PHP with PHP development headers, `.lib` import libraries, `php.net`
-  dependency `deps/`, and the `php-ext` extension builder under `dev/quasidock/`
-  ([php-ext.php](../recipes/php-sdk/php-ext.php),
-  [config-w32.js](../recipes/php-sdk/config-w32.js),
-  [zig-php.h](../recipes/php-sdk/zig-php.h),
-  [zig-php.c](../recipes/php-sdk/zig-php.c)).
-- **[recipes/php.json](../recipes/php.json)** copies the runtime files from
-  `php-sdk`, strips `/dev`, and ships [recipes/php-sdk/php.ini](../recipes/php-sdk/php.ini)
-  with `extension_dir = "${PHPRC}\ext"`, standard built-in extensions enabled,
-  and `curl.cainfo = "${SSL_CERT_FILE}"` pointing at Quasidock's trusted root
-  certificate bundle (`${roots}`).
+[The PHP matrix](../recipes/php/matrix.json) declares the PHP sources and SHA-256 pins for 8.5 and 8.4. Each minor has a CLI and an FPM recipe generated from [one template](../recipes/php/recipe.json.tmpl). Edit the matrix or template and run `go run ./cmd/quasidock-publish render` to update the concrete recipes. [tags.json](../recipes/php/tags.json) assigns the floating tags. `php:latest` and `php:cli` follow 8.5 CLI, and `php:fpm` follows 8.5 FPM. Historical native image digests remain usable with their original recipes.
 
-`php-ext` builds C extensions with `zig`'s Clang against Microsoft-compiled
-`php8.dll`: `config-w32.js` executes upstream `config.w32` scripts under Node,
-`zig-php.h` aligns MSVC macros, `__vectorcall` (`ZEND_FASTCALL`), and MinGW
-stat/time headers, and `zig-php.c` supplies `__imp_zend_string_equal_val@@16`.
-Extensions built with `php-ext`
-(see [tests/build/php/zprobe.json.in](../tests/build/php/zprobe.json.in))
-are composed into an app recipe's `"from"` alongside `"php"`, using
-`PHP_INI_SCAN_DIR` to load their `conf.d` directories (as in
-[tests/build/php/app.json.in](../tests/build/php/app.json.in) and
-[tests/php/consumer.json.in](../tests/php/consumer.json.in); note that
-[tests/php.sh](../tests/php.sh) retains `consumer.json.in` while commenting out
-the legacy `php-apcu`/`php-xdebug` test harness).
+All four streams build PHP from source on `msys2:devel`. They include `phpize`, `php-config`, PEAR/PECL, `/usr/src/php.tar.xz`, and the Docker PHP source and extension helpers. Build external extensions against the target minor with `phpize`, `./configure` and `make install`, then load the DLL with `docker-php-ext-enable`. The [extension fixture](../tests/build/php/zprobe/config.m4) demonstrates a build with external headers. PHP reads INI fragments in `/usr/local/etc/php/conf.d`. Both curl and OpenSSL read the certificate bundle supplied through `SSL_CERT_FILE`.
 
-- **[recipes/composer.json](../recipes/composer.json)** (`2.10.3`) runs on
-  `"from": { "php": "..." }`.
-- **[recipes/kanboard.json](../recipes/kanboard.json)** (`1.2.57`, `"from": {
-  "php": "..." }`, `"sdk": { "composer": "...", "busybox": "..." }`) serves its
-  app via [serve.php](../recipes/kanboard/serve.php) and
-  [router.php](../recipes/kanboard/router.php) over service `"http"` on port
-  `8471` (`"sandbox": "soft"`, with `"unsupported"` explaining that PHP's
-  `is_writable()` reports false at low integrity), storing data in `${data}`.
+[Composer 2](../recipes/composer/2.json) extends 8.5 CLI. [Kanboard](../recipes/kanboard.json) installs its locked dependencies in a Composer build stage and runs on PHP CLI. It serves `http` on port 8471. Mount a volume at `/var/lib/kanboard` to preserve its SQLite database, uploads and plugins across container recreation.
 
 ### TeX Live
 

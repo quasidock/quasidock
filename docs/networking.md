@@ -260,7 +260,7 @@ where `command` is optional):
   `{ "name": "http", "port": 8471 }` without a `command` field; because
   `command` is omitted, `services.Serves` in
   [`internal/services/services.go`](../internal/services/services.go) matches
-  its default `entrypoint` (`["${php}\\php.exe", "${app}\\serve.php"]`).
+  its default `entrypoint` (`["/usr/local/bin/php", "/opt/serve.php"]`).
 - When an explicit `COMMAND` or `--entrypoint` is supplied to `quasidock run`,
   `services.Serves` matches non-empty `s.Command` against that command, or
   if `s.Command` is empty, requires a single-element `entrypoint` matching it.
@@ -486,8 +486,8 @@ read **`${roots}`**, a PEM file generated on demand by
 | `rust` (`cargo`), `cmake` | curl with Schannel | Windows' stores. Schannel/curl checks revocation strictly: a certificate without a reachable CRL or OCSP responder is rejected |
 | `qt6`, `flameshot`, `notes` | Schannel | Windows' stores |
 | `vlc` | GnuTLS | Windows' stores |
-| `php` | OpenSSL | PHP streams read Windows' stores (`openssl.cafile` unset); PHP curl reads `${roots}` via `curl.cainfo = "${SSL_CERT_FILE}"` in [`php-sdk/php.ini`](../recipes/php-sdk/php.ini) (`SSL_CERT_FILE` set to `${roots}` in [`php.json`](../recipes/php.json)) |
-| `composer` | PHP (`from.php`) | `${roots}` via inherited `SSL_CERT_FILE` before Composer's own bundle |
+| `php` | OpenSSL and curl | `openssl.cafile` and `curl.cainfo` use `SSL_CERT_FILE` from the Quasidock roots bundle |
+| `composer` | PHP | Inherits `SSL_CERT_FILE` from PHP CLI |
 | `postgresql` (`psql`), `osm2pgsql` | OpenSSL (`libpq`) | `sslrootcert` (default `root.crt` in app data), or `${roots}` via `SSL_CERT_FILE=${roots}` when `sslrootcert=system` |
 | `perl` | `IO::Socket::SSL` | `${roots}` via `SSL_CERT_FILE=${roots}` in [`perl.json`](../recipes/perl.json) before `Mozilla::CA` (its recipe omits `network`) |
 | `busybox` (`wget`) | BusyBox's own | Does not verify TLS certificates (its recipe omits `network`) |

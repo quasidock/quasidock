@@ -382,7 +382,7 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 		} else if len(config.Cmd) > 0 {
 			defaultCmd = config.Cmd[0]
 		}
-		if err := checkMSYS2Command(appTree, dataTree, placeholders, "entrypoint runs", defaultCmd); err != nil {
+		if err := checkMSYS2Command(appTree, dataTree, placeholders, config.Path, "entrypoint runs", defaultCmd); err != nil {
 			return nil, err
 		}
 	} else if err := checkCommand(ctx, appTree, placeholders, "entrypoint runs", config.Entrypoint[0]); err != nil {
@@ -391,7 +391,7 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 	for _, s := range config.Permissions.Services {
 		if s.Command != "" {
 			if config.Rootfs == oci.RootfsMSYS2 {
-				if err := checkMSYS2Command(appTree, dataTree, placeholders, fmt.Sprintf("service %s runs", s.Name), s.Command); err != nil {
+				if err := checkMSYS2Command(appTree, dataTree, placeholders, config.Path, fmt.Sprintf("service %s runs", s.Name), s.Command); err != nil {
 					return nil, err
 				}
 			} else if err := checkCommand(ctx, appTree, placeholders, fmt.Sprintf("service %s runs", s.Name), s.Command); err != nil {
@@ -691,9 +691,17 @@ func (b *BuildRoot) keepCache(ctx *context.Context, id string) {
 	_ = store.RenameRetrying(here, kept, 5000)
 }
 
-func (b *BuildRoot) buildStages(ctx *context.Context, sources *Sources, r *recipe.Recipe, recipePath string) (*tree.Tree, error) {
+func (b *BuildRoot) buildStages(ctx *context.Context, sources *Sources, r *recipe.Recipe, recipePath string, vendorDigests map[string]string) (*tree.Tree, error) {
 	prefix := filepath.Join(b.path, "prefix")
 	for _, m := range r.Stages {
+		// A POSIX vendor command needs the tools installed by earlier rootfs stages.
+		if m.Vendor != nil && m.Shell == recipe.ShellMSYS2 {
+			digest, err := b.vendor(ctx, m, recipePath, sources.projects, r.ID+":"+r.Version)
+			if err != nil {
+				return nil, err
+			}
+			vendorDigests[m.Name] = digest
+		}
 		msys2Stage := m.Shell == recipe.ShellMSYS2 || r.Rootfs == oci.RootfsMSYS2
 		sources.prefix = prefix
 		if len(m.Build) > 0 && !msys2Stage {
@@ -750,9 +758,17 @@ const (
 	stepVendor = "vendor"
 )
 
+// POSIX vendor commands need their source directory inside a mounted tree.
+func (b *BuildRoot) vendorDir(m recipe.Stage) string {
+	if m.Shell == recipe.ShellMSYS2 {
+		return filepath.Join(b.path, "msys-tmp", "quasidock-vendor", m.Name)
+	}
+	return filepath.Join(b.path, "src", m.Name)
+}
+
 func (b *BuildRoot) vendor(ctx *context.Context, m recipe.Stage, recipePath string, projects *Snapshots, image string) (string, error) {
 	v := m.Vendor
-	dest := filepath.Join(b.path, "src", m.Name)
+	dest := b.vendorDir(m)
 	if err := unpackSources(ctx, m, recipePath, projects, dest); err != nil {
 		return "", err
 	}

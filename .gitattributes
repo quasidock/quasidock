@@ -11,6 +11,7 @@
 # Test fixtures are compared byte for byte.
 internal/**/testdata/** binary
 tests/osm2pgsql/*.pbf binary
+tests/build/php/zprobe/config.m4 text eol=lf
 
 # Batch files need CRLF line endings: cmd.exe misreads labels without them.
 *.bat text eol=crlf
@@ -28,4 +29,3 @@ internal/winres/testdata/* text eol=lf
 # records each one's hash, so it must have the same bytes on every checkout,
 # a runner's (core.autocrlf=true) too. text=auto leaves a binary file alone.
 recipes/** text=auto eol=lf
-run-msys2/recipes/** text=auto eol=lf

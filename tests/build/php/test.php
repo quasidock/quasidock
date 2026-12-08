@@ -1,5 +1,5 @@
 <?php
-// quasidock's test extension, built with zig, in PHP's official build: prints
+// The phpize test extension for MSYS2 PHP prints
 // one line per check, "ok" or "FAIL", and the fatal-error check last, which
 // ends the script through a bailout (exit code 255).
 function check($name, $got, $want) {
@@ -11,7 +11,7 @@ echo "compiler: ", zprobe_compiler(), "\n";
 check("loaded", extension_loaded("zprobe"), true);
 check("constant", ZPROBE_ANSWER, 42);
 check("loaded by its image's .ini", str_contains((string) php_ini_scanned_files(), "zprobe.ini"), true);
-check("config.w32", zprobe_config(), "hello from config.w32, version info: yes");
+check("phpize", zprobe_config(), "hello from phpize, version info: yes");
 // That it links them; which versions they are moves with PHP's.
 check("libraries PHP has", preg_replace('/\d+(\.\d+)+/', 'N', zprobe_libs()), "zlib N crc 3610a686, from libxml2, OpenSSL N");
 check("repeat", zprobe_repeat("ab", 3), "ab,ab,ab");

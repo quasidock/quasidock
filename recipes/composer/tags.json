@@ -1,0 +1,15 @@
+{
+  "id": "composer",
+  "streams": [
+    {
+      "name": "2",
+      "recipe": "2.json",
+      "tags": [
+        "2",
+        "2.11",
+        "latest"
+      ],
+      "default": true
+    }
+  ]
+}

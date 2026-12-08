@@ -20,6 +20,7 @@ import (
 )
 
 type Options struct {
+	resolveExact                                           func(string) (MSYS2Base, error)
 	Context, Dockerfile, Output, ID, Version, Base, Target string
 	BuildArgs, StageBases                                  map[string]string
 	Tools                                                  map[string]string
@@ -60,6 +61,11 @@ type Result struct {
 }
 
 func Convert(data []byte, opts Options, resolver Resolver) (Result, error) {
+	if r, ok := resolver.(interface {
+		ResolveExact(string) (MSYS2Base, error)
+	}); ok {
+		opts.resolveExact = r.ResolveExact
+	}
 	if resolver == nil {
 		return Result{}, errors.New("conversion requires an image resolver")
 	}
@@ -96,7 +102,7 @@ func Convert(data []byte, opts Options, resolver Resolver) (Result, error) {
 	if len(diagnostics) > 0 {
 		return Result{Diagnostics: diagnostics}, conversionError()
 	}
-	if len(graph.stages) > 1 {
+	if len(graph.stages) > 1 || opts.resolveExact != nil && graph.usesPHPFamily(selection) {
 		return graph.convertStages(opts, resolver, selection, overrides)
 	}
 	opts.Base = overrides[selection.target.index]

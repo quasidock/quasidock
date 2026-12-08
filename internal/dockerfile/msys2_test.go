@@ -188,12 +188,15 @@ COPY index.php /var/www/html/index.php
 		Dockerfile: df,
 		ID:         "my-fpm-app",
 		ResolveBase: func(base string) (MSYS2Base, error) {
+			if base != "php:fpm" {
+				t.Fatalf("legacy php-fpm name should select php:fpm, got %s", base)
+			}
 			return MSYS2Base{
-				Reference: "php-fpm@" + digestFPM,
+				Reference: "php@" + digestFPM,
 				Rootfs:    oci.RootfsMSYS2,
 				Config: oci.AppConfig{
-					ID:         "php-fpm",
-					Version:    "8.5.13",
+					ID:         "php",
+					Version:    "8.5.13-fpm",
 					Rootfs:     oci.RootfsMSYS2,
 					Workdir:    "/var/www/html",
 					Entrypoint: []string{"/usr/local/bin/docker-php-entrypoint"},

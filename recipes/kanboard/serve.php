@@ -3,8 +3,7 @@
 // built-in web server where KANBOARD_LISTEN says, or --listen, and opens it
 // in the default browser unless --no-browser, at KANBOARD_URL. Those are
 // the app's service, http (see recipes/kanboard.json): 127.0.0.1:8471, or
-// where quasidock publishes it from inside an AppContainer. Kanboard keeps its
-// database and files where DATA_DIR says: the app's data directory. Ctrl+C,
+// the address selected by port publishing. DATA_DIR holds the database and files. Ctrl+C,
 // or closing the window, stops it.
 //
 //   kanboard [--listen=<host>:<port>] [--no-browser]
@@ -41,7 +40,7 @@ if ($probe === false) {
 fclose($probe);
 
 $server = proc_open(
-    [PHP_BINARY, '-S', $listen, '-t', __DIR__ . '\\kanboard', __DIR__ . '\\router.php'],
+    [PHP_BINARY, '-S', $listen, '-t', __DIR__ . '/kanboard', __DIR__ . '/router.php'],
     [STDIN, STDOUT, STDERR], $pipes, null, null, ['bypass_shell' => true]);
 if (!is_resource($server)) {
     fwrite(STDERR, "kanboard: can't start PHP's web server\n");
@@ -61,7 +60,7 @@ if ($browser) {
         }
         usleep(100000);
     }
-    $explorer = proc_open([getenv('SystemRoot') . '\\explorer.exe', $url], [], $p, null, null, ['bypass_shell' => true]);
+    $explorer = proc_open(['explorer.exe', $url], [], $p);
     if (is_resource($explorer)) proc_close($explorer);
 }
 exit(proc_close($server));

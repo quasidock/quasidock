@@ -1,0 +1,133 @@
+{{- $release := index .Shared.releases .Params.minor -}}
+{{- $fpm := eq .Params.sapi "fpm" -}}
+{
+  "id": "php",
+  "version": "{{ $release.version }}{{ if $fpm }}-fpm{{ end }}",
+  "rootfs": "msys2",
+  "name": "PHP {{ .Params.minor }} {{ upper .Params.sapi }} (MSYS2)",
+  "summary": "PHP {{ .Params.minor }} {{ upper .Params.sapi }} with phpize, PECL, and docker-php-ext helpers on MSYS2",
+  "homepage": "https://www.php.net/",
+  "license": "PHP-3.01",
+  "entrypoint": [
+    "/usr/local/bin/docker-php-entrypoint"
+  ],
+  "cmd": {{ if $fpm }}["php-fpm","-O","-R"]{{ else }}["php","-a"]{{ end }},
+  "path": [{{ if $fpm }}"usr/local/sbin",{{ end }}"usr/local/bin","usr/bin"],
+  "env": {
+    "PHP_VERSION": {{ json $release.version }},
+    "PHP_INI_DIR": "/usr/local/etc/php",
+    "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+    "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+    "PHP_LDFLAGS": "-Wl,-O1",
+    "PHPIZE_DEPS": "autoconf-wrapper file gcc make pkgconf re2c",
+    {{ if $fpm }}"PHP_FPM_LISTEN": "127.0.0.1:${listen:fpm}",{{ end }}
+    "SSL_CERT_FILE": "${roots}"
+  },
+  {{ if $fpm }}"workdir": "/var/www/html",{{ end }}
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    {{ if $fpm }}"services": [{"name":"fpm", "port":9000}]{{ else }}"filesystem": [
+      "cwd"
+    ]{{ end }}
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [
+        {
+          "image": {{ json .Shared.base_image }}
+        }
+      ]
+    },
+    {
+      "name": "libsodium",
+      "shell": "msys2",
+      "env": {
+        "CFLAGS": "-O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "CPPFLAGS": "-O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "LDFLAGS": "-Wl,-O1"
+      },
+      "sources": [
+        {
+          "url": "https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz",
+          "sha256": "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
+          "dest": "usr/src/libsodium",
+          "strip": 1
+        }
+      ],
+      "build": [
+        "set -eux && cd /usr/src/libsodium && ./configure CC=gcc --build=x86_64-pc-cygwin --host=x86_64-pc-cygwin --prefix=/usr/local --disable-static --enable-shared && make -j\"$(nproc)\" && make install && strip --strip-unneeded /usr/local/bin/*sodium*.dll && cd / && rm -rf /usr/src/libsodium"
+      ]
+    },
+    {
+      "name": "scripts",
+      "sources": [
+        {
+          "path": {{ json (rel "shared/docker-php-source") }},
+          "dest": "usr/local/bin/docker-php-source"
+        },
+        {
+          "path": {{ json (rel "shared/docker-php-ext-configure") }},
+          "dest": "usr/local/bin/docker-php-ext-configure"
+        },
+        {
+          "path": {{ json (rel "shared/docker-php-ext-install") }},
+          "dest": "usr/local/bin/docker-php-ext-install"
+        },
+        {
+          "path": {{ json (rel "shared/docker-php-ext-enable") }},
+          "dest": "usr/local/bin/docker-php-ext-enable"
+        },
+        {
+          "path": {{ json (rel "shared/docker-php-entrypoint") }},
+          "dest": "usr/local/bin/docker-php-entrypoint"
+        },
+        {
+          "path": {{ json (rel (printf "%s/msys2.patch" .Params.minor)) }},
+          "dest": "usr/src/patches/msys2.patch"
+        },
+        {
+          "path": {{ json (rel "shared/build-php.sh") }},
+          "dest": "usr/src/patches/build-php.sh"
+        }
+      ]
+    },
+    {
+      "name": "build-php",
+      "shell": "msys2",
+      "env": {
+        "PHP_VERSION": {{ json $release.version }},
+        "PHP_INI_DIR": "/usr/local/etc/php",
+        "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_LDFLAGS": "-Wl,-O1"
+      },
+      "sources": [
+        {
+          "url": "https://www.php.net/distributions/php-{{ $release.version }}.tar.xz",
+          "sha256": {{ json $release.sha256 }},
+          "type": "file",
+          "dest": "usr/src/php.tar.xz"
+        },
+        {{ range $i, $src := .Shared.dependencies }}{{ if $i }},{{ end }}{{ json $src }}{{ end }}
+      ],
+      "build": [
+        "sh /usr/src/patches/build-php.sh {{ .Params.sapi }}"
+      ]
+    },
+    {
+      "name": "normalize-phar",
+      "shell": "msys2",
+      "sources": [
+        {
+          "path": {{ json (rel "shared/normalize-phar.php") }},
+          "dest": "usr/src/normalize-phar.php"
+        }
+      ],
+      "build": [
+        "php /usr/src/normalize-phar.php /usr/local/bin/phar.phar && rm /usr/src/normalize-phar.php"
+      ]
+    }
+  ]
+}

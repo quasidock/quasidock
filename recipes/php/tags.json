@@ -1,0 +1,44 @@
+{
+  "id": "php",
+  "streams": [
+    {
+      "name": "8.5-cli",
+      "recipe": "8.5/cli.json",
+      "tags": [
+        "{version}-cli",
+        "8.5",
+        "8.5-cli",
+        "8",
+        "8-cli",
+        "cli",
+        "latest"
+      ],
+      "default": true
+    },
+    {
+      "name": "8.5-fpm",
+      "recipe": "8.5/fpm.json",
+      "tags": [
+        "8.5-fpm",
+        "8-fpm",
+        "fpm"
+      ]
+    },
+    {
+      "name": "8.4-cli",
+      "recipe": "8.4/cli.json",
+      "tags": [
+        "{version}-cli",
+        "8.4",
+        "8.4-cli"
+      ]
+    },
+    {
+      "name": "8.4-fpm",
+      "recipe": "8.4/fpm.json",
+      "tags": [
+        "8.4-fpm"
+      ]
+    }
+  ]
+}

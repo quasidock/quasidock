@@ -2,6 +2,8 @@ package run
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +11,20 @@ import (
 	"github.com/quasidock/quasidock/internal/grants"
 	"github.com/quasidock/quasidock/internal/oci"
 )
+
+func TestMSYS2ExtensionlessCommand(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "composer")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env php\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := findCommand("", "composer", []string{dir}, "", true); !ok || got != script {
+		t.Fatalf("MSYS2 command resolved to %q, %v", got, ok)
+	}
+	if _, ok := findCommand("", "composer", []string{dir}, "", false); ok {
+		t.Fatal("native command search accepted an extensionless script")
+	}
+}
 
 func TestFilesystemFor(t *testing.T) {
 	base := []string{"cwd:ro", `C:\Shared`, `C:\Docs:ro`}

@@ -286,11 +286,17 @@ jobs:
           QUASIDOCK_HOME: ${{ runner.temp }}\store
         run: |
           mkdir -p "$(cygpath -u "$LOG_DIR")"
-          bash tests/seed-store.sh --build busybox node --pull zig rust ripgrep bat go fzf traefik zot oras skopeo cosign cmake zstd mingit python python-sdk java-sdk java maven gradle pdfbox plantuml zls texlive gdal postgresql osm2pgsql perl php composer nginx apache mariadb-sdk mariadb erlang rabbitmq elasticsearch opensearch 2>&1 | tee "$(cygpath -u "$LOG_DIR")/seed.txt"
+          bash tests/seed-store.sh --build busybox node --pull zig rust ripgrep bat go fzf traefik zot oras skopeo cosign cmake zstd mingit python python-sdk java-sdk java maven gradle pdfbox plantuml zls texlive gdal postgresql osm2pgsql perl msys2/base msys2/devel php/8.5/cli php/8.5/fpm php/8.4/cli php/8.4/fpm composer/2 kanboard nginx apache mariadb-sdk mariadb erlang rabbitmq elasticsearch opensearch 2>&1 | tee "$(cygpath -u "$LOG_DIR")/seed.txt"
 
       - name: Dockerfile conversion with native toolchains
         shell: pwsh
-        run: ./tests/dockerfile.ps1 -SeedDownloads "$env:RUNNER_TEMP\store\cache\downloads"
+        run: ./tests/dockerfile.ps1 -SeedStore "$env:RUNNER_TEMP\store" -SeedDownloads "$env:RUNNER_TEMP\store\cache\downloads"
+
+      - name: MSYS2 PHP family and Kanboard
+        shell: bash
+        env:
+          PHP_HOME: ${{ runner.temp }}\store
+        run: bash tests/php.sh
 
       # The suites run whether or not the steps before them passed.
       - name: tests/store.sh

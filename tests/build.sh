@@ -1125,49 +1125,10 @@ gradle_again() { [ "$(rebuilt_manifest "$work\\gradle\\hello.json")" = "$gradle_
 check "built again, from the vendored repository in the cache, it's the same image" gradle_again
 fi
 
-# --- PHP extensions with zig ------------------------------------------------------
+# --- PHP extensions with phpize -------------------------------------------------
 
 if section php; then
-# PHP's official Windows build, which MSVC builds, in an SDK image with its
-# headers and php-ext, which runs an extension's config.w32 under Node and
-# builds it with zig; the runtime is the SDK image's files without those.
-# The test extension's image is a runtime of an app, next to PHP's, which
-# loads it through the .ini in the extension's image (tests/php.sh has
-# APCu's and Xdebug's test suites).
-check "php-sdk.json builds PHP's SDK image" z build "$root\\recipes\\php-sdk.json"
-check "php.json builds PHP's runtime image from it" z build "$root\\recipes\\php.json"
-PHPEXT=test.build.phpext PHPAPP=test.build.php
-mkdir -p "$work\\php" && cp -r "$(cygpath -u "$root")"/tests/build/php/{zprobe,test.php} "$(cygpath -u "$work")/php/" &&
-    sed -e "s/@PHPSDK@/$(manifest_of php-sdk)/" "$root\\tests\\build\\php\\zprobe.json.in" >"$work\\php\\zprobe.json"
-check "a PHP extension builds with the SDK image's php-ext, from its config.w32" z build "$work\\php\\zprobe.json"
-phpext_digest=$(manifest_of $PHPEXT)
-sed -e "s/@PHP@/$(manifest_of php)/" -e "s/@PHPEXT@/$phpext_digest/" "$root\\tests\\build\\php\\app.json.in" >"$work\\php\\app.json"
-check "an app with PHP's runtime and the extension's image as runtimes builds" z build "$work\\php\\app.json"
-# test.php prints a line per check; the last one is a fatal error, which
-# Zend's bailout unwinds through the extension's zend_try.
-mkdir -p "$work\\phpcwd"
-php_ext_runs() {
-    local sb out
-    for sb in soft low appcontainer; do
-        out=$(cd "$work\\phpcwd" && qd_run z --sandbox=$sb $PHPAPP 2>&1 | tr -d '\r')
-        ! grep -q '^FAIL' <<<"$out" && [ "$(grep -c '^ok ' <<<"$out")" -eq 27 ] && grep -q '^shutdown ok$' <<<"$out" ||
-            { echo "$sb: $(grep -c '^ok ' <<<"$out") ok, then: $(grep '^FAIL' <<<"$out" | head -2 | tr '\n' ' ') $(tail -3 <<<"$out" | tr '\n' ' ')"; return 1; }
-    done
-}
-check "PHP loads it, and its 27 checks pass, under soft, low and appcontainer" php_ext_runs
-phpext_again() { [ "$(rebuilt_manifest "$work\\php\\zprobe.json")" = "$phpext_digest" ]; }
-check "built again, the extension's image is the same" phpext_again
-# Without a recipe: the SDK's php-ext in the extension's directory, and PHP's
-# runtime loading the DLL from there.
-mkdir -p "$work\\phpdir" && cp -r "$(cygpath -u "$root")"/tests/build/php/zprobe/. "$(cygpath -u "$work")/phpdir/"
-php_ext_no_recipe() {
-    local out
-    out=$(cd "$work\\phpdir" && qd_run z php-sdk "$QUASIDOCK_HOME\\deploy\\$(own_layer php-sdk)\\dev\\quasidock\\php-ext.php" build 2>&1) || { echo "$out" | tail -2; return 1; }
-    # (The SDK runs under soft: PHP's run labels the directory, and says so.)
-    out=$(cd "$work\\phpdir" && qd_run z php -d "extension=$work\\phpdir\\php_zprobe.dll" -r 'echo zprobe_config(), "\n";' 2>"$work\\stderr" | tr -d '\r')
-    [ "$out" = "hello from config.w32, version info: yes" ] || { echo "got: $out $(tr '\r\n' '  ' <"$work\\stderr")"; return 1; }
-}
-check "php-ext builds it in its directory without a recipe, and PHP's runtime loads it" php_ext_no_recipe
+    check "a downstream phpize extension passes its API checks" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\tests\php\test-extension.ps1" -QuasidockExe "$quasidock" -Minor 8.5
 fi
 
 # Removing the apps also deletes their AppContainer profiles. The images
