@@ -133,6 +133,40 @@ func (s *Sources) addSource(t, current *tree.Tree, m recipe.Stage, i int, src re
 				lock.Release()
 			}
 		})
+		if len(src.ImagePaths) > 0 {
+			imgTree := tree.New()
+			if err := imgTree.AddDirFiles(dirs[0], ""); err != nil {
+				return fmt.Errorf("%s: reading image %s: %w", recipePath, *src.Image, err)
+			}
+			if dep.Config.Rootfs == oci.RootfsMSYS2 && dep.Config.DataLayer != "" {
+				dataDesc := oci.DataDescriptor(&dep.Manifest, &dep.Config)
+				dataDirs, dataLocks, err := s.ctx.Store.UseLayers([]oci.Descriptor{dataDesc})
+				if err != nil {
+					return err
+				}
+				s.releases = append(s.releases, func() {
+					for _, lock := range dataLocks {
+						lock.Release()
+					}
+				})
+				for _, sub := range []string{"etc", "var"} {
+					srcSub := filepath.Join(dataDirs[0], "posix", sub)
+					if store.Exists(srcSub) {
+						if err := imgTree.AddDirFiles(srcSub, sub); err != nil {
+							return fmt.Errorf("%s: reading image %s %s: %w", recipePath, *src.Image, sub, err)
+						}
+					}
+				}
+			}
+			copied, err := imgTree.Copy(src.ImagePaths, dest, s.destinationIsDirectory(current, dest))
+			if err != nil {
+				return fmt.Errorf("stage %s: copying from image %s: %w", m.Name, *src.Image, err)
+			}
+			if err := t.AddTree(copied, ""); err != nil {
+				return fmt.Errorf("%s: %s is a file in one source and a directory in another: %w", recipePath, t.Conflict(), err)
+			}
+			return nil
+		}
 		if err := t.AddDirFiles(dirs[0], normDest); err != nil {
 			return fmt.Errorf("%s: %s is a file in one source and a directory in another: %w", recipePath, t.Conflict(), err)
 		}

@@ -55,8 +55,18 @@ func read(root, dockerfile, exclude string, selectors [][]string, hash bool) (*S
 	if !info.IsDir() {
 		return nil, fmt.Errorf("context root %s is not a directory", root)
 	}
-	ignoreName := filepath.Join(root, filepath.FromSlash(dockerfile)) + ".dockerignore"
-	data, err := os.ReadFile(ignoreName)
+	var ignoreName string
+	var data []byte
+	if dockerfile != "" {
+		if filepath.IsAbs(dockerfile) {
+			ignoreName = dockerfile + ".dockerignore"
+		} else {
+			ignoreName = filepath.Join(root, filepath.FromSlash(dockerfile)) + ".dockerignore"
+		}
+		data, err = os.ReadFile(ignoreName)
+	} else {
+		err = os.ErrNotExist
+	}
 	if os.IsNotExist(err) {
 		ignoreName = filepath.Join(root, ".dockerignore")
 		data, err = os.ReadFile(ignoreName)
@@ -84,7 +94,10 @@ func read(root, dockerfile, exclude string, selectors [][]string, hash bool) (*S
 	if err != nil {
 		return nil, err
 	}
-	ignoreRel, _ := filepath.Rel(root, ignoreName)
+	ignoreRel, relErr := filepath.Rel(root, ignoreName)
+	if relErr != nil || ignoreRel == ".." || strings.HasPrefix(ignoreRel, ".."+string(filepath.Separator)) {
+		ignoreRel = filepath.Base(ignoreName)
+	}
 	h := sha256.Sum256(append([]byte(content+"\n"+filepath.ToSlash(ignoreRel)+"\n"), data...))
 	s.Hash = fmt.Sprintf("%x", h)
 	return s, nil

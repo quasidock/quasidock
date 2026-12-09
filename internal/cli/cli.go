@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/quasidock/quasidock/internal/builder"
 	"github.com/quasidock/quasidock/internal/catalog"
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/credentials"
@@ -557,41 +556,7 @@ func newLogoutCmd(ctx *context.Context) *cobra.Command {
 }
 
 func newBuildCmd(ctx *context.Context) *cobra.Command {
-	var opts builder.Options
-	cmd := &cobra.Command{
-		Use:   "build [OPTIONS] [RECIPE.JSON | DIR]",
-		Short: "Build a recipe and cache its image",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := openCommandStore(ctx); err != nil {
-				return err
-			}
-			lock, err := ctx.Store.Lock(false)
-			if err != nil {
-				return err
-			}
-			defer lock.Release()
-
-			var rArg string
-			if len(args) == 1 {
-				rArg = args[0]
-			}
-			rp, err := builder.RecipePath(ctx, rArg)
-			if err != nil {
-				return err
-			}
-			img, err := builder.Build(ctx, rp, opts)
-			if err != nil {
-				return err
-			}
-			return lifecycle.Install(ctx, img)
-		},
-	}
-	cmd.Flags().BoolVar(&opts.KeepBuildDir, "keep-build-dir", false, "Retain temporary build directories")
-	cmd.Flags().BoolVar(&opts.Rebuild, "rebuild", false, "Ignore cached build outputs")
-	cmd.Flags().BoolVar(&opts.Clean, "clean", false, "Clean incremental work directories before building")
-	cmd.Flags().StringArrayVarP(&opts.Tags, "tag", "t", nil, "Additional local name:tag reference(s) for the built image")
-	return cmd
+	return newUnifiedBuildCmd(ctx, "build", nil)
 }
 
 func newSearchCmd(ctx *context.Context) *cobra.Command {
@@ -1001,6 +966,7 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 	}
 
 	addGrouped("management",
+		newBuildxCmd(ctx),
 		newComposeCmd(ctx, windowsNetworkBackend),
 		newContainerCmd(ctx),
 		newImageCmd(ctx),

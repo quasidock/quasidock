@@ -83,7 +83,10 @@ func takeScopeSnapshots(ctx *context.Context, r *recipe.Recipe, recipePath strin
 					root = filepath.Join(baseDir, root)
 				}
 				root, _ = filepath.Abs(root)
-				exclude, _ := filepath.Abs(recipePath)
+				exclude := ""
+				if c.Dockerfile != "" {
+					exclude, _ = filepath.Abs(recipePath)
+				}
 				key := strings.ToLower(root + "\x00" + filepath.Clean(filepath.FromSlash(c.Dockerfile)))
 				captured := contexts[key]
 				if captured == nil {

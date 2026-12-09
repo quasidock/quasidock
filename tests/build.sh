@@ -34,7 +34,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/images.sh"
 # The sections below (`if section <name>`), in the groups the Reproduce
 # workflow runs in parallel jobs, one job a group. A group runs its sections
 # in this file's order, each in exactly one group. The minutes are what the
-# sections took on a runner in iteration 33, without the setup every group
+# sections took on a runner, without the setup every group
 # has (BusyBox's image), and with zig's image where a group builds with it.
 groups=(
     "base: runtimes images aliases projects prettier msvc sevenzip"
@@ -947,7 +947,7 @@ Windows is up: true" ] || { echo "got: $out"; return 1; }
 check "it runs, calling its C, and Windows through windows-sys" rust_runs
 # windows-sys's raw-dylib imports come from import libraries rustc makes
 # with dlltool: Rust's own (GNU), whose libraries GNU ld links correctly;
-# llvm-dlltool's left imports unbound (docs/iteration-12.md).
+# llvm-dlltool's left imports unbound.
 rust_bound() { "$imports" "$QUASIDOCK_HOME\\deploy\\$(own_layer $RUST)\\hello.exe"; }
 check "the loader binds all its imports" rust_bound
 # Each build root has a new random name, so a real path or a time in the

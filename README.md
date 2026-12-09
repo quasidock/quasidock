@@ -5,6 +5,7 @@ Docker-style CLI.
 
 Currently it supports Docker-style container lifecycle management (`create`, `run`, `ps`,
 `logs`, `stats`, `top`, `exec`, `attach`, `wait`, `start`, `restart`, `pause`, `unpause`, `kill`, `stop`, `rm`, `inspect`, `diff`, `commit`, `prune`),
+native [Buildx / Bake builds](docs/buildx.md) (`build`, `buildx build`, `buildx bake`),
 native [multi-container `compose` stacks](docs/compose.md), per-container isolated data, image
 management, filesystem export, named volumes, local directory bind mounts, and Quasidock images for
 `windows/amd64`.
@@ -999,12 +1000,16 @@ Pull reports signature status and permissions. With a matching trust key, missin
 signatures warn and invalid signatures are rejected. Without a matching key,
 images are reported as unchecked. Explicit and automatic pull use the same path.
 
-### Recipes
+### Recipes and Buildx
 
 Recipe builds remain available through `build [recipe.json|directory]` (using
-`quasidock.json` when given a directory or no arguments). See
-[docs/recipes.md](docs/recipes.md) for the Docker-style recipe schema,
-placeholders, vendoring, and pinned dependencies.
+`quasidock.json` when given a directory or no arguments). Top-level `build` and
+`quasidock buildx build` share unified Dockerfile and Buildx support (`--build-arg`,
+`--build-context`, `--target`, `-o/--output`, `--load`, `--push`, `--secret`,
+`--cache-from`/`--cache-to`, `--label`, `--annotation`, `--iidfile`, `--metadata-file`),
+and `quasidock buildx bake` orchestrates multi-target HCL, JSON, and Compose builds.
+See [docs/buildx.md](docs/buildx.md) for Buildx usage and [docs/recipes.md](docs/recipes.md)
+for the Docker-style recipe schema, placeholders, vendoring, and pinned dependencies.
 
 [NGINX](docs/nginx.md) can be built locally from pinned sources with
 `quasidock build recipes/nginx.json`. The image serves a default page, supports

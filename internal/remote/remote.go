@@ -1301,6 +1301,32 @@ func Push(ctx *context.Context, imageText string, opts PushOptions) error {
 	if oci.IsValidID(imageText) {
 		targetText = id + ":" + installed.Version
 	}
+	loaded, err := ctx.Store.ReadImage(id, installed.Manifest)
+	if err != nil || loaded == nil {
+		return fmt.Errorf("reading image for %s: %w", id, err)
+	}
+	img := &oci.Image{
+		ManifestDigest: installed.Manifest,
+		Manifest:       loaded.Manifest,
+		Config:         loaded.Config,
+		Source:         installed.Source,
+	}
+	return PushImage(ctx, img, targetText, opts)
+}
+
+// PushImage uploads img and its referenced blobs directly to targetText without
+// requiring img to be registered in the local image catalog.
+func PushImage(ctx *context.Context, img *oci.Image, targetText string, opts PushOptions) error {
+	if img == nil {
+		return errors.New("push requires an image")
+	}
+	if oci.DigestHex(targetText) != "" {
+		return errors.New("push needs a repository tag, not a manifest digest")
+	}
+	envReg := ""
+	if ctx != nil && ctx.Env != nil {
+		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
+	}
 	name, err := store.ImageName(envReg, targetText)
 	if err != nil {
 		return err
@@ -1313,33 +1339,30 @@ func Push(ctx *context.Context, imageText string, opts PushOptions) error {
 		return fmt.Errorf("push to a tag, not a digest: %s", name)
 	}
 
-	manifestBytes, err := ctx.Store.ReadBlob(installed.Manifest)
+	manifestBytes, err := ctx.Store.ReadBlob(img.ManifestDigest)
 	if err != nil {
 		return err
 	}
-	image, err := ctx.Store.ReadImage(id, installed.Manifest)
-	if err != nil || image == nil {
-		return fmt.Errorf("reading image for %s: %w", id, err)
-	}
-	if opts.Sources && image.Config.IsCommitted(&image.Manifest) {
+	id := img.Config.ID
+	if opts.Sources && img.Config.IsCommitted(&img.Manifest) {
 		return errors.New("push --sources is unsupported for committed images: private state has no reproducible recipe")
 	}
 
-	for _, l := range image.Manifest.Layers {
+	for _, l := range img.Manifest.Layers {
 		hex := oci.DigestHex(l.Digest)
 		if ctx.Store.IsLazy(hex) && !store.Exists(ctx.Store.BlobPath(hex)) {
 			return fmt.Errorf("%s is still being downloaded: push it once it's in", id)
 		}
 	}
 
-	mounts := MountSources(ref, installed.Source, image.Manifest, image.Config)
+	mounts := MountSources(ref, img.Source, img.Manifest, img.Config)
 	reg, err := registry.New(ref, "pull,push", ctx.Verbose)
 	if err != nil {
 		return err
 	}
 	reg.PullFrom = mounts.Repositories()
 
-	allDescs := append([]oci.Descriptor{image.Manifest.Config}, image.Manifest.Layers...)
+	allDescs := append([]oci.Descriptor{img.Manifest.Config}, img.Manifest.Layers...)
 	for _, desc := range allDescs {
 		hex := oci.DigestHex(desc.Digest)
 		bPath := ctx.Store.BlobPath(hex)
@@ -1352,9 +1375,9 @@ func Push(ctx *context.Context, imageText string, opts PushOptions) error {
 	if err := reg.PushManifest(ref.Tag, manifestBytes); err != nil {
 		return err
 	}
-	context.Note("pushed %s %s to %s\n  manifest %s", id, installed.Version, ref.String(), installed.Manifest)
+	ctx.Note("pushed %s %s to %s\n  manifest %s", id, img.Config.Version, ref.String(), img.ManifestDigest)
 	if opts.Sources {
-		return pushSources(ctx, reg, image.Config, installed.Manifest, installed.Source)
+		return pushSources(ctx, reg, img.Config, img.ManifestDigest, img.Source)
 	}
 	return nil
 }

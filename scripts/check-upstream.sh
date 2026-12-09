@@ -30,7 +30,7 @@
 # checked against these Windows builds. Of what OSV answers, only advisory IDs that
 # look like IDs and what a CVSS vector states reach the report, never its text. A
 # version with none listed may just be one OSV knows little about: it lists nothing
-# for PHP 8.5.11, whose RCEs iteration 69 moved away from. Rows marked osv-thin say so.
+# for PHP 8.5.11, whose RCEs is well known. Rows marked osv-thin say so.
 #
 # Needs Git Bash (or any bash), curl, git and GNU sort. For the tests:
 # UPSTREAM_TABLE, UPSTREAM_RECIPES and UPSTREAM_PUBLISHED replace the table, the

@@ -306,7 +306,7 @@ stays_up() {
     [ $? -eq 124 ]
 }
 check "the Adwaita demo runs" stays_up 15 --entrypoint=adwaita-1-demo gtk4
-# It aborted at startup without an SVG loader (iteration 11).
+# It aborted at startup without an SVG loader.
 check "GTK's widget factory runs" stays_up 15 --entrypoint=gtk4-widget-factory gtk4
 
 # GNOME Text Editor, on the runtime. Built here unless the store has it,

@@ -152,6 +152,118 @@ func Save(st *store.Store, envRegistry string, images []string, dst io.Writer) e
 	return tw.Close()
 }
 
+// WriteImage writes img and its referenced blobs to dst as a self-contained OCI
+// tar archive without requiring img to be registered in the local catalog.
+// The caller must hold the store operation lock.
+func WriteImage(st *store.Store, img *oci.Image, names []string, dst io.Writer) error {
+	if img == nil {
+		return errors.New("image is required")
+	}
+	if oci.DigestHex(img.ManifestDigest) == "" {
+		return fmt.Errorf("%w: %s", store.ErrMalformedDig, img.ManifestDigest)
+	}
+	ref := store.Ref{
+		ID:       img.Config.ID,
+		Version:  img.Config.Version,
+		Manifest: img.ManifestDigest,
+		Source:   img.Source,
+	}
+	manifestBytes, err := readStoreJSON(st, img.ManifestDigest)
+	if errors.Is(err, os.ErrNotExist) {
+		return missingBlob(ref, img.ManifestDigest)
+	}
+	if err != nil {
+		return err
+	}
+	parsed, err := parseImage(img.ManifestDigest, manifestBytes, func(desc oci.Descriptor) ([]byte, error) {
+		if desc.Size > maxJSONSize {
+			return nil, errors.New("image config exceeds 16 MiB")
+		}
+		data, err := readStoreJSON(st, desc.Digest)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, missingBlob(ref, desc.Digest)
+		}
+		if err == nil && int64(len(data)) != desc.Size {
+			return nil, fmt.Errorf("blob %s: descriptor size mismatch", desc.Digest)
+		}
+		return data, err
+	})
+	if err != nil {
+		return err
+	}
+	manifestDesc := oci.Descriptor{MediaType: oci.MediaTypeManifest, Digest: img.ManifestDigest, Size: int64(len(manifestBytes))}
+	blobs := map[string]oci.Descriptor{}
+	all := append([]oci.Descriptor{manifestDesc, parsed.Manifest.Config}, parsed.Manifest.Layers...)
+	for _, desc := range all {
+		if previous, ok := blobs[desc.Digest]; ok && previous.Size != desc.Size {
+			return fmt.Errorf("blob %s: inconsistent descriptor sizes", desc.Digest)
+		}
+		info, err := os.Stat(st.BlobPath(oci.DigestHex(desc.Digest)))
+		if errors.Is(err, os.ErrNotExist) {
+			return missingBlob(ref, desc.Digest)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() != desc.Size {
+			return fmt.Errorf("%w: %s (size or file type mismatch)", store.ErrCorruptBlob, desc.Digest)
+		}
+		blobs[desc.Digest] = desc
+	}
+
+	index := imageIndex{SchemaVersion: 2, MediaType: indexMediaType, Manifests: []indexDescriptor{}}
+	sortedNames := slices.Clone(names)
+	sort.Strings(sortedNames)
+	sortedNames = slices.Compact(sortedNames)
+	if len(sortedNames) == 0 {
+		sortedNames = []string{""}
+	}
+	for _, name := range sortedNames {
+		desc := indexDescriptor{Descriptor: manifestDesc, Platform: &platform{OS: "windows", Architecture: "amd64"}}
+		if name != "" {
+			desc.Annotations = map[string]string{refName: name}
+		}
+		index.Manifests = append(index.Manifests, desc)
+	}
+	meta := metadata{
+		Version:  1,
+		Images:   map[string]provenance{img.ManifestDigest: {Source: img.Source}},
+		Defaults: map[string]string{},
+	}
+
+	jsonFiles := map[string][]byte{}
+	for name, value := range map[string]any{"oci-layout": layout{Version: "1.0.0"}, "index.json": index, "quasidock.json": meta} {
+		data, err := jsonBytes(value)
+		if err != nil {
+			return err
+		}
+		jsonFiles[name] = data
+	}
+	tw := tar.NewWriter(dst)
+	for _, name := range []string{"oci-layout", "index.json", "quasidock.json"} {
+		data := jsonFiles[name]
+		if err := writeMember(tw, name, int64(len(data)), bytes.NewReader(data)); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"blobs/", "blobs/sha256/"} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: 0o755, Format: tar.FormatPAX}); err != nil {
+			return err
+		}
+	}
+	digests := make([]string, 0, len(blobs))
+	for digest := range blobs {
+		digests = append(digests, digest)
+	}
+	sort.Strings(digests)
+	for _, digest := range digests {
+		if err := writeBlob(st, tw, blobs[digest]); err != nil {
+			return err
+		}
+	}
+	return tw.Close()
+}
+
 func readStoreJSON(st *store.Store, digest string) ([]byte, error) {
 	info, err := os.Stat(st.BlobPath(oci.DigestHex(digest)))
 	if err != nil {

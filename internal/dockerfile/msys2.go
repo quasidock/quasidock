@@ -29,14 +29,17 @@ type MSYS2Base struct {
 
 // MSYS2Options configures direct Dockerfile compilation for the experimental MSYS2 runtime.
 type MSYS2Options struct {
-	Output      string
-	Context     string
-	Dockerfile  string
-	ID          string
-	Version     string
-	Target      string
-	BuildArgs   map[string]string
-	ResolveBase func(base string) (MSYS2Base, error)
+	Output        string
+	Context       string
+	Dockerfile    string
+	ID            string
+	Version       string
+	Target        string
+	BuildArgs     map[string]string
+	BuildContexts map[string]NamedContext
+	ArtifactOnly  bool
+	ResolveBase   func(base string) (MSYS2Base, error)
+	ResolveImage  func(ref string) (MSYS2Base, error)
 }
 
 // MSYS2Result holds the compiled in-memory recipe and informational notes.
@@ -72,12 +75,14 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 		opts.ID = SanitizeImageID(filepath.Base(opts.Context))
 	}
 	parseOpts := Options{
-		Context:      opts.Context,
-		Dockerfile:   opts.Dockerfile,
-		ID:           opts.ID,
-		Version:      opts.Version,
-		BuildArgs:    opts.BuildArgs,
-		resolveExact: opts.ResolveBase,
+		Context:       opts.Context,
+		Dockerfile:    opts.Dockerfile,
+		ID:            opts.ID,
+		Version:       opts.Version,
+		BuildArgs:     opts.BuildArgs,
+		BuildContexts: opts.BuildContexts,
+		ArtifactOnly:  opts.ArtifactOnly,
+		resolveExact:  opts.ResolveBase,
 	}
 	graph, diags := parseStageGraph(parsed, parseOpts)
 	if len(diags) > 0 {
@@ -130,7 +135,12 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 	if err != nil {
 		return MSYS2Result{}, err
 	}
-	validated, err := recipe.Parse(opts.Dockerfile, encoded)
+	var validated *recipe.Recipe
+	if opts.ArtifactOnly && rec.Rootfs == "" && len(rec.Entrypoint) == 0 && len(rec.Cmd) == 0 {
+		validated, err = recipe.ParseArtifact(opts.Dockerfile, encoded)
+	} else {
+		validated, err = recipe.Parse(opts.Dockerfile, encoded)
+	}
 	if err != nil {
 		return MSYS2Result{}, err
 	}
@@ -166,6 +176,7 @@ type msys2StageState struct {
 	workdirTouched bool
 	args           map[string]string
 	env            map[string]string
+	labels         map[string]string
 	pathDirs       []string
 	entrypoint     []string
 	entrypointSet  bool
@@ -192,9 +203,20 @@ func compileMSYS2Stage(
 		workdir:   "/",
 		args:      map[string]string{},
 		env:       map[string]string{},
+		labels:    map[string]string{},
 		copyLines: map[string]int{},
 		lex:       shell.NewLex(graph.escape),
 		opts:      opts,
+	}
+
+	if fromCmd, ok := st.from.command.(*instructions.Stage); ok && fromCmd.Platform != "" {
+		r, err := s.lex.ProcessWordWithMatches(fromCmd.Platform, envMap(graph.globals))
+		if err != nil {
+			return nil, fmt.Errorf("%s:%d: FROM --platform: %w", opts.Dockerfile, st.from.node.StartLine, err)
+		}
+		if _, err := NormalizePlatform(r.Result); err != nil {
+			return nil, fmt.Errorf("%s:%d: FROM: %w", opts.Dockerfile, st.from.node.StartLine, err)
+		}
 	}
 
 	// Initialize from parent stage or external FROM image.
@@ -205,6 +227,10 @@ func compileMSYS2Stage(
 		s.user = parent.user
 		s.workdir = parent.workdir
 		s.env = maps.Clone(parent.env)
+		s.labels = maps.Clone(parent.labels)
+		if s.labels == nil {
+			s.labels = map[string]string{}
+		}
 		s.pathDirs = append([]string(nil), parent.pathDirs...)
 		s.entrypoint = append([]string(nil), parent.entrypoint...)
 		s.entrypointSet = parent.entrypointSet
@@ -240,6 +266,9 @@ func compileMSYS2Stage(
 		}
 		for k, v := range base.Config.Env {
 			s.env[k] = v
+		}
+		for k, v := range base.Config.Labels {
+			s.labels[k] = v
 		}
 		for _, p := range base.Config.Path {
 			s.appendPathDir(p)
@@ -417,6 +446,10 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		if s.rootfs != oci.RootfsMSYS2 {
 			return errors.New("RUN is not supported in a FROM scratch stage")
 		}
+		secretMounts, err := parseRunSecretMounts(c, inst.node, s.expand, true)
+		if err != nil {
+			return err
+		}
 		script, err := buildRunScript(c)
 		if err != nil {
 			return err
@@ -452,6 +485,7 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 			Workdir: s.workdir,
 			User:    s.user,
 			Env:     stageEnv,
+			Secrets: secretMounts,
 			Network: true,
 			Build:   []string{script},
 		})
@@ -494,7 +528,20 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		s.user = userVal
 		return nil
 
-	case *instructions.ExposeCommand, *instructions.LabelCommand, *instructions.VolumeCommand,
+	case *instructions.LabelCommand:
+		if s.labels == nil {
+			s.labels = map[string]string{}
+		}
+		for _, kv := range c.Labels {
+			val, err := s.expand(kv.Value)
+			if err != nil {
+				return err
+			}
+			s.labels[kv.Key] = val
+		}
+		return nil
+
+	case *instructions.ExposeCommand, *instructions.VolumeCommand,
 		*instructions.StopSignalCommand, *instructions.HealthCheckCommand, *instructions.ShellCommand:
 		return nil
 
@@ -607,14 +654,14 @@ func (s *msys2StageState) applyCopy(graph *stageGraph, st *dockerStage, command 
 	var src recipe.Source
 	if command.From == "" {
 		dockerfileRel, err := filepath.Rel(s.opts.Context, s.opts.Dockerfile)
-		if err != nil {
-			dockerfileRel = filepath.Base(s.opts.Dockerfile)
+		if err != nil || dockerfileRel == ".." || strings.HasPrefix(dockerfileRel, ".."+string(filepath.Separator)) {
+			dockerfileRel = ""
 		}
 		root := "."
 		if s.opts.Output != "" {
 			root, err = filepath.Rel(filepath.Dir(s.opts.Output), s.opts.Context)
 			if err != nil {
-				return err
+				root = s.opts.Context
 			}
 		}
 		src.Context = &recipe.ContextSource{
@@ -631,11 +678,48 @@ func (s *msys2StageState) applyCopy(graph *stageGraph, st *dockerStage, command 
 	} else {
 		idx, err := graph.copySource(st, command.From)
 		if err != nil {
-			return err
-		}
-		src.Build = &recipe.BuildSource{
-			Name:  graph.stages[idx].unitName(),
-			Paths: paths,
+			nc, ok := lookupNamedContext(s.opts.BuildContexts, command.From)
+			if !ok {
+				return err
+			}
+			switch nc.Kind {
+			case ContextKindDir:
+				root := nc.Value
+				if s.opts.Output != "" {
+					if rel, relErr := filepath.Rel(filepath.Dir(s.opts.Output), nc.Value); relErr == nil {
+						root = rel
+					}
+				}
+				src.Context = &recipe.ContextSource{
+					Root:       filepath.ToSlash(root),
+					Dockerfile: "",
+					Paths:      paths,
+				}
+				if len(paths) == 1 && !strings.ContainsAny(paths[0], "*?[") && !strings.HasSuffix(relDest, "/") && relDest != "." {
+					if info, statErr := os.Lstat(filepath.Join(nc.Value, filepath.FromSlash(paths[0]))); statErr == nil && info.IsDir() {
+						relDest += "/"
+					}
+				}
+			case ContextKindImage:
+				resolveImg := s.opts.ResolveImage
+				if resolveImg == nil {
+					resolveImg = s.opts.ResolveBase
+				}
+				base, baseErr := resolveImg(nc.Value)
+				if baseErr != nil {
+					return fmt.Errorf("COPY --from=%s: %w", command.From, baseErr)
+				}
+				ref := base.Reference
+				src.Image = &ref
+				src.ImagePaths = paths
+			default:
+				return fmt.Errorf("COPY --from=%s: unsupported named context kind %q", command.From, nc.Kind)
+			}
+		} else {
+			src.Build = &recipe.BuildSource{
+				Name:  graph.stages[idx].unitName(),
+				Paths: paths,
+			}
 		}
 	}
 	src.Dest = &relDest
@@ -705,6 +789,9 @@ func (s *msys2StageState) finalStartup() (recipe.Entrypoint, []string, error) {
 	if s.rootfs == oci.RootfsMSYS2 {
 		return nil, []string{"/usr/bin/bash"}, nil
 	}
+	if s.opts.ArtifactOnly {
+		return nil, nil, nil
+	}
 	return nil, nil, errors.New("FROM scratch stage requires ENTRYPOINT or CMD")
 }
 
@@ -772,6 +859,10 @@ func formatDiagnostics(diags []Diagnostic) error {
 }
 
 func (final *msys2StageState) recipe(id, version string) (*recipe.Recipe, error) {
+	var labels map[string]string
+	if len(final.labels) > 0 {
+		labels = maps.Clone(final.labels)
+	}
 	rec := &recipe.Recipe{
 		ID:      id,
 		Version: version,
@@ -779,6 +870,7 @@ func (final *msys2StageState) recipe(id, version string) (*recipe.Recipe, error)
 		User:    final.user,
 		Workdir: final.finalWorkdir(),
 		Env:     final.finalEnv(),
+		Labels:  labels,
 		Path:    final.finalPath(),
 		Stages:  final.stages,
 	}

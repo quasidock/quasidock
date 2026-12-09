@@ -3,6 +3,7 @@ package recipe
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/quasidock/quasidock/internal/format"
@@ -26,16 +27,17 @@ func (k Kind) IsArchive() bool {
 }
 
 type Source struct {
-	Context *ContextSource `json:"context,omitempty"`
-	Build   *BuildSource   `json:"build,omitempty"`
-	URL     *string        `json:"url,omitempty"`
-	Path    *string        `json:"path,omitempty"`
-	Image   *string        `json:"image,omitempty"`
-	Sha256  *string        `json:"sha256,omitempty"`
-	Type    *Kind          `json:"type,omitempty"`
-	Dest    *string        `json:"dest,omitempty"`
-	Strip   uint32         `json:"strip,omitempty"`
-	Skip    []string       `json:"skip,omitempty"`
+	Context    *ContextSource `json:"context,omitempty"`
+	Build      *BuildSource   `json:"build,omitempty"`
+	URL        *string        `json:"url,omitempty"`
+	Path       *string        `json:"path,omitempty"`
+	Image      *string        `json:"image,omitempty"`
+	ImagePaths []string       `json:"image_paths,omitempty"`
+	Sha256     *string        `json:"sha256,omitempty"`
+	Type       *Kind          `json:"type,omitempty"`
+	Dest       *string        `json:"dest,omitempty"`
+	Strip      uint32         `json:"strip,omitempty"`
+	Skip       []string       `json:"skip,omitempty"`
 }
 
 // ContextSource selects files using Docker COPY and .dockerignore semantics.
@@ -145,6 +147,14 @@ func (e *Entrypoint) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// SecretMount declares a build-time secret injected into a stage's RUN commands.
+type SecretMount struct {
+	ID       string `json:"id"`
+	Target   string `json:"target,omitempty"`
+	Env      string `json:"env,omitempty"`
+	Required bool   `json:"required,omitempty"`
+}
+
 type Stage struct {
 	Name    string            `json:"name"`
 	Sources []Source          `json:"sources,omitempty"`
@@ -153,6 +163,7 @@ type Stage struct {
 	Workdir string            `json:"workdir,omitempty"`
 	User    string            `json:"user,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	Secrets []SecretMount     `json:"secrets,omitempty"`
 	Network bool              `json:"network,omitempty"`
 	Vendor  *Vendor           `json:"vendor,omitempty"`
 }
@@ -198,6 +209,7 @@ type Recipe struct {
 	Cmd           []string          `json:"cmd,omitempty"`
 	Path          []string          `json:"path,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
+	Labels        map[string]string `json:"labels,omitempty"`
 	Permissions   oci.Permissions   `json:"permissions,omitempty"`
 	Registry      []string          `json:"registry,omitempty"`
 	SDK           map[string]string `json:"sdk,omitempty"`
@@ -235,6 +247,12 @@ func (r Recipe) AppConfig(from map[string]oci.Runtime, build *oci.Build) (*oci.A
 	formatVersion := 0
 	if r.Rootfs != "" {
 		formatVersion = 5
+	} else if len(r.Labels) > 0 {
+		formatVersion = 4
+	}
+	var labels map[string]string
+	if len(r.Labels) > 0 {
+		labels = maps.Clone(r.Labels)
 	}
 	return &oci.AppConfig{
 		FormatVersion: formatVersion,
@@ -247,6 +265,7 @@ func (r Recipe) AppConfig(from map[string]oci.Runtime, build *oci.Build) (*oci.A
 		Summary:       r.Summary,
 		Homepage:      r.Homepage,
 		License:       r.License,
+		Labels:        labels,
 		Entrypoint:    []string(r.Entrypoint),
 		Cmd:           r.Cmd,
 		Path:          p,
@@ -259,6 +278,16 @@ func (r Recipe) AppConfig(from map[string]oci.Runtime, build *oci.Build) (*oci.A
 }
 
 func Parse(fileName string, bytes []byte) (*Recipe, error) {
+	return parseWithOptions(fileName, bytes, false)
+}
+
+// ParseArtifact parses a recipe for artifact-only exports (such as --output type=local|tar),
+// allowing empty ENTRYPOINT/CMD on FROM scratch stages while validating all other fields.
+func ParseArtifact(fileName string, bytes []byte) (*Recipe, error) {
+	return parseWithOptions(fileName, bytes, true)
+}
+
+func parseWithOptions(fileName string, bytes []byte, artifactOnly bool) (*Recipe, error) {
 	var r Recipe
 	r.Layer = LayerGzip
 	r.Path = []string{"."}
@@ -290,6 +319,14 @@ func Parse(fileName string, bytes []byte) (*Recipe, error) {
 	cfg, err := r.AppConfig(nil, nil)
 	if err != nil {
 		return nil, err
+	}
+	if artifactOnly && len(cfg.Entrypoint) == 0 && len(cfg.Cmd) == 0 {
+		cfg.Entrypoint = []string{"_artifact"}
+	}
+	for name, value := range r.Labels {
+		if name == "" || strings.ContainsRune(name, 0) || strings.ContainsRune(value, 0) {
+			return nil, fmt.Errorf("%s: invalid label %q", fileName, name)
+		}
 	}
 	if err := oci.ValidateEntryPoints(fileName, cfg, fromAliases); err != nil {
 		return nil, err
@@ -388,8 +425,11 @@ func validateStages(fileName string, stages []Stage) error {
 		if len(m.Sources) == 0 && len(m.Build) == 0 {
 			return fmt.Errorf("%s: stage %s has neither sources nor build commands", fileName, m.Name)
 		}
-		if len(m.Build) == 0 && (m.Network || len(m.Env) > 0 || m.Workdir != "" || m.User != "") {
-			return fmt.Errorf("%s: stage %s sets \"network\", \"env\", \"workdir\" or \"user\", which only apply to build commands", fileName, m.Name)
+		if len(m.Build) == 0 && (m.Network || len(m.Env) > 0 || m.Workdir != "" || m.User != "" || len(m.Secrets) > 0) {
+			return fmt.Errorf("%s: stage %s sets \"network\", \"env\", \"workdir\", \"user\" or \"secrets\", which only apply to build commands", fileName, m.Name)
+		}
+		if err := validateSecrets(fileName, m); err != nil {
+			return err
 		}
 		if m.Shell != "" && m.Shell != ShellSh && m.Shell != ShellCmd && m.Shell != ShellMSYS2 {
 			return fmt.Errorf("%s: stage %s has unknown shell %q", fileName, m.Name, m.Shell)
@@ -414,6 +454,41 @@ func validateStages(fileName string, stages []Stage) error {
 			if err := validateSource(fileName, m.Name, n+1, s); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func validateSecrets(fileName string, m Stage) error {
+	for _, sec := range m.Secrets {
+		if sec.ID == "" || sec.ID == "." || sec.ID == ".." || strings.ContainsAny(sec.ID, `/\:`) {
+			return fmt.Errorf("%s: stage %s has invalid secret id %q", fileName, m.Name, sec.ID)
+		}
+		for i := 0; i < len(sec.ID); i++ {
+			if sec.ID[i] < 0x20 || sec.ID[i] == 0x7f {
+				return fmt.Errorf("%s: stage %s secret id %q contains control characters", fileName, m.Name, sec.ID)
+			}
+		}
+		if sec.Target != "" {
+			if m.Shell != ShellMSYS2 {
+				return fmt.Errorf("%s: stage %s secret %q target requires \"shell\": \"msys2\"", fileName, m.Name, sec.ID)
+			}
+			if !oci.IsSafePOSIXPath(sec.Target) || sec.Target == "/" {
+				return fmt.Errorf("%s: stage %s secret %q target %q must be a safe POSIX path", fileName, m.Name, sec.ID, sec.Target)
+			}
+		}
+		if sec.Env != "" {
+			if strings.ContainsAny(sec.Env, "=\x00") {
+				return fmt.Errorf("%s: stage %s secret %q env %q is invalid", fileName, m.Name, sec.ID, sec.Env)
+			}
+			for i := 0; i < len(sec.Env); i++ {
+				if sec.Env[i] < 0x20 || sec.Env[i] == 0x7f {
+					return fmt.Errorf("%s: stage %s secret %q env %q contains control characters", fileName, m.Name, sec.ID, sec.Env)
+				}
+			}
+		}
+		if sec.Target == "" && sec.Env == "" {
+			return fmt.Errorf("%s: stage %s secret %q needs a target or env", fileName, m.Name, sec.ID)
 		}
 	}
 	return nil
@@ -459,7 +534,7 @@ func validateSource(fileName, stage string, n int, s Source) error {
 		return validateBuildSource(fileName, stage, n, s)
 	}
 	if c := s.Context; c != nil {
-		if c.Root == "" || !oci.IsSafeRelPath(c.Dockerfile) || len(c.Paths) == 0 {
+		if c.Root == "" || (c.Dockerfile != "" && !oci.IsSafeRelPath(c.Dockerfile)) || len(c.Paths) == 0 {
 			return fmt.Errorf("%s: stage %s: context needs root, a relative dockerfile and paths", fileName, stage)
 		}
 		for _, p := range c.Paths {
@@ -467,7 +542,7 @@ func validateSource(fileName, stage string, n int, s Source) error {
 				return fmt.Errorf("%s: unsafe context path %q", fileName, p)
 			}
 		}
-		if s.Dest == nil || !oci.IsSafeRelPath(*s.Dest) || s.Sha256 != nil || s.Type != nil || s.Strip != 0 || len(s.Skip) != 0 {
+		if s.Dest == nil || !oci.IsSafeRelPath(*s.Dest) || s.Sha256 != nil || s.Type != nil || s.Strip != 0 || len(s.Skip) != 0 || len(s.ImagePaths) != 0 {
 			return fmt.Errorf("%s: context source needs a relative dest; sha256, type, strip and skip do not apply", fileName)
 		}
 		return nil
@@ -476,10 +551,18 @@ func validateSource(fileName, stage string, n int, s Source) error {
 		if s.Sha256 != nil || s.Type != nil || s.Strip != 0 || len(s.Skip) > 0 {
 			return fmt.Errorf("%s: stage %s source %d is an image, pinned by its digest; \"sha256\", \"type\", \"strip\" and \"skip\" don't apply", fileName, stage, n)
 		}
+		for _, p := range s.ImagePaths {
+			if !oci.IsSafeRelPath(p) || strings.Contains(p, "\\") {
+				return fmt.Errorf("%s: stage %s source %d unsafe image path %q", fileName, stage, n, p)
+			}
+		}
 		if s.Dest != nil && !oci.IsSafeRelPath(*s.Dest) {
 			return fmt.Errorf("%s: stage %s source %d dest %q must be a relative path inside the app", fileName, stage, n, *s.Dest)
 		}
 		return nil
+	}
+	if len(s.ImagePaths) > 0 {
+		return fmt.Errorf("%s: stage %s source %d \"image_paths\" only applies to an \"image\" source", fileName, stage, n)
 	}
 	if s.Sha256 != nil && !oci.IsSha256Hex(*s.Sha256) {
 		return fmt.Errorf("%s: stage %s source %d sha256 must be 64 lowercase hex characters", fileName, stage, n)

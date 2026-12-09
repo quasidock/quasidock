@@ -5,12 +5,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/quasidock/quasidock/internal/buildcontext"
 	"github.com/quasidock/quasidock/internal/context"
+	"github.com/quasidock/quasidock/internal/dockerfile"
 	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/format"
 	"github.com/quasidock/quasidock/internal/mounts"
@@ -24,15 +27,46 @@ import (
 	"github.com/quasidock/quasidock/internal/tree"
 )
 
+// ExternalCacheLookup resolves a pre-built image from external Buildx cache
+// sources using a portable build input digest.
+type ExternalCacheLookup func(portableKey string) (*oci.Image, error)
+
 type Options struct {
-	KeepBuildDir bool
-	Rebuild      bool
-	Clean        bool
-	Tags         []string
-	ContextDir   string
-	BuildArgs    map[string]string
-	Target       string
-	ImageID      string
+	KeepBuildDir      bool
+	Rebuild           bool
+	Clean             bool
+	Tags              []string
+	ContextDir        string
+	DockerfileContent []byte
+	BuildArgs         map[string]string
+	BuildContexts     map[string]dockerfile.NamedContext
+	Target            string
+	ImageID           string
+	Labels            map[string]string
+	Annotations       map[string]string
+	Secrets           map[string][]byte
+	Pull              bool
+	ArtifactOnly      bool
+	ExternalCache     ExternalCacheLookup
+}
+
+// BuildResult holds the output of BuildDetailed, including optional materialized
+// artifact trees for --output type=local|tar builds.
+type BuildResult struct {
+	Image         *oci.Image
+	AppTree       *tree.Tree
+	PortableKey   string
+	CacheHit      bool
+	ExternalCache bool
+	cleanup       func()
+}
+
+// Close releases any temporary files retained for ArtifactOnly builds.
+func (r *BuildResult) Close() {
+	if r != nil && r.cleanup != nil {
+		r.cleanup()
+		r.cleanup = nil
+	}
 }
 
 const sourceDateEpoch = "315532800"
@@ -64,6 +98,18 @@ func RecipePath(ctx *context.Context, arg string) (string, error) {
 }
 
 func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, error) {
+	res, err := BuildDetailed(ctx, recipePath, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+	return res.Image, nil
+}
+
+// BuildDetailed executes a recipe or Dockerfile build, returning either a built
+// OCI image (with optional local/external cache hits) or an artifact tree when
+// opts.ArtifactOnly is true.
+func BuildDetailed(ctx *context.Context, recipePath string, opts Options) (*BuildResult, error) {
 	envReg := ""
 	if ctx != nil && ctx.Env != nil {
 		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
@@ -72,13 +118,20 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 	if err != nil {
 		return nil, err
 	}
-	bytesRead, err := os.ReadFile(recipePath)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", recipePath, err)
+	var bytesRead []byte
+	isDockerfile := false
+	if opts.DockerfileContent != nil {
+		bytesRead = opts.DockerfileContent
+		isDockerfile = true
+	} else {
+		bytesRead, err = os.ReadFile(recipePath)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", recipePath, err)
+		}
+		isDockerfile = IsDockerfile(recipePath)
 	}
 	var r *recipe.Recipe
 	hashBytes := bytesRead
-	isDockerfile := IsDockerfile(recipePath)
 	if isDockerfile {
 		r, err = compileDockerfileForBuild(ctx, recipePath, bytesRead, opts)
 		if err != nil {
@@ -88,7 +141,11 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 			hashBytes = append(append([]byte(nil), bytesRead...), encoded...)
 		}
 	} else {
-		r, err = recipe.Parse(recipePath, bytesRead)
+		if opts.ArtifactOnly {
+			r, err = recipe.ParseArtifact(recipePath, bytesRead)
+		} else {
+			r, err = recipe.Parse(recipePath, bytesRead)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -111,12 +168,18 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 	}
 
 	var inputs *string
+	portableKey := ""
 	if len(r.Host) == 0 {
-		h, err := inputHash(ctx, r, hashBytes, recipePath, projects, true)
+		h, err := inputHashWithMetadata(ctx, r, hashBytes, recipePath, projects, true, opts.Labels, opts.Annotations, true)
 		if err != nil {
 			return nil, err
 		}
 		inputs = &h
+		pk, err := inputHashWithMetadata(ctx, r, hashBytes, recipePath, projects, true, opts.Labels, opts.Annotations, false)
+		if err != nil {
+			return nil, err
+		}
+		portableKey = pk
 	}
 
 	var work *Work
@@ -131,6 +194,10 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 		if err := work.drop(); err != nil {
 			return nil, err
 		}
+	}
+
+	if opts.ArtifactOnly {
+		return buildArtifact(ctx, r, recipePath, source, projects, work, opts, portableKey)
 	}
 
 	if inputs != nil && !opts.Rebuild && !opts.Clean && !opts.KeepBuildDir {
@@ -149,7 +216,38 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 					Source:         source,
 				}
 				attachLocalTags(img, streamLookup, extraTags)
-				return img, nil
+				return &BuildResult{
+					Image:       img,
+					PortableKey: portableKey,
+					CacheHit:    true,
+				}, nil
+			}
+		}
+		if opts.ExternalCache != nil && portableKey != "" {
+			cachedImg, cacheErr := opts.ExternalCache(portableKey)
+			if cacheErr != nil {
+				ctx.Note("warning: external cache lookup failed: %v", cacheErr)
+			} else if cachedImg != nil {
+				if loaded, err := ctx.Store.ReadCompleteImage(cachedImg.ManifestDigest); err == nil && loaded != nil {
+					if err := projects.recheckGraph(ctx); err != nil {
+						return nil, err
+					}
+					_ = ctx.Store.WriteBuildCache(*inputs, cachedImg.ManifestDigest)
+					img := &oci.Image{
+						ManifestDigest: cachedImg.ManifestDigest,
+						Manifest:       loaded.Manifest,
+						Config:         loaded.Config,
+						Source:         source,
+					}
+					attachLocalTags(img, streamLookup, extraTags)
+					ctx.Note("cached %s %s from external cache (%s)", r.ID, r.Version, oci.ShortDigest(cachedImg.ManifestDigest))
+					return &BuildResult{
+						Image:         img,
+						PortableKey:   portableKey,
+						CacheHit:      true,
+						ExternalCache: true,
+					}, nil
+				}
 			}
 		}
 	}
@@ -166,7 +264,10 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 		_ = ctx.Store.WriteBuildCache(*inputs, img.ManifestDigest)
 	}
 	attachLocalTags(img, streamLookup, extraTags)
-	return img, nil
+	return &BuildResult{
+		Image:       img,
+		PortableKey: portableKey,
+	}, nil
 }
 
 func validateBuildTags(envRegistry string, tags []string) ([]string, error) {
@@ -202,20 +303,35 @@ func attachLocalTags(img *oci.Image, lookup recipe.StreamLookup, extraTags []str
 }
 
 func inputHash(ctx *context.Context, r *recipe.Recipe, bytesRead []byte, recipePath string, projects *Snapshots, withProjects bool) (string, error) {
+	return inputHashWithMetadata(ctx, r, bytesRead, recipePath, projects, withProjects, nil, nil, true)
+}
+
+func inputHashWithMetadata(ctx *context.Context, r *recipe.Recipe, bytesRead []byte, recipePath string, projects *Snapshots, withProjects bool, labels, annotations map[string]string, includeSelfExe bool) (string, error) {
 	h := sha256.New()
-	if withProjects {
+	switch {
+	case !includeSelfExe && withProjects:
+		h.Write([]byte("quasidock portable build cache v1\n"))
+	case withProjects:
 		h.Write([]byte("quasidock build inputs\n"))
-	} else {
+	default:
 		h.Write([]byte("quasidock work inputs\n"))
 	}
 
-	selfExe, err := os.Executable()
-	if err == nil {
-		if fh, err := store.Sha256File(selfExe); err == nil {
-			h.Write([]byte(fh.Hex))
+	if includeSelfExe {
+		selfExe, err := os.Executable()
+		if err == nil {
+			if fh, err := store.Sha256File(selfExe); err == nil {
+				h.Write([]byte(fh.Hex))
+			}
 		}
 	}
 	h.Write(bytesRead)
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		fmt.Fprintf(h, "\nlabel:%s=%s", k, labels[k])
+	}
+	for _, k := range slices.Sorted(maps.Keys(annotations)) {
+		fmt.Fprintf(h, "\nannotation:%s=%s", k, annotations[k])
+	}
 
 	scopes := []struct {
 		r        *recipe.Recipe
@@ -320,6 +436,36 @@ func (ts *Tools) Add(t Tool) (*int, error) {
 	return &idx, nil
 }
 
+func buildArtifact(ctx *context.Context, r *recipe.Recipe, recipePath, source string, projects *Snapshots, work *Work, opts Options, portableKey string) (*BuildResult, error) {
+	units, err := executeBuildUnits(ctx, r, recipePath, source, projects, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer units.close()
+	result, err := executeScope(ctx, r, recipePath, projects, work, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer result.close(ctx, opts.KeepBuildDir)
+	if err := projects.recheckGraph(ctx); err != nil {
+		return nil, err
+	}
+	tmpOut, err := ctx.Store.MakeTmpDir("artifact-output")
+	if err != nil {
+		return nil, err
+	}
+	materialized, err := captureUnitOutput(result.tree, tmpOut)
+	if err != nil {
+		_ = os.RemoveAll(tmpOut)
+		return nil, err
+	}
+	return &BuildResult{
+		AppTree:     materialized,
+		PortableKey: portableKey,
+		cleanup:     func() { _ = os.RemoveAll(tmpOut) },
+	}, nil
+}
+
 func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source string, projects *Snapshots, work *Work, opts Options) (*oci.Image, error) {
 	units, err := executeBuildUnits(ctx, r, recipePath, source, projects, opts)
 	if err != nil {
@@ -342,6 +488,17 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 	config, err := r.AppConfig(from, buildInfo)
 	if err != nil {
 		return nil, err
+	}
+	if len(opts.Labels) > 0 {
+		if config.Labels == nil {
+			config.Labels = make(map[string]string, len(opts.Labels))
+		}
+		for k, v := range opts.Labels {
+			config.Labels[k] = v
+		}
+		if config.Rootfs == "" && config.FormatVersion < 4 {
+			config.FormatVersion = 4
+		}
 	}
 	var dataTree *tree.Tree
 	if config.Rootfs == oci.RootfsMSYS2 {
@@ -445,6 +602,8 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 	configType := oci.MediaTypeConfig
 	if config.Rootfs != "" {
 		configType = oci.MediaTypeConfigV5
+	} else if len(config.Labels) > 0 || config.DataLayer != "" || len(config.UnsetEnv) > 0 {
+		configType = oci.MediaTypeConfigV4
 	} else if config.Workdir != "" {
 		configType = oci.MediaTypeConfigV3
 	}
@@ -465,6 +624,9 @@ func buildImage(ctx *context.Context, r *recipe.Recipe, recipePath, source strin
 	}
 	if r.Homepage != nil {
 		annotations["org.opencontainers.image.url"] = *r.Homepage
+	}
+	for k, v := range opts.Annotations {
+		annotations[k] = v
 	}
 
 	manifest := oci.Manifest{
@@ -524,10 +686,11 @@ type BuildRoot struct {
 	toolVars []environment.Var
 	msvc     *MSVCToolchain
 	caches   []string
+	secrets  map[string][]byte
 	work     *Work
 }
 
-func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool) (*BuildRoot, error) {
+func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool, secrets map[string][]byte) (*BuildRoot, error) {
 	path, err := ctx.Store.MakeTmpDir(DirPrefix[:len(DirPrefix)-1])
 	if err != nil {
 		return nil, err
@@ -609,6 +772,7 @@ func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool) (*Build
 		toolVars: toolVars,
 		msvc:     msvc,
 		caches:   caches,
+		secrets:  secrets,
 	}
 
 	for _, cid := range caches {
@@ -670,6 +834,7 @@ func (b *BuildRoot) takeCache(ctx *context.Context, id string) {
 
 func (b *BuildRoot) Finish(ctx *context.Context, keep bool) {
 	b.drive.Release()
+	_ = mounts.RemoveTree(filepath.Join(b.path, "secrets"))
 	for _, id := range b.caches {
 		b.keepCache(ctx, id)
 	}
@@ -936,6 +1101,15 @@ func (b *BuildRoot) runCommands(ctx *context.Context, m recipe.Stage, step strin
 	if err := environment.Expand(&vars, oci.Placeholders{App: DriveLetter + `\prefix`, Data: ""}, m.Env); err != nil {
 		return err
 	}
+	stageSecrets, err := resolveStageSecrets(m, b.secrets)
+	if err != nil {
+		return err
+	}
+	for _, sec := range stageSecrets {
+		if sec.env != "" {
+			environment.Set(&vars, sec.env, string(sec.data))
+		}
+	}
 	envBuilt, err := environment.Build(ctx.Env, environment.Spec{
 		ID:         b.id,
 		Profile:    b.profile,
@@ -1156,4 +1330,34 @@ func (w *Work) put(root, module string) error {
 	kept := filepath.Join(w.dir, module)
 	_ = os.MkdirAll(w.dir, 0755)
 	return store.RenameRetrying(here, kept, 5000)
+}
+
+type resolvedSecret struct {
+	id     string
+	target string
+	env    string
+	data   []byte
+}
+
+func resolveStageSecrets(m recipe.Stage, available map[string][]byte) ([]resolvedSecret, error) {
+	if len(m.Secrets) == 0 {
+		return nil, nil
+	}
+	var out []resolvedSecret
+	for _, sec := range m.Secrets {
+		data, ok := available[sec.ID]
+		if !ok {
+			if sec.Required {
+				return nil, fmt.Errorf("required secret %q was not provided (use --secret id=%s,...)", sec.ID, sec.ID)
+			}
+			continue
+		}
+		out = append(out, resolvedSecret{
+			id:     sec.ID,
+			target: sec.Target,
+			env:    sec.Env,
+			data:   data,
+		})
+	}
+	return out, nil
 }

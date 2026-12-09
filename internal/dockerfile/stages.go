@@ -46,9 +46,12 @@ func (g *stageGraph) convertStages(opts Options, resolver Resolver, selection st
 	}
 	final := translated[selection.target.index]
 	if !failed && posix[selection.target.index] == nil {
-		if err := final.startup(); err != nil {
-			final.diagnostic(final.startupLine, "CMD/ENTRYPOINT", err.Error(), false)
-			failed = true
+		artifact := opts.ArtifactOnly && final.family == "scratch" && final.entry == nil && final.cmd == nil
+		if !artifact {
+			if err := final.startup(); err != nil {
+				final.diagnostic(final.startupLine, "CMD/ENTRYPOINT", err.Error(), false)
+				failed = true
+			}
 		}
 	}
 	// Validate all reachable commands before any metadata resolution. The cache
@@ -142,7 +145,11 @@ func (g *stageGraph) convertStages(opts Options, resolver Resolver, selection st
 	}
 	encoded, err := json.Marshal(final.r)
 	if err == nil {
-		_, err = recipe.Parse(opts.Output, encoded)
+		if opts.ArtifactOnly && final.r.Rootfs == "" && len(final.r.Entrypoint) == 0 && len(final.r.Cmd) == 0 {
+			_, err = recipe.ParseArtifact(opts.Output, encoded)
+		} else {
+			_, err = recipe.Parse(opts.Output, encoded)
+		}
 	}
 	if err != nil {
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{File: opts.Dockerfile, Line: 1, Instruction: "recipe", Message: err.Error(), Stage: selection.target.label()})
