@@ -5,18 +5,15 @@
 # published-recipes.txt gives, and pulls the images they pin that other
 # groups build from the registry, so a group needn't hold what its recipes
 # build with; grouping an image with the recipes that pin it only saves the
-# pull. Groups are balanced by how long their builds took on a runner
-# (minutes, after iteration 32).
+# pull. Groups are balanced by how long their builds took on a runner (in minutes)
 #
 #   <group>: <recipe>...      (a group may take several lines)
 #
-# A group named `skip` would be left out of CI; none is now. GTK's family
-# was, until iteration 35. Its groups and Qt's get a longer timeout (the
+# A group named `skip` would be left out of CI; none is now.
+# Its groups and Qt's get a longer timeout (the
 # workflow's gtk*, gettext, rnote, gnumeric and qt jobs): on a runner, GTK's
 # SDK took 57 minutes in one build, gettext 39, Rnote 24, Gnumeric 18 and
-# cargo-c 13 (iteration 36's run), and Qt's SDK halves 34 and 109 minutes
-# (iteration 41's run; 25 and 26 here, the second since qtdeclarative's
-# unity build in iteration 42). So a push checks them only when
+# cargo-c 13, and Qt's SDK halves 34 and 109 minutes. So a push checks them only when
 # something they're built or tested from changed (scripts/ci-groups.sh,
 # whose gtk_groups and qt_groups list them), and the weekly run always.
 
@@ -44,8 +41,7 @@ java: java-sdk.json java.json maven.json gradle.json pdfbox.json plantuml.json l
 electron: vscodium.json
 
 # What GTK's SDK builds with: Perl (prebuilt) and cargo-c (13); gettext
-# alone (25 here with llvm-mingw; 39 on a runner before iteration 38
-# compiled it in parallel). gettext and the GTK groups pull llvm-mingw's
+# alone (25 here with llvm-mingw). gettext and the GTK groups pull llvm-mingw's
 # image from the registry.
 gtk-tools: perl.json cargo-c.json
 gettext: gettext.json
@@ -85,8 +81,7 @@ gdal: llvm-mingw.json gdal-sdk.json gdal.json
 # PostgreSQL's SDK (24 on a runner with zig; 7 here with llvm-mingw, 15 with
 # zig: OpenSSL, then PostgreSQL's 2,000 compiles), PostgreSQL from it, and
 # its extensions, with GNU make: pgvector and pg_cron under a minute each,
-# PostGIS under 3 here (on GDAL's SDK; 9 in iteration 47, when it built GEOS
-# and PROJ itself), and osm2pgsql, on both SDKs (2 here)
+# PostGIS under 3 here (on GDAL's SDK), and osm2pgsql, on both SDKs (2 here)
 postgresql: make.json postgresql-sdk.json postgresql.json osm2pgsql.json
 
 # Native HTTP servers, each built with LLVM-MinGW and pinned dependencies.

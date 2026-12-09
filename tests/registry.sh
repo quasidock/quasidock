@@ -282,7 +282,7 @@ check "  an upload the registry lost after a break goes again in chunks" lost_up
 check "  and one it lost otherwise, in one request" lost_upload "$repo/busybox-lose2" \
     "lost the upload of .* at [0-9]* of [0-9]* bytes (HTTP 404); uploading it in one request" QUASIDOCK_TEST_UPLOAD_LOSE=3
 
-# Images built before iteration 7 have plain tar layers. One made here from
+# Some legacy images have plain tar layers. One made here from
 # busybox's (its layer decompressed and uploaded, its manifest rewritten)
 # still pulls into an empty store, runs, and pushes.
 plain_image() {

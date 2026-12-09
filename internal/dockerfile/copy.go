@@ -62,11 +62,11 @@ func (s *state) copy(command *instructions.CopyCommand, node *parser.Node) error
 	if command.From == "" {
 		root, err := filepath.Rel(filepath.Dir(s.opts.Output), s.opts.Context)
 		if err != nil {
-			return err
+			root = s.opts.Context
 		}
 		dockerfile, err := filepath.Rel(s.opts.Context, s.opts.Dockerfile)
-		if err != nil {
-			return err
+		if err != nil || dockerfile == ".." || strings.HasPrefix(dockerfile, ".."+string(filepath.Separator)) {
+			dockerfile = ""
 		}
 		source.Context = &recipe.ContextSource{Root: filepath.ToSlash(root), Dockerfile: filepath.ToSlash(dockerfile), Paths: paths}
 		// Literal context directories establish a directory destination even
@@ -83,19 +83,53 @@ func (s *state) copy(command *instructions.CopyCommand, node *parser.Node) error
 		}
 		index, err := s.graph.copySource(s.input, command.From)
 		if err != nil {
-			return err
+			nc, ok := lookupNamedContext(s.opts.BuildContexts, command.From)
+			if !ok {
+				return err
+			}
+			if len(paths) > 1 && !strings.HasSuffix(normal, "/") {
+				return fmt.Errorf("COPY with multiple sources requires a destination ending in '/'")
+			}
+			switch nc.Kind {
+			case ContextKindDir:
+				root, relErr := filepath.Rel(filepath.Dir(s.opts.Output), nc.Value)
+				if relErr != nil {
+					root = nc.Value
+				}
+				source.Context = &recipe.ContextSource{Root: filepath.ToSlash(root), Dockerfile: "", Paths: paths}
+				if len(paths) == 1 && !strings.ContainsAny(paths[0], "*?[") {
+					info, statErr := os.Lstat(filepath.Join(nc.Value, filepath.FromSlash(paths[0])))
+					if statErr == nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+						s.rememberDirectory(strings.TrimSuffix(normal, "/"))
+					}
+				}
+			case ContextKindImage:
+				if s.opts.resolveExact == nil {
+					return fmt.Errorf("COPY --from=%s: image resolver does not support external image contexts", command.From)
+				}
+				resolved, resErr := s.opts.resolveExact(nc.Value)
+				if resErr != nil {
+					return fmt.Errorf("COPY --from=%s: %w", command.From, resErr)
+				}
+				ref := resolved.Reference
+				source.Image = &ref
+				source.ImagePaths = paths
+			default:
+				return fmt.Errorf("COPY --from=%s: unsupported named context kind %q", command.From, nc.Kind)
+			}
+		} else {
+			producer := s.previous[index]
+			if producer == nil || producer.failed() {
+				return fmt.Errorf("COPY --from stage %s must be translated successfully first", command.From)
+			}
+			if len(paths) > 1 && !strings.HasSuffix(normal, "/") {
+				return fmt.Errorf("COPY with multiple sources requires a destination ending in '/'")
+			}
+			if err := s.copyExecutablePaths(producer, paths, normal, directory, node.StartLine); err != nil {
+				return err
+			}
+			source.Build = &recipe.BuildSource{Name: s.graph.stages[index].unitName(), Paths: paths}
 		}
-		producer := s.previous[index]
-		if producer == nil || producer.failed() {
-			return fmt.Errorf("COPY --from stage %s must be translated successfully first", command.From)
-		}
-		if len(paths) > 1 && !strings.HasSuffix(normal, "/") {
-			return fmt.Errorf("COPY with multiple sources requires a destination ending in '/'")
-		}
-		if err := s.copyExecutablePaths(producer, paths, normal, directory, node.StartLine); err != nil {
-			return err
-		}
-		source.Build = &recipe.BuildSource{Name: s.graph.stages[index].unitName(), Paths: paths}
 	}
 	source.Dest = &normal
 	s.addStage(recipe.Stage{Sources: []recipe.Source{source}})

@@ -214,6 +214,7 @@ func (g *stageGraph) convertPHPStage(st *dockerStage, opts Options, compiled map
 	posix := MSYS2Options{
 		Context: opts.Context, Output: opts.Output, Dockerfile: opts.Dockerfile,
 		ID: opts.ID, Version: opts.Version, BuildArgs: opts.BuildArgs,
+		BuildContexts: opts.BuildContexts, ArtifactOnly: opts.ArtifactOnly,
 		ResolveBase: func(string) (MSYS2Base, error) { return base, nil },
 	}
 	s, err := compileMSYS2Stage(g, &stage, compiled, posix, notes)

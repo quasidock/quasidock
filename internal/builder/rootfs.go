@@ -23,6 +23,7 @@ import (
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
 	"github.com/quasidock/quasidock/internal/recipe"
+	"github.com/quasidock/quasidock/internal/remote"
 	"github.com/quasidock/quasidock/internal/rootfs"
 	"github.com/quasidock/quasidock/internal/roots"
 	"github.com/quasidock/quasidock/internal/store"
@@ -259,21 +260,20 @@ func compileDockerfileForBuild(ctx *context.Context, dockerfilePath string, data
 		if err != nil {
 			return nil, err
 		}
-		rel, relErr := filepath.Rel(contextDir, absPath)
-		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return nil, fmt.Errorf("Dockerfile %s must be inside build context %s", absPath, contextDir)
-		}
 	}
 	res, err := dockerfile.CompileMSYS2(data, dockerfile.MSYS2Options{
-		Output:     absPath,
-		Context:    contextDir,
-		Dockerfile: absPath,
-		ID:         opts.ImageID,
-		Target:     opts.Target,
-		BuildArgs:  opts.BuildArgs,
+		Output:        absPath,
+		Context:       contextDir,
+		Dockerfile:    absPath,
+		ID:            opts.ImageID,
+		Target:        opts.Target,
+		BuildArgs:     opts.BuildArgs,
+		BuildContexts: opts.BuildContexts,
+		ArtifactOnly:  opts.ArtifactOnly,
 		ResolveBase: func(base string) (dockerfile.MSYS2Base, error) {
-			return resolveDockerfileMSYS2Base(ctx, base)
+			return resolveDockerfileMSYS2BasePull(ctx, base, opts.Pull)
 		},
+		ResolveImage: dockerfile.ImageResolver{Context: ctx, Pull: opts.Pull}.ResolveExact,
 	})
 	if err == nil {
 		for _, note := range res.Notes {
@@ -293,14 +293,17 @@ func compileDockerfileForBuild(ctx *context.Context, dockerfilePath string, data
 
 func compileNativeDockerfileForBuild(ctx *context.Context, contextDir, dockerfilePath string, data []byte, opts Options) (*recipe.Recipe, error) {
 	convOpts := dockerfile.Options{
-		Context:    contextDir,
-		Dockerfile: dockerfilePath,
-		Output:     dockerfilePath,
-		ID:         opts.ImageID,
-		Target:     opts.Target,
-		BuildArgs:  opts.BuildArgs,
+		Context:       contextDir,
+		Dockerfile:    dockerfilePath,
+		Output:        dockerfilePath,
+		ID:            opts.ImageID,
+		Target:        opts.Target,
+		BuildArgs:     opts.BuildArgs,
+		BuildContexts: opts.BuildContexts,
+		ArtifactOnly:  opts.ArtifactOnly,
+		Pull:          opts.Pull,
 	}
-	result, err := dockerfile.Convert(data, convOpts, dockerfile.ImageResolver{Context: ctx})
+	result, err := dockerfile.Convert(data, convOpts, dockerfile.ImageResolver{Context: ctx, Pull: opts.Pull})
 	for _, d := range result.Diagnostics {
 		if d.Warning {
 			ctx.Note("note: %s", d.String())
@@ -330,7 +333,11 @@ func compileNativeDockerfileForBuild(ctx *context.Context, contextDir, dockerfil
 	}
 	collectPaths(result.Recipe.Stages)
 	if len(paths) > 0 {
-		captured, err := buildcontext.Inspect(contextDir, filepath.ToSlash(rel), dockerfilePath, paths)
+		dfForInspect := filepath.ToSlash(rel)
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			dfForInspect = dockerfilePath
+		}
+		captured, err := buildcontext.Inspect(contextDir, dfForInspect, dockerfilePath, paths)
 		if err != nil {
 			return nil, fmt.Errorf("%s:1: context: %w", dockerfilePath, err)
 		}
@@ -369,11 +376,29 @@ func compileNativeDockerfileForBuild(ctx *context.Context, contextDir, dockerfil
 }
 
 func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.MSYS2Base, error) {
+	return resolveDockerfileMSYS2BasePull(ctx, base, false)
+}
+
+func resolveDockerfileMSYS2BasePull(ctx *context.Context, base string, pull bool) (dockerfile.MSYS2Base, error) {
 	envRegistry := ""
 	if ctx != nil && ctx.Env != nil {
 		envRegistry = ctx.Env["QUASIDOCK_REGISTRY"]
 	}
 	lookup := func(refName string) (dockerfile.MSYS2Base, bool, error) {
+		if pull && !strings.Contains(refName, "@") {
+			fetched, fetchErr := remote.Fetch(ctx.Store, envRegistry, refName, ctx.Verbose)
+			if fetchErr == nil && fetched != nil {
+				_ = ctx.Store.MarkBuildImage(fetched.ManifestDigest)
+				if fetched.Config.Rootfs != oci.RootfsMSYS2 {
+					return dockerfile.MSYS2Base{}, false, fmt.Errorf("%w: image %q is not an MSYS2 rootfs image (rootfs=%q); direct Dockerfile builds require an MSYS2 rootfs base or scratch", errNonMSYS2Base, refName, fetched.Config.Rootfs)
+				}
+				return dockerfile.MSYS2Base{
+					Reference: fmt.Sprintf("%s@%s", fetched.Config.ID, fetched.ManifestDigest),
+					Rootfs:    fetched.Config.Rootfs,
+					Config:    fetched.Config,
+				}, true, nil
+			}
+		}
 		ref, err := ctx.Store.ResolveLocalImage(envRegistry, refName)
 		if err != nil || ref == nil {
 			return dockerfile.MSYS2Base{}, false, nil
@@ -523,18 +548,75 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	escape := func(p string) string {
 		return strings.ReplaceAll(filepath.ToSlash(filepath.Clean(p)), " ", `\040`)
 	}
+	stageSecrets, err := resolveStageSecrets(m, b.secrets)
+	if err != nil {
+		return fmt.Errorf("stage %s: %w", m.Name, err)
+	}
+	var secretFstabLine string
+	if len(stageSecrets) > 0 {
+		stageSecretDir := filepath.Join(b.path, "secrets", m.Name)
+		defer func() { _ = mounts.RemoveTree(stageSecretDir) }()
+		var cleanups []string
+		defer func() {
+			for _, p := range cleanups {
+				_ = os.Remove(p)
+			}
+		}()
+		needRunSecretsMount := false
+		for _, sec := range stageSecrets {
+			if sec.target == "" {
+				continue
+			}
+			if sec.target == "/run/secrets" {
+				return fmt.Errorf("stage %s: secret %q target cannot be /run/secrets directory itself", m.Name, sec.id)
+			}
+			if strings.HasPrefix(sec.target, "/run/secrets/") {
+				needRunSecretsMount = true
+				relSec := strings.TrimPrefix(sec.target, "/run/secrets/")
+				dst := filepath.Join(stageSecretDir, filepath.FromSlash(relSec))
+				if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+					return fmt.Errorf("stage %s: preparing secret %q: %w", m.Name, sec.id, err)
+				}
+				if err := os.WriteFile(dst, sec.data, 0o400); err != nil {
+					return fmt.Errorf("stage %s: writing secret %q: %w", m.Name, sec.id, err)
+				}
+			} else {
+				relSec := strings.TrimPrefix(sec.target, "/")
+				dst := filepath.Join(realPrefix, filepath.FromSlash(relSec))
+				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+					return fmt.Errorf("stage %s: preparing secret %q: %w", m.Name, sec.id, err)
+				}
+				if err := os.WriteFile(dst, sec.data, 0o400); err != nil {
+					return fmt.Errorf("stage %s: writing secret %q: %w", m.Name, sec.id, err)
+				}
+				cleanups = append(cleanups, dst)
+			}
+		}
+		if needRunSecretsMount {
+			runSecretsDir := filepath.Join(realPrefix, "run", "secrets")
+			if err := os.MkdirAll(runSecretsDir, 0o755); err != nil {
+				return fmt.Errorf("stage %s: creating /run/secrets mount point: %w", m.Name, err)
+			}
+			realSecretDir, cErr := mounts.CanonicalPath(stageSecretDir)
+			if cErr != nil {
+				realSecretDir = stageSecretDir
+			}
+			secretFstabLine = fmt.Sprintf("%s /run/secrets ntfs binary,posix=0,noacl 0 0\n", escape(realSecretDir))
+		}
+	}
 	fstab := fmt.Sprintf("# generated by quasidock build\n"+
 		"none / cygdrive binary,posix=0,noacl 0 0\n"+
 		"%s / ntfs override,binary,posix=0,noacl 0 0\n"+
 		"%s /usr/bin ntfs binary,posix=0,noacl 0 0\n"+
 		"%s /bin ntfs binary,posix=0,noacl 0 0\n"+
 		"%s /tmp ntfs binary,posix=0,noacl 0 0\n"+
-		"%s /home/user ntfs binary,posix=0,noacl 0 0\n",
+		"%s /home/user ntfs binary,posix=0,noacl 0 0\n%s",
 		escape(realPrefix),
 		escape(filepath.Join(realPrefix, "usr", "bin")),
 		escape(filepath.Join(realPrefix, "usr", "bin")),
 		escape(realTmp),
 		escape(realHome),
+		secretFstabLine,
 	)
 	if err := os.WriteFile(filepath.Join(realPrefix, "etc", "fstab"), []byte(fstab), 0o644); err != nil {
 		return fmt.Errorf("stage %s: writing build fstab: %w", m.Name, err)
@@ -612,6 +694,11 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	}
 	if err := environment.Expand(&vars, placeholders, m.Env); err != nil {
 		return err
+	}
+	for _, sec := range stageSecrets {
+		if sec.env != "" {
+			environment.Set(&vars, sec.env, string(sec.data))
+		}
 	}
 
 	profile := b.profile

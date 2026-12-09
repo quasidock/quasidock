@@ -231,6 +231,19 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   that themselves declare `from` are rejected, and all base aliases must resolve
   to distinct image IDs.
 
+- **Buildx (`quasidock buildx` and unified `quasidock build`).** Supports
+  native `buildx build`, `buildx bake` (HCL, JSON, and Compose files, variables,
+  built-in/user functions, `inherits`, `matrix`, `target:` contexts, `--set`,
+  `--print`), exporters (`local`, `tar`, `oci`, `docker`, `image`, `registry`,
+  `cacheonly`), `--secret` / `RUN --mount=type=secret`, `--build-context`,
+  `--cache-from`/`--cache-to` (`local` and `registry`), `--label`, `--annotation`,
+  `--iidfile`, and `--metadata-file` without a Docker daemon. Targets are
+  restricted to `windows/amd64`; multi-target `buildx bake` runs sequentially
+  because builds exclusively mount `B:`; non-secret `RUN --mount` types
+  (`cache`, `bind`, `tmpfs`, `ssh`), `buildx ls`/`create`/`use`/`inspect`/`rm`/`stop`/`du`/`prune`,
+  `buildx imagetools`, and Engine API `/grpc` + `/session` endpoints are out of
+  scope. See [Buildx documentation](buildx.md).
+
 - **Compose (`quasidock compose`).** Compose support runs natively in the CLI
   via `compose-spec/compose-go/v2` without requiring an external Docker daemon
   (external `docker compose` over `internal/dockerapi` is not supported). Default

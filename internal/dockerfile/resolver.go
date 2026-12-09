@@ -12,7 +12,10 @@ import (
 	"github.com/quasidock/quasidock/internal/remote"
 )
 
-type ImageResolver struct{ Context *context.Context }
+type ImageResolver struct {
+	Context *context.Context
+	Pull    bool
+}
 
 func versionMatches(version, prefix string) bool {
 	return prefix == "" || version == prefix || strings.HasPrefix(version, prefix+".")
@@ -52,7 +55,7 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 		}
 		return Dependency{ref, config}, nil
 	}
-	if override == "" && version != "" {
+	if !r.Pull && override == "" && version != "" {
 		idx, err := ctx.Store.ImageCatalog()
 		if err != nil {
 			return Dependency{}, err
@@ -111,16 +114,18 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 		}
 	}
 	// Explicit local selections avoid a network lookup when a pinned image is cached.
-	if ref, err := ctx.Store.ResolveLocalImage(reg, text); err == nil {
-		img, err := ctx.Store.ReadImage(ref.ID, ref.Manifest)
-		if err != nil {
-			return Dependency{}, err
+	if !r.Pull {
+		if ref, err := ctx.Store.ResolveLocalImage(reg, text); err == nil {
+			img, err := ctx.Store.ReadImage(ref.ID, ref.Manifest)
+			if err != nil {
+				return Dependency{}, err
+			}
+			target, err := remote.Resolve(reg, text)
+			if err != nil {
+				return Dependency{}, err
+			}
+			return check(target.Ref.Host+"/"+target.Ref.Repository+"@"+ref.Manifest, img.Config)
 		}
-		target, err := remote.Resolve(reg, text)
-		if err != nil {
-			return Dependency{}, err
-		}
-		return check(target.Ref.Host+"/"+target.Ref.Repository+"@"+ref.Manifest, img.Config)
 	}
 	info, err := remote.FetchInfo(ctx.Store, reg, text, ctx.Verbose)
 	if err != nil {
@@ -140,12 +145,20 @@ func (r ImageResolver) ResolveExact(ref string) (MSYS2Base, error) {
 	}
 	var cfg oci.AppConfig
 	var digest string
-	if local, err := ctx.Store.ResolveLocalImage(reg, ref); err == nil {
-		img, err := ctx.Store.ReadImage(local.ID, local.Manifest)
-		if err != nil {
-			return MSYS2Base{}, err
+	if !r.Pull {
+		if local, err := ctx.Store.ResolveLocalImage(reg, ref); err == nil {
+			img, err := ctx.Store.ReadImage(local.ID, local.Manifest)
+			if err != nil {
+				return MSYS2Base{}, err
+			}
+			digest, cfg = local.Manifest, img.Config
+		} else {
+			info, err := remote.FetchInfo(ctx.Store, reg, ref, ctx.Verbose)
+			if err != nil {
+				return MSYS2Base{}, err
+			}
+			digest, cfg = info.ManifestDigest, *info.Config
 		}
-		digest, cfg = local.Manifest, img.Config
 	} else {
 		info, err := remote.FetchInfo(ctx.Store, reg, ref, ctx.Verbose)
 		if err != nil {

@@ -52,7 +52,7 @@ type stageSelection struct {
 // Native base and command compatibility are checked only during translation.
 func parseStageGraph(parsed *parser.Result, opts Options) (*stageGraph, []Diagnostic) {
 	g := &stageGraph{names: map[string]int{}, escape: parsed.EscapeToken}
-	global := newState(opts, parsed.EscapeToken, map[string]string{})
+	global := newState(opts, parsed.EscapeToken, PlatformArgs())
 	var diagnostics []Diagnostic
 	var current *dockerStage
 	for _, node := range parsed.AST.Children {
@@ -106,6 +106,8 @@ func parseStageGraph(parsed *parser.Result, opts Options) (*stageGraph, []Diagno
 			} else if !externalBaseName(base) {
 				diagnostics = append(diagnostics, g.diagnostic(opts, stage, stage.from.node, g.referenceError(stage, parent).Error()))
 			}
+		} else if nc, ok := lookupNamedContext(opts.BuildContexts, base); ok && nc.Kind == ContextKindImage {
+			stage.base = nc.Value
 		}
 		for _, instruction := range stage.commands {
 			copy, ok := instruction.command.(*instructions.CopyCommand)
@@ -114,6 +116,9 @@ func parseStageGraph(parsed *parser.Result, opts Options) (*stageGraph, []Diagno
 			}
 			source, err := g.copySource(stage, copy.From)
 			if err != nil {
+				if _, ok := lookupNamedContext(opts.BuildContexts, copy.From); ok {
+					continue
+				}
 				diagnostics = append(diagnostics, g.diagnostic(opts, stage, instruction.node, err.Error()))
 				continue
 			}
@@ -225,9 +230,16 @@ func (g *stageGraph) translateStage(stage *dockerStage, parent *state, opts Opti
 			s.diagnostic(stage.from.node.StartLine, "FROM", "parent stage must be translated successfully before its child", false)
 			return s
 		}
-		if stage.from.command.(*instructions.Stage).Platform != "" {
-			s.diagnostic(stage.from.node.StartLine, "FROM", "FROM --platform is unsupported; converted images target windows/amd64", false)
-			return s
+		if fromCmd := stage.from.command.(*instructions.Stage); fromCmd.Platform != "" {
+			plat, err := s.expand(fromCmd.Platform, g.globals)
+			if err != nil {
+				s.diagnostic(stage.from.node.StartLine, "FROM", err.Error(), false)
+				return s
+			}
+			if _, err := NormalizePlatform(plat); err != nil {
+				s.diagnostic(stage.from.node.StartLine, "FROM", err.Error(), false)
+				return s
+			}
 		}
 		s.inherit(parent)
 		s.seenFrom = true

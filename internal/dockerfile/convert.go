@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
@@ -25,6 +26,9 @@ type Options struct {
 	BuildArgs, StageBases                                  map[string]string
 	Tools                                                  map[string]string
 	StageTools                                             map[string]map[string]string
+	BuildContexts                                          map[string]NamedContext
+	ArtifactOnly                                           bool
+	Pull                                                   bool
 }
 
 type Dependency struct {
@@ -120,8 +124,11 @@ func Convert(data []byte, opts Options, resolver Resolver) (Result, error) {
 		s.mkdir(".")
 	}
 	if !s.failed() {
-		if err := s.startup(); err != nil {
-			s.diagnostic(s.startupLine, "CMD/ENTRYPOINT", err.Error(), false)
+		artifact := opts.ArtifactOnly && s.family == "scratch" && s.entry == nil && s.cmd == nil
+		if !artifact {
+			if err := s.startup(); err != nil {
+				s.diagnostic(s.startupLine, "CMD/ENTRYPOINT", err.Error(), false)
+			}
 		}
 	}
 	if !s.failed() {
@@ -150,7 +157,11 @@ func Convert(data []byte, opts Options, resolver Resolver) (Result, error) {
 		s.r.Executables = s.executablePaths()
 		encoded, err := json.Marshal(s.r)
 		if err == nil {
-			_, err = recipe.Parse(opts.Output, encoded)
+			if opts.ArtifactOnly && s.family == "scratch" && len(s.r.Entrypoint) == 0 && len(s.r.Cmd) == 0 {
+				_, err = recipe.ParseArtifact(opts.Output, encoded)
+			} else {
+				_, err = recipe.Parse(opts.Output, encoded)
+			}
 		}
 		if err != nil {
 			s.diagnostic(1, "recipe", err.Error(), false)
@@ -197,7 +208,9 @@ func (e envMap) Keys() []string {
 	return out
 }
 func (s *state) expand(word string, env map[string]string) (string, error) {
-	r, err := s.lex.ProcessWordWithMatches(word, envMap(env))
+	lookup := PlatformArgs()
+	maps.Copy(lookup, env)
+	r, err := s.lex.ProcessWordWithMatches(word, envMap(lookup))
 	if err != nil {
 		return "", err
 	}
@@ -229,11 +242,26 @@ func (s *state) instruction(command any, node *parser.Node) error {
 		s.seenFrom = true
 		s.fromLine = node.StartLine
 		if c.Platform != "" {
-			return errors.New("FROM --platform is unsupported; converted images target windows/amd64")
+			plat, err := s.expand(c.Platform, s.globals)
+			if err != nil {
+				return err
+			}
+			if _, err := NormalizePlatform(plat); err != nil {
+				return err
+			}
 		}
 		base, err := s.expand(c.BaseName, s.globals)
 		if err != nil {
 			return err
+		}
+		var namedImg *NamedContext
+		if nc, ok := lookupNamedContext(s.opts.BuildContexts, base); ok {
+			if nc.Kind != ContextKindImage {
+				return fmt.Errorf("FROM named context %q must reference a docker-image:// image", c.BaseName)
+			}
+			ncCopy := nc
+			namedImg = &ncCopy
+			base = nc.Value
 		}
 		expandedBase := base
 		base = strings.SplitN(base, "@", 2)[0]
@@ -267,6 +295,22 @@ func (s *state) instruction(command any, node *parser.Node) error {
 			}
 			s.family = "scratch"
 		default:
+			if namedImg != nil && s.opts.resolveExact != nil {
+				resolved, err := s.opts.resolveExact(namedImg.Value)
+				if err != nil {
+					return err
+				}
+				alias := SanitizeImageID(resolved.Config.ID)
+				if alias == "" {
+					alias = SanitizeImageID(parts[0])
+				}
+				s.r.From[alias] = resolved.Reference
+				s.family = alias
+				if len(resolved.Config.Entrypoint) > 0 && s.entry == nil {
+					s.entry = &instructions.ShellDependantCmdLine{CmdLine: slices.Clone(resolved.Config.Entrypoint)}
+				}
+				return nil
+			}
 			return fmt.Errorf("base %q is unsupported; use an official node, golang, python, php, composer, ubuntu or debian base, or scratch", c.BaseName)
 		}
 		hasOverride := s.opts.Base != "" || s.toolOverride(s.family) != ""
@@ -355,12 +399,27 @@ func (s *state) instruction(command any, node *parser.Node) error {
 	case *instructions.CopyCommand:
 		return s.copy(c, node)
 	case *instructions.RunCommand:
+		var secretMounts []recipe.SecretMount
 		if len(node.Flags) != 0 {
-			return errors.New("RUN flags and BuildKit mounts/secrets are unsupported")
+			var err error
+			secretMounts, err = parseRunSecretMounts(c, node, func(w string) (string, error) {
+				return s.expand(w, s.variables())
+			}, false)
+			if err != nil {
+				return err
+			}
 		}
 		previous := maps.Clone(s.outputs)
+		beforeStages := len(s.r.Stages)
 		if err := s.run(c.ShellDependantCmdLine, false); err != nil {
 			return err
+		}
+		if len(secretMounts) > 0 {
+			for i := beforeStages; i < len(s.r.Stages); i++ {
+				if len(s.r.Stages[i].Build) > 0 {
+					s.r.Stages[i].Secrets = append(s.r.Stages[i].Secrets, secretMounts...)
+				}
+			}
 		}
 		for _, logical := range s.executablePaths() {
 			if native := s.outputs[logical]; native != logical && previous[logical] != native {
