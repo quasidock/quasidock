@@ -162,13 +162,14 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			Ports:              append([]string(nil), opts.Settings.Ports...),
 		},
 		RunSpec: store.ContainerRunSpec{
-			Args:       append([]string(nil), opts.Args...),
-			Entrypoint: opts.Entrypoint,
-			Env:        append([]string(nil), opts.Settings.Env...),
-			HostCwd:    hostCwd,
-			Workdir:    opts.Workdir,
-			User:       effectiveUser,
-			UserSID:    userSID,
+			Args:              append([]string(nil), opts.Args...),
+			Entrypoint:        opts.Entrypoint,
+			LiteralEntrypoint: opts.LiteralEntrypoint,
+			Env:               append([]string(nil), opts.Settings.Env...),
+			HostCwd:           hostCwd,
+			Workdir:           opts.Workdir,
+			User:              effectiveUser,
+			UserSID:           userSID,
 		},
 	}
 	if opts.Entrypoint != nil {

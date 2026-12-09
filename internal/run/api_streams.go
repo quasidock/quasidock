@@ -42,6 +42,17 @@ type ExecStream struct {
 // StartExecStream validates the target container, dials its exec pipe, and
 // waits for supervisor launch acknowledgement before releasing the container lock.
 func StartExecStream(ctx *context.Context, opts ExecStreamOptions) (*ExecStream, error) {
+	return StartExecStreamContext(stdcontext.Background(), ctx, opts)
+}
+
+// StartExecStreamContext is like StartExecStream, bounded by cancel.
+func StartExecStreamContext(cancel stdcontext.Context, ctx *context.Context, opts ExecStreamOptions) (*ExecStream, error) {
+	if cancel == nil {
+		cancel = stdcontext.Background()
+	}
+	if err := cancel.Err(); err != nil {
+		return nil, err
+	}
 	if len(opts.Args) == 0 || opts.Args[0] == "" {
 		return nil, errors.New("exec requires a command")
 	}
@@ -52,7 +63,7 @@ func StartExecStream(ctx *context.Context, opts ExecStreamOptions) (*ExecStream,
 	if err != nil {
 		return nil, err
 	}
-	rec, op, err := lockTarget(ctx, opts.Container)
+	rec, op, err := lockTargetContext(cancel, ctx, opts.Container)
 	if err != nil {
 		return nil, err
 	}
@@ -94,22 +105,47 @@ func StartExecStream(ctx *context.Context, opts ExecStreamOptions) (*ExecStream,
 		return nil, err
 	}
 	deadline := time.Now().Add(execStartupTimeout)
-	file, err := win32.DialPipe(execPipeName(rec.ID, rec.State.RunID), deadline)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to container exec: %w", err)
+	if ctxDeadline, ok := cancel.Deadline(); ok {
+		deadline = minDeadline(ctxDeadline, deadline)
+	}
+	pipeName := execPipeName(rec.ID, rec.State.RunID)
+	var file *win32.Pipe
+	for {
+		if err := cancel.Err(); err != nil {
+			return nil, err
+		}
+		attempt := minDeadline(deadline, time.Now().Add(50*time.Millisecond))
+		file, err = win32.DialPipe(pipeName, attempt)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(deadline) {
+			if cancel.Err() != nil {
+				return nil, cancel.Err()
+			}
+			return nil, fmt.Errorf("connecting to container exec: %w", err)
+		}
 	}
 	c := &execStream{streamConn: file}
+	stopCancel := stdcontext.AfterFunc(cancel, func() { _ = c.Close() })
+	defer stopCancel()
 	if err := c.SetDeadline(deadline); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
 	if err := c.send(execLaunch, data); err != nil {
 		_ = c.Close()
+		if cancel.Err() != nil {
+			return nil, cancel.Err()
+		}
 		return nil, err
 	}
 	kind, resp, err := c.receive()
 	if err != nil {
 		_ = c.Close()
+		if cancel.Err() != nil {
+			return nil, cancel.Err()
+		}
 		return nil, fmt.Errorf("waiting for exec launch: %w", err)
 	}
 	if kind == execError {

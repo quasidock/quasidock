@@ -231,6 +231,21 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   that themselves declare `from` are rejected, and all base aliases must resolve
   to distinct image IDs.
 
+- **Compose (`quasidock compose`).** Compose support runs natively in the CLI
+  via `compose-spec/compose-go/v2` without requiring an external Docker daemon
+  (external `docker compose` over `internal/dockerapi` is not supported). Default
+  logical networks (`bridge`/`default`) share host loopback unelevated and wire
+  AppContainer `--link` relays automatically for `depends_on` targets with
+  declared `permissions.services`, while private virtual networks
+  (`driver: private`) require Windows HCN and elevation. `healthcheck`
+  (`service_healthy`) is evaluated during `compose up` / `compose up --wait` via
+  `exec`, with no standalone ongoing health monitor afterwards. Multi-service
+  `compose build` runs sequentially because `quasidock build` exclusively mounts
+  `B:`. Read-only mounts, `tmpfs`, `secrets`, `configs`, `privileged`, `cap_add`,
+  `devices`, UDP/ranged ports, Linux namespaces (`ipc`/`pid`/`uts`), and
+  `network_mode: service:/container:` are unsupported. See
+  [Compose documentation](compose.md).
+
 ## Registry, signing, and OCI
 
 - **Image history.** `history` / `image history` describes current layer

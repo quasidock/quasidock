@@ -117,10 +117,11 @@ type Options struct {
 	RestartPolicy store.RestartPolicy
 	Mounts        []mounts.Spec
 	Links         []store.LinkRequest
-	ID            string
-	Args          []string
-	Entrypoint    *string
-	Pull          string
+	ID                string
+	Args              []string
+	Entrypoint        *string
+	LiteralEntrypoint bool
+	Pull              string
 	Image         *store.Ref
 	Name          string
 	Workdir       string
@@ -349,11 +350,12 @@ func superviseAttempt(ctx *context.Context, rec *store.ContainerRecord, runLock 
 		sandboxPtr = &sb
 	}
 	opts := Options{
-		Mounts:        append([]mounts.Spec(nil), rec.HostConfig.Mounts...),
-		ID:            rec.AppID,
-		Args:          append([]string(nil), rec.RunSpec.Args...),
-		Entrypoint:    rec.RunSpec.Entrypoint,
-		Detach:        true,
+		Mounts:            append([]mounts.Spec(nil), rec.HostConfig.Mounts...),
+		ID:                rec.AppID,
+		Args:              append([]string(nil), rec.RunSpec.Args...),
+		Entrypoint:        rec.RunSpec.Entrypoint,
+		LiteralEntrypoint: rec.RunSpec.LiteralEntrypoint,
+		Detach:            true,
 		AutoRemove:    rec.HostConfig.AutoRemove,
 		Interactive:   rec.Config.OpenStdin,
 		TTY:           rec.Config.Tty,
@@ -2103,7 +2105,7 @@ func commandForRunWithRootfs(p oci.Placeholders, table *rootfs.MountTable, cfg o
 	} else if opts.Entrypoint != nil {
 		return Command{}, errors.New("empty --entrypoint needs a command after IMAGE")
 	}
-	cmd, err := resolveCommandWithRootfs(p, table, cfg, requested, explicitEntrypoint, path, systemRoot, overrideCwd)
+	cmd, err := resolveCommandWithRootfs(p, table, cfg, requested, explicitEntrypoint, opts.LiteralEntrypoint, path, systemRoot, overrideCwd)
 	if err != nil {
 		return Command{}, err
 	}
@@ -2112,10 +2114,10 @@ func commandForRunWithRootfs(p oci.Placeholders, table *rootfs.MountTable, cfg o
 }
 
 func resolveCommand(placeholders oci.Placeholders, config oci.AppConfig, requested *string, explicitEntrypoint bool, appPath []string, systemRoot, overrideCwd string) (Command, error) {
-	return resolveCommandWithRootfs(placeholders, nil, config, requested, explicitEntrypoint, appPath, systemRoot, overrideCwd)
+	return resolveCommandWithRootfs(placeholders, nil, config, requested, explicitEntrypoint, false, appPath, systemRoot, overrideCwd)
 }
 
-func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.MountTable, config oci.AppConfig, requested *string, explicitEntrypoint bool, appPath []string, systemRoot, overrideCwd string) (Command, error) {
+func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.MountTable, config oci.AppConfig, requested *string, explicitEntrypoint, literalEntrypoint bool, appPath []string, systemRoot, overrideCwd string) (Command, error) {
 	if requested == nil {
 		if config.FormatVersion >= 4 {
 			command := config.Entrypoint
@@ -2166,15 +2168,15 @@ func resolveCommandWithRootfs(placeholders oci.Placeholders, table *rootfs.Mount
 			}
 		}
 	}
-	if config.FormatVersion >= 4 && strings.EqualFold(name, config.ID) && len(config.Entrypoint) == 0 && len(config.Cmd) > 0 {
+	if !literalEntrypoint && config.FormatVersion >= 4 && strings.EqualFold(name, config.ID) && len(config.Entrypoint) == 0 && len(config.Cmd) > 0 {
 		config.Entrypoint = []string{config.Cmd[0]}
 		config.Cmd = nil
-		return resolveCommandWithRootfs(placeholders, table, config, nil, false, appPath, systemRoot, "")
+		return resolveCommandWithRootfs(placeholders, table, config, nil, false, false, appPath, systemRoot, "")
 	}
-	if len(config.Entrypoint) > 0 && (strings.EqualFold(name, config.ID) || (!explicitEntrypoint && len(config.Entrypoint) > 1 && strings.EqualFold(name, oci.CommandStem(config.Entrypoint[0])))) {
+	if !literalEntrypoint && len(config.Entrypoint) > 0 && (strings.EqualFold(name, config.ID) || (!explicitEntrypoint && len(config.Entrypoint) > 1 && strings.EqualFold(name, oci.CommandStem(config.Entrypoint[0])))) {
 		if config.FormatVersion >= 4 {
 			config.Cmd = nil
-			return resolveCommandWithRootfs(placeholders, table, config, nil, false, appPath, systemRoot, "")
+			return resolveCommandWithRootfs(placeholders, table, config, nil, false, false, appPath, systemRoot, "")
 		}
 		cmdPath := placeholders.CommandPath(config.Entrypoint[0])
 		if table != nil {

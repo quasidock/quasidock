@@ -3,6 +3,7 @@ package builder
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/quasidock/quasidock/internal/buildcontext"
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/dockerfile"
 	"github.com/quasidock/quasidock/internal/environment"
@@ -244,26 +246,126 @@ func IsDockerfile(p string) bool {
 	return base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile")
 }
 
-func compileDockerfileForBuild(ctx *context.Context, dockerfilePath string, data []byte) (*recipe.Recipe, error) {
+var errNonMSYS2Base = errors.New("not an MSYS2 rootfs base")
+
+func compileDockerfileForBuild(ctx *context.Context, dockerfilePath string, data []byte, opts Options) (*recipe.Recipe, error) {
 	absPath, err := filepath.Abs(dockerfilePath)
 	if err != nil {
 		absPath = dockerfilePath
 	}
 	contextDir := filepath.Dir(absPath)
+	if opts.ContextDir != "" {
+		contextDir, err = filepath.Abs(opts.ContextDir)
+		if err != nil {
+			return nil, err
+		}
+		rel, relErr := filepath.Rel(contextDir, absPath)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("Dockerfile %s must be inside build context %s", absPath, contextDir)
+		}
+	}
 	res, err := dockerfile.CompileMSYS2(data, dockerfile.MSYS2Options{
+		Output:     absPath,
 		Context:    contextDir,
 		Dockerfile: absPath,
+		ID:         opts.ImageID,
+		Target:     opts.Target,
+		BuildArgs:  opts.BuildArgs,
 		ResolveBase: func(base string) (dockerfile.MSYS2Base, error) {
 			return resolveDockerfileMSYS2Base(ctx, base)
 		},
 	})
+	if err == nil {
+		for _, note := range res.Notes {
+			ctx.Note("%s", note)
+		}
+		return res.Recipe, nil
+	}
+	if !errors.Is(err, errNonMSYS2Base) {
+		return nil, err
+	}
+	converted, convErr := compileNativeDockerfileForBuild(ctx, contextDir, absPath, data, opts)
+	if convErr != nil {
+		return nil, convErr
+	}
+	return converted, nil
+}
+
+func compileNativeDockerfileForBuild(ctx *context.Context, contextDir, dockerfilePath string, data []byte, opts Options) (*recipe.Recipe, error) {
+	convOpts := dockerfile.Options{
+		Context:    contextDir,
+		Dockerfile: dockerfilePath,
+		Output:     dockerfilePath,
+		ID:         opts.ImageID,
+		Target:     opts.Target,
+		BuildArgs:  opts.BuildArgs,
+	}
+	result, err := dockerfile.Convert(data, convOpts, dockerfile.ImageResolver{Context: ctx})
+	for _, d := range result.Diagnostics {
+		if d.Warning {
+			ctx.Note("note: %s", d.String())
+		} else {
+			ctx.Note("error: %s", d.String())
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	for _, note := range res.Notes {
-		ctx.Note("%s", note)
+	rel, err := filepath.Rel(contextDir, dockerfilePath)
+	if err != nil {
+		rel = filepath.Base(dockerfilePath)
 	}
-	return res.Recipe, nil
+	var paths []string
+	collectPaths := func(stages []recipe.Stage) {
+		for _, stage := range stages {
+			for _, src := range stage.Sources {
+				if src.Context != nil {
+					paths = append(paths, src.Context.Paths...)
+				}
+			}
+		}
+	}
+	for _, unit := range result.Recipe.Builds {
+		collectPaths(unit.Stages)
+	}
+	collectPaths(result.Recipe.Stages)
+	if len(paths) > 0 {
+		captured, err := buildcontext.Inspect(contextDir, filepath.ToSlash(rel), dockerfilePath, paths)
+		if err != nil {
+			return nil, fmt.Errorf("%s:1: context: %w", dockerfilePath, err)
+		}
+		validateContext := func(stages []recipe.Stage, prefix string, executables []string) error {
+			for _, stage := range stages {
+				for _, src := range stage.Sources {
+					if src.Context == nil {
+						continue
+					}
+					copied, err := captured.Copy(src.Context.Paths, *src.Dest, false)
+					if err == nil {
+						err = copied.CheckExecutableCollisions(executables, nil)
+					}
+					if err != nil {
+						key := prefix + stage.Name
+						where := ""
+						if name := result.SourceStages[key]; name != "" {
+							where = "stage " + name + ": "
+						}
+						return fmt.Errorf("%s:%d: COPY: %s%w", dockerfilePath, result.SourceLines[key], where, err)
+					}
+				}
+			}
+			return nil
+		}
+		for _, unit := range result.Recipe.Builds {
+			if err := validateContext(unit.Stages, unit.Name+"/", unit.Executables); err != nil {
+				return nil, err
+			}
+		}
+		if err := validateContext(result.Recipe.Stages, "", result.Recipe.Executables); err != nil {
+			return nil, err
+		}
+	}
+	return result.Recipe, nil
 }
 
 func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.MSYS2Base, error) {
@@ -281,7 +383,7 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 			return dockerfile.MSYS2Base{}, false, err
 		}
 		if img.Config.Rootfs != oci.RootfsMSYS2 {
-			return dockerfile.MSYS2Base{}, false, fmt.Errorf("image %q is not an MSYS2 rootfs image (rootfs=%q); direct Dockerfile builds require an MSYS2 rootfs base or scratch", refName, img.Config.Rootfs)
+			return dockerfile.MSYS2Base{}, false, fmt.Errorf("%w: image %q is not an MSYS2 rootfs image (rootfs=%q); direct Dockerfile builds require an MSYS2 rootfs base or scratch", errNonMSYS2Base, refName, img.Config.Rootfs)
 		}
 		return dockerfile.MSYS2Base{
 			Reference: fmt.Sprintf("%s@%s", img.Config.ID, ref.Manifest),
@@ -365,7 +467,11 @@ func resolveDockerfileMSYS2Base(ctx *context.Context, base string) (dockerfile.M
 				return resolved, nil
 			}
 		}
-
+		if lowerShort == "ubuntu" || lowerShort == "debian" {
+			return dockerfile.MSYS2Base{}, fmt.Errorf("%w: base image %q not found in local store", errNonMSYS2Base, base)
+		}
+	case "node", "golang", "go", "python":
+		return dockerfile.MSYS2Base{}, fmt.Errorf("%w: base image %q is a native Windows family", errNonMSYS2Base, base)
 	}
 
 	return dockerfile.MSYS2Base{}, fmt.Errorf("base image %q not found in local store (build recipes/msys2/base.json or recipes/msys2/minimal.json first)", base)
