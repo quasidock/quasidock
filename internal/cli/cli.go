@@ -1001,6 +1001,7 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 	}
 
 	addGrouped("management",
+		newComposeCmd(ctx, windowsNetworkBackend),
 		newContainerCmd(ctx),
 		newImageCmd(ctx),
 		newNetworkCmd(ctx, windowsNetworkBackend),

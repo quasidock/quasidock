@@ -29,6 +29,10 @@ type Options struct {
 	Rebuild      bool
 	Clean        bool
 	Tags         []string
+	ContextDir   string
+	BuildArgs    map[string]string
+	Target       string
+	ImageID      string
 }
 
 const sourceDateEpoch = "315532800"
@@ -76,7 +80,7 @@ func Build(ctx *context.Context, recipePath string, opts Options) (*oci.Image, e
 	hashBytes := bytesRead
 	isDockerfile := IsDockerfile(recipePath)
 	if isDockerfile {
-		r, err = compileDockerfileForBuild(ctx, recipePath, bytesRead)
+		r, err = compileDockerfileForBuild(ctx, recipePath, bytesRead, opts)
 		if err != nil {
 			return nil, err
 		}

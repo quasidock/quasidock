@@ -4,7 +4,8 @@ Quasidock runs sandboxed Windows programs from OCI-distributed images using a
 Docker-style CLI.
 
 Currently it supports Docker-style container lifecycle management (`create`, `run`, `ps`,
-`logs`, `stats`, `top`, `exec`, `attach`, `wait`, `start`, `restart`, `pause`, `unpause`, `kill`, `stop`, `rm`, `inspect`, `diff`, `commit`, `prune`), per-container isolated data, image
+`logs`, `stats`, `top`, `exec`, `attach`, `wait`, `start`, `restart`, `pause`, `unpause`, `kill`, `stop`, `rm`, `inspect`, `diff`, `commit`, `prune`),
+native [multi-container `compose` stacks](docs/compose.md), per-container isolated data, image
 management, filesystem export, named volumes, local directory bind mounts, and Quasidock images for
 `windows/amd64`.
 
@@ -316,6 +317,7 @@ aliases require `--force`, and existing app defaults remain selected. See
 | `container stop` | `stop` | Stop containers using saved shutdown settings (`-t`/`--time SECONDS` overrides the timeout) |
 | `container rm` | `rm` | Remove containers with optional force and [anonymous-volume cleanup](docs/persistent-storage.md#anonymous-volumes), or [remove a link](docs/networking.md#container-links) |
 | `container prune` | — | Remove all stopped containers |
+| `compose` | — | Define and run multi-container stacks (`up`, `down`, `ps`, `logs`, `config`, `build`, `pull`, `start`, `stop`, `restart`, `rm`, `exec`, `run`, `ls`) — see [Compose guide](docs/compose.md) |
 | `system events` | `events` | Follow container events; replay retained history with time filters |
 
 ```text

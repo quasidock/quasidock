@@ -2,8 +2,10 @@ package run
 
 import (
 	"bytes"
+	stdcontext "context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/process"
+	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
@@ -250,4 +254,63 @@ func TestExecProtocolAndShutdown(t *testing.T) {
 			t.Fatal("shutdown blocked on exec I/O")
 		}
 	})
+}
+
+func TestStartExecStreamContextTimeout(t *testing.T) {
+	st, err := store.Open(t.TempDir(), false, `Software\Quasidock\Test\ExecCtx`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := "run-ctx-timeout"
+	rec := store.ContainerRecord{
+		Name:   "/exec-ctx-fixture",
+		AppID:  "fixture",
+		Image:  "sha256:" + strings.Repeat("d", 64),
+		Config: store.ContainerConfig{Image: "fixture"},
+		State: store.ContainerState{
+			Status:       "running",
+			Running:      true,
+			RunID:        runID,
+			ExecProtocol: execProtocol,
+		},
+	}
+	created, err := st.CreateContainer("exec-ctx-fixture", rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.ID
+	runLk, err := store.OpenLock(st.ContainerRunLockPath(id), true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runLk.Release()
+
+	// Listen on the exec pipe and accept without responding so DialPipe + handshake tests cancellation.
+	ln, err := win32.ListenPipe(execPipeName(id, runID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr == nil {
+			defer func() { _ = conn.Close() }()
+			time.Sleep(2 * time.Second)
+		}
+	}()
+
+	ctx := &context.Context{Store: st, Env: map[string]string{}}
+	cancel, stop := stdcontext.WithTimeout(stdcontext.Background(), 150*time.Millisecond)
+	defer stop()
+	start := time.Now()
+	_, err = StartExecStreamContext(cancel, ctx, ExecStreamOptions{
+		Container: id,
+		Args:      []string{"fixture.exe"},
+	})
+	if !errors.Is(err, stdcontext.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("StartExecStreamContext took too long on timeout: %v", elapsed)
+	}
 }

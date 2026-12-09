@@ -107,14 +107,15 @@ type NetworkAttachment struct {
 // resolved command, so retained containers can be started again.
 type ContainerRunSpec struct {
 	// A nil value records an explicitly inherited variable that was absent.
-	InheritedEnv map[string]*string `json:"InheritedEnv,omitempty"`
-	Args         []string           `json:"Args,omitempty"`
-	Entrypoint   *string            `json:"Entrypoint,omitempty"`
-	Env          []string           `json:"Env,omitempty"`
-	HostCwd      string             `json:"HostCwd,omitempty"`
-	Workdir      string             `json:"Workdir,omitempty"`
-	User         string             `json:"User,omitempty"`
-	UserSID      string             `json:"UserSID,omitempty"`
+	InheritedEnv      map[string]*string `json:"InheritedEnv,omitempty"`
+	Args              []string           `json:"Args,omitempty"`
+	Entrypoint        *string            `json:"Entrypoint,omitempty"`
+	LiteralEntrypoint bool               `json:"LiteralEntrypoint,omitempty"`
+	Env               []string           `json:"Env,omitempty"`
+	HostCwd           string             `json:"HostCwd,omitempty"`
+	Workdir           string             `json:"Workdir,omitempty"`
+	User              string             `json:"User,omitempty"`
+	UserSID           string             `json:"UserSID,omitempty"`
 }
 
 type ContainerRecord struct {

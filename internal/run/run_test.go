@@ -144,3 +144,64 @@ func TestLabelRefusal(t *testing.T) {
 		t.Fatalf("expected 'quasidock's store is in it', got %q", got)
 	}
 }
+
+func TestLiteralEntrypointResolution(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	phpExe := filepath.Join(bin, "php.exe")
+	epExe := filepath.Join(bin, "docker-php-entrypoint.exe")
+	if err := os.WriteFile(phpExe, []byte("php"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(epExe, []byte("ep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := oci.AppConfig{
+		ID:            "php",
+		Version:       "8.5",
+		FormatVersion: 5,
+		Entrypoint:    []string{"bin/docker-php-entrypoint.exe"},
+		Cmd:           []string{"php-fpm"},
+		Path:          []string{"bin"},
+	}
+	p := oci.Placeholders{App: dir, Data: dir}
+
+	// Default behavior: --entrypoint=php preserves the image entrypoint.
+	ep := "php"
+	kept, err := commandForRunWithRootfs(p, nil, cfg, Options{Entrypoint: &ep, Args: []string{"-v"}}, []string{bin}, "", "")
+	if err != nil {
+		t.Fatalf("keep-entrypoint resolution failed: %v", err)
+	}
+	if !strings.EqualFold(kept.Exe, epExe) || !reflect.DeepEqual(kept.Args, []string{"-v"}) {
+		t.Fatalf("expected kept entrypoint %q [-v], got %+v", epExe, kept)
+	}
+
+	// LiteralEntrypoint: runs bin/php.exe directly instead of keeping image entrypoint.
+	lit, err := commandForRunWithRootfs(p, nil, cfg, Options{Entrypoint: &ep, LiteralEntrypoint: true, Args: []string{"-v"}}, []string{bin}, "", "")
+	if err != nil {
+		t.Fatalf("literal entrypoint resolution failed: %v", err)
+	}
+	if !strings.EqualFold(lit.Exe, phpExe) || !reflect.DeepEqual(lit.Args, []string{"-v"}) {
+		t.Fatalf("expected literal entrypoint %q [-v], got %+v", phpExe, lit)
+	}
+
+	// FormatVersion >= 4 with empty Entrypoint and Cmd: LiteralEntrypoint must not substitute Cmd[0].
+	cfgNoEP := oci.AppConfig{
+		ID:            "php",
+		Version:       "8.5",
+		FormatVersion: 5,
+		Cmd:           []string{"bin/docker-php-entrypoint.exe"},
+		Path:          []string{"bin"},
+	}
+	litNoEP, err := commandForRunWithRootfs(p, nil, cfgNoEP, Options{Entrypoint: &ep, LiteralEntrypoint: true, Args: []string{"-v"}}, []string{bin}, "", "")
+	if err != nil {
+		t.Fatalf("literal entrypoint without image entrypoint failed: %v", err)
+	}
+	if !strings.EqualFold(litNoEP.Exe, phpExe) || !reflect.DeepEqual(litNoEP.Args, []string{"-v"}) {
+		t.Fatalf("expected literal entrypoint %q [-v], got %+v", phpExe, litNoEP)
+	}
+}

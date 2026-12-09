@@ -34,6 +34,7 @@ type MSYS2Options struct {
 	Dockerfile  string
 	ID          string
 	Version     string
+	Target      string
 	BuildArgs   map[string]string
 	ResolveBase func(base string) (MSYS2Base, error)
 }
@@ -82,7 +83,7 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 	if len(diags) > 0 {
 		return MSYS2Result{}, formatDiagnostics(diags)
 	}
-	selection, err := graph.selectTarget("")
+	selection, err := graph.selectTarget(opts.Target)
 	if err != nil {
 		return MSYS2Result{}, fmt.Errorf("%s: %w", opts.Dockerfile, err)
 	}

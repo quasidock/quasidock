@@ -213,6 +213,32 @@ func normalizeDispatchArgs(root *cobra.Command, args []string) []string {
 			}
 			continue
 		}
+		if cur.Name() == "compose" && cur.Parent() == root {
+			var rewritten string
+			switch {
+			case arg == "-f":
+				rewritten = "--file"
+				expectVal = true
+			case strings.HasPrefix(arg, "-f="):
+				rewritten = "--file=" + arg[3:]
+			case strings.HasPrefix(arg, "-f") && len(arg) > 2:
+				rewritten = "--file=" + arg[2:]
+			case arg == "-p":
+				rewritten = "--project-name"
+				expectVal = true
+			case strings.HasPrefix(arg, "-p="):
+				rewritten = "--project-name=" + arg[3:]
+			case strings.HasPrefix(arg, "-p") && len(arg) > 2:
+				rewritten = "--project-name=" + arg[2:]
+			}
+			if rewritten != "" {
+				if out == nil {
+					out = slices.Clone(args)
+				}
+				out[i] = rewritten
+				continue
+			}
+		}
 		if strings.HasPrefix(arg, "--") {
 			name, _, hasEq := strings.Cut(arg[2:], "=")
 			if !hasEq {
