@@ -238,9 +238,15 @@ type Registry struct {
 	Client        *http.Client
 	Verbose       bool
 	Broken        error
+	diagnostics   io.Writer
 }
 
 func New(ref Reference, actions string, verbose bool) (*Registry, error) {
+	return NewWithDiagnostics(ref, actions, verbose, nil)
+}
+
+// NewWithDiagnostics sends registry diagnostics to out, defaulting to stderr.
+func NewWithDiagnostics(ref Reference, actions string, verbose bool, out io.Writer) (*Registry, error) {
 	normHost, err := credentials.NormalizeHost(ref.Host)
 	if err != nil {
 		return nil, fmt.Errorf("%q isn't a registry host: %w", ref.Host, err)
@@ -251,10 +257,11 @@ func New(ref Reference, actions string, verbose bool) (*Registry, error) {
 	}
 
 	return &Registry{
-		Ref:     ref,
-		Host:    normHost,
-		Actions: actions,
-		Verbose: verbose,
+		Ref:         ref,
+		Host:        normHost,
+		Actions:     actions,
+		Verbose:     verbose,
+		diagnostics: out,
 		Client: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -262,6 +269,14 @@ func New(ref Reference, actions string, verbose bool) (*Registry, error) {
 			},
 		},
 	}, nil
+}
+
+// DiagnosticWriter returns the destination shared by the registry and its callers.
+func (r *Registry) DiagnosticWriter() io.Writer {
+	if r.diagnostics != nil {
+		return r.diagnostics
+	}
+	return os.Stderr
 }
 
 func (r *Registry) SetPullFrom(repos []string) {
@@ -394,7 +409,7 @@ func (r *Registry) downloadTo(digest string, size *uint64, dest string) (*FileHa
 				}
 				again = true
 				if r.Verbose {
-					fmt.Fprintf(os.Stderr, "  %s: the registry sent the whole blob again; starting over\n", oci.ShortDigest(digest))
+					fmt.Fprintf(r.DiagnosticWriter(), "  %s: the registry sent the whole blob again; starting over\n", oci.ShortDigest(digest))
 				}
 				continue
 			}
@@ -489,7 +504,7 @@ func (r *Registry) GetBlob(digest string, span Span, sink io.Writer) (bool, erro
 				}
 				at += cw.n
 				if r.Verbose {
-					fmt.Fprintf(os.Stderr, "  resuming %s at %d bytes, after %v\n", oci.ShortDigest(digest), at, r.Broken)
+					fmt.Fprintf(r.DiagnosticWriter(), "  resuming %s at %d bytes, after %v\n", oci.ShortDigest(digest), at, r.Broken)
 				}
 				continue
 			}
@@ -594,7 +609,7 @@ func (r *Registry) StartUpload(digest string, mountFrom string) (Upload, error) 
 				}, nil
 			default:
 				if r.Verbose {
-					fmt.Fprintf(os.Stderr, "  mounting %s from %s: HTTP %d\n", oci.ShortDigest(digest), mountFrom, res.Status)
+					fmt.Fprintf(r.DiagnosticWriter(), "  mounting %s from %s: HTTP %d\n", oci.ShortDigest(digest), mountFrom, res.Status)
 				}
 			}
 		}
@@ -651,7 +666,7 @@ func (r *Registry) FinishUpload(started StartedUpload, desc oci.Descriptor, file
 		if errors.Is(err, ErrChunksRefused) {
 			r.NoChunks = true
 			if r.Verbose {
-				fmt.Fprintf(os.Stderr, "  %s doesn't take blobs in chunks; uploading %s in one request\n", r.Ref.Host, oci.ShortDigest(desc.Digest))
+				fmt.Fprintf(r.DiagnosticWriter(), "  %s doesn't take blobs in chunks; uploading %s in one request\n", r.Ref.Host, oci.ShortDigest(desc.Digest))
 			}
 			up, err := r.StartUpload(desc.Digest, "")
 			if err != nil {
@@ -666,7 +681,7 @@ func (r *Registry) FinishUpload(started StartedUpload, desc oci.Descriptor, file
 	}
 
 	if r.Verbose {
-		fmt.Fprintf(os.Stderr, "  sent %s in %d chunks\n", oci.ShortDigest(desc.Digest), chunks)
+		fmt.Fprintf(r.DiagnosticWriter(), "  sent %s in %d chunks\n", oci.ShortDigest(desc.Digest), chunks)
 	}
 	return nil
 }
@@ -794,7 +809,7 @@ func (r *Registry) putChunks(location string, desc oci.Descriptor, filePath stri
 				if rangeStr == "" {
 					rangeStr = "none"
 				}
-				fmt.Fprintf(os.Stderr, "  chunk %d of %s (%d bytes from %d): HTTP %d, Range %s\n",
+				fmt.Fprintf(r.DiagnosticWriter(), "  chunk %d of %s (%d bytes from %d): HTTP %d, Range %s\n",
 					chunks, oci.ShortDigest(desc.Digest), length, offset, res.Status, rangeStr)
 			}
 
@@ -859,7 +874,7 @@ func (r *Registry) putChunks(location string, desc oci.Descriptor, filePath stri
 func (r *Registry) lostUpload(desc oci.Descriptor, offset *uint64, resumes *uint32, broke bool) (string, error) {
 	short := oci.ShortDigest(desc.Digest)
 	if !broke {
-		fmt.Fprintf(os.Stderr, "%s lost the upload of %s at %d of %d bytes (HTTP 404); uploading it in one request\n",
+		fmt.Fprintf(r.DiagnosticWriter(), "%s lost the upload of %s at %d of %d bytes (HTTP 404); uploading it in one request\n",
 			r.Ref.Host, short, *offset, desc.Size)
 		return "", ErrChunksRefused
 	}
@@ -867,7 +882,7 @@ func (r *Registry) lostUpload(desc oci.Descriptor, offset *uint64, resumes *uint
 	if *resumes > 3 {
 		return "", fmt.Errorf("uploading %s to %s failed %d times (the registry lost the upload); giving up", desc.Digest, r.Ref, *resumes-1)
 	}
-	fmt.Fprintf(os.Stderr, "%s lost the upload of %s, which broke off, at %d of %d bytes (HTTP 404); starting it again\n",
+	fmt.Fprintf(r.DiagnosticWriter(), "%s lost the upload of %s, which broke off, at %d of %d bytes (HTTP 404); starting it again\n",
 		r.Ref.Host, short, *offset, desc.Size)
 	*offset = 0
 	up, err := r.StartUpload(desc.Digest, "")
@@ -903,7 +918,7 @@ func (r *Registry) resumeUpload(at string, desc oci.Descriptor, offset *uint64, 
 			break
 		}
 		if r.Verbose {
-			fmt.Fprintf(os.Stderr, "  asking %s how much of %s it has: HTTP %d\n", r.Ref.Host, short, res.Status)
+			fmt.Fprintf(r.DiagnosticWriter(), "  asking %s how much of %s it has: HTTP %d\n", r.Ref.Host, short, res.Status)
 		}
 		time.Sleep(500 * time.Millisecond)
 		waited += 500 * time.Millisecond
@@ -911,11 +926,11 @@ func (r *Registry) resumeUpload(at string, desc oci.Descriptor, offset *uint64, 
 
 	if res.Status != http.StatusNoContent {
 		if failure == nil {
-			fmt.Fprintf(os.Stderr, "%s failed a chunk of %s (%s) and can't say how much of it it has (HTTP %d); uploading it in one request\n",
+			fmt.Fprintf(r.DiagnosticWriter(), "%s failed a chunk of %s (%s) and can't say how much of it it has (HTTP %d); uploading it in one request\n",
 				r.Ref.Host, short, why, res.Status)
 			return "", ErrChunksRefused
 		}
-		fmt.Fprintf(os.Stderr, "upload of %s broke off (%s), and %s can't say how much of it it has (HTTP %d); starting it again\n",
+		fmt.Fprintf(r.DiagnosticWriter(), "upload of %s broke off (%s), and %s can't say how much of it it has (HTTP %d); starting it again\n",
 			short, why, r.Ref.Host, res.Status)
 		*offset = 0
 		up, err := r.StartUpload(desc.Digest, "")
@@ -939,7 +954,7 @@ func (r *Registry) resumeUpload(at string, desc oci.Descriptor, offset *uint64, 
 	if failure != nil {
 		what = "broke off"
 	}
-	fmt.Fprintf(os.Stderr, "upload of %s %s (%s) at %d of %d bytes; resuming\n", short, what, why, *offset, desc.Size)
+	fmt.Fprintf(r.DiagnosticWriter(), "upload of %s %s (%s) at %d of %d bytes; resuming\n", short, what, why, *offset, desc.Size)
 	if res.Location != "" {
 		return res.Location, nil
 	}
@@ -1091,7 +1106,7 @@ func (r *Registry) follow(req request, auth string) (response, error) {
 		if !strings.EqualFold(authority(cur.URL), authority(req.URL)) {
 			curAuth = ""
 			if r.Verbose {
-				fmt.Fprintf(os.Stderr, "  redirected to %s, without the registry token\n", authority(cur.URL))
+				fmt.Fprintf(r.DiagnosticWriter(), "  redirected to %s, without the registry token\n", authority(cur.URL))
 			}
 		}
 	}
@@ -1342,7 +1357,7 @@ func (r *Registry) authenticate(challengeText string) error {
 		// Try without pull_from
 		if len(r.PullFrom) > 0 {
 			if r.Verbose {
-				fmt.Fprintf(os.Stderr, "  %s refused a token that also reads %s; asking without\n", r.Ref.Host, strings.Join(r.PullFrom, ", "))
+				fmt.Fprintf(r.DiagnosticWriter(), "  %s refused a token that also reads %s; asking without\n", r.Ref.Host, strings.Join(r.PullFrom, ", "))
 			}
 			r.PullFrom = nil
 			tok, err = r.fetchToken(*ch, basic, scopes[:1])
@@ -1354,7 +1369,7 @@ func (r *Registry) authenticate(challengeText string) error {
 
 		// Try anonymous if Docker cred refused
 		if cred != nil && cred.IsDocker() && r.Actions == "pull" {
-			fmt.Fprintf(os.Stderr, "  %s refused the credentials %s; pulling without them\n", r.Ref.Host, cred.Origin())
+			fmt.Fprintf(r.DiagnosticWriter(), "  %s refused the credentials %s; pulling without them\n", r.Ref.Host, cred.Origin())
 			tok, err = r.fetchToken(*ch, "", scopes[:1])
 			if err == nil && tok != "" {
 				r.Authorization = tok
@@ -1451,16 +1466,16 @@ func (r *Registry) findCredential() (*credentials.Credential, error) {
 	r.LookedUp = true
 	if r.Verbose {
 		if c != nil {
-			fmt.Fprintf(os.Stderr, "  credentials for %s: %s, %s\n", r.Host, c.User, c.Origin())
+			fmt.Fprintf(r.DiagnosticWriter(), "  credentials for %s: %s, %s\n", r.Host, c.User, c.Origin())
 		} else {
 			defReg := os.Getenv("QUASIDOCK_REGISTRY")
 			if defReg == "" {
 				defReg = credentials.DefaultRegistry
 			}
 			if other := credentials.EnvHostOtherThan(defReg, r.Host); other != "" {
-				fmt.Fprintf(os.Stderr, "  no credentials for %s; %s and %s only go to %s\n", r.Host, credentials.UsernameVar, credentials.PasswordVar, other)
+				fmt.Fprintf(r.DiagnosticWriter(), "  no credentials for %s; %s and %s only go to %s\n", r.Host, credentials.UsernameVar, credentials.PasswordVar, other)
 			} else {
-				fmt.Fprintf(os.Stderr, "  no credentials for %s\n", r.Host)
+				fmt.Fprintf(r.DiagnosticWriter(), "  no credentials for %s\n", r.Host)
 			}
 		}
 	}

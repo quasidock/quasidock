@@ -542,7 +542,7 @@ func fetchInfo(st *store.Store, envRegistry, imageText string, verbose, verify b
 		return Info{}, err
 	}
 
-	reg, err := registry.New(target.Ref, "pull", verbose)
+	reg, err := registry.NewWithDiagnostics(target.Ref, "pull", verbose, st.DiagnosticWriter())
 	if err != nil {
 		return Info{}, err
 	}
@@ -564,11 +564,11 @@ func fetchInfo(st *store.Store, envRegistry, imageText string, verbose, verify b
 		case SigWrong:
 			return Info{}, fmt.Errorf("%s: %s. Nothing was installed", target.Text, check.Why)
 		case SigMissing:
-			context.Note("warning: %s isn't signed; nothing says who made it", target.Text)
+			fmt.Fprintf(reg.DiagnosticWriter(), "warning: %s isn't signed; nothing says who made it\n", target.Text)
 		case SigNoKey:
-			context.Note("signature not checked: no key here for its registry")
+			fmt.Fprintln(reg.DiagnosticWriter(), "signature not checked: no key here for its registry")
 		case SigSigned:
-			context.Note("signed, by key %s", check.Fingerprint)
+			fmt.Fprintf(reg.DiagnosticWriter(), "signed, by key %s\n", check.Fingerprint)
 		}
 	}
 
@@ -649,9 +649,9 @@ func FetchPrepared(st *store.Store, envRegistry, imageText string, verbose bool,
 	var sb strings.Builder
 	WriteName(&sb, *info.Config)
 	WriteContents(st, &sb, *info.Manifest, *info.Config)
-	context.PrintStderr("%s", sb.String())
+	_, _ = io.WriteString(st.DiagnosticWriter(), sb.String())
 
-	reg, err := registry.New(info.Target.Ref, "pull", verbose)
+	reg, err := registry.NewWithDiagnostics(info.Target.Ref, "pull", verbose, st.DiagnosticWriter())
 	if err != nil {
 		return nil, err
 	}
@@ -727,7 +727,7 @@ func DownloadBlobs(st *store.Store, reg *registry.Registry, descs []oci.Descript
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			workerReg, err := registry.New(reg.Ref, reg.Actions, verbose)
+			workerReg, err := registry.NewWithDiagnostics(reg.Ref, reg.Actions, verbose, reg.DiagnosticWriter())
 			if err != nil {
 				errMu.Lock()
 				if firstErr == nil {
@@ -778,7 +778,7 @@ func downloadBlob(st *store.Store, reg *registry.Registry, desc oci.Descriptor, 
 	}
 
 	if desc.Size > 1<<20 && verbose {
-		fmt.Fprintf(os.Stderr, "downloading %s (%d bytes)\n", desc.Digest, desc.Size)
+		fmt.Fprintf(reg.DiagnosticWriter(), "downloading %s (%d bytes)\n", desc.Digest, desc.Size)
 	}
 
 	tmpPath := st.TmpPath("pull")
@@ -852,14 +852,14 @@ func downloadByPlan(st *store.Store, reg *registry.Registry, desc oci.Descriptor
 	copied := plan.Copied()
 	if copied*10 < desc.Size*MinReuseTenths {
 		if verbose {
-			fmt.Fprintf(os.Stderr, "  %s: store layers have %d of %d bytes; downloading whole\n",
+			fmt.Fprintf(reg.DiagnosticWriter(), "  %s: store layers have %d of %d bytes; downloading whole\n",
 				oci.ShortDigest(desc.Digest), copied, desc.Size)
 		}
 		return false, nil
 	}
 
 	if verbose {
-		fmt.Fprintf(os.Stderr, "downloading %s: %d of %d bytes, rest from layers in store\n",
+		fmt.Fprintf(reg.DiagnosticWriter(), "downloading %s: %d of %d bytes, rest from layers in store\n",
 			desc.Digest, desc.Size-copied, desc.Size)
 	}
 
@@ -920,7 +920,7 @@ func downloadByPlan(st *store.Store, reg *registry.Registry, desc oci.Descriptor
 	expectedHex := oci.DigestHex(desc.Digest)
 	if at != uint64(desc.Size) || hashHex != expectedHex {
 		if verbose {
-			fmt.Fprintf(os.Stderr, "%s built from layers isn't matching digest; downloading whole\n", desc.Digest)
+			fmt.Fprintf(reg.DiagnosticWriter(), "%s built from layers isn't matching digest; downloading whole\n", desc.Digest)
 		}
 		return false, nil
 	}
@@ -1029,16 +1029,16 @@ func UploadIfMissing(st *store.Store, reg *registry.Registry, desc oci.Descripto
 	}
 	if up.Kind == registry.UploadMounted {
 		if verbose {
-			fmt.Fprintf(os.Stderr, "mounted %s (%d bytes) from %s\n", desc.Digest, desc.Size, mountFrom)
+			fmt.Fprintf(reg.DiagnosticWriter(), "mounted %s (%d bytes) from %s\n", desc.Digest, desc.Size, mountFrom)
 		}
 		return nil
 	}
 
 	if mountFrom != "" && verbose {
-		fmt.Fprintf(os.Stderr, "  couldn't mount %s from %s\n", oci.ShortDigest(desc.Digest), mountFrom)
+		fmt.Fprintf(reg.DiagnosticWriter(), "  couldn't mount %s from %s\n", oci.ShortDigest(desc.Digest), mountFrom)
 	}
 	if desc.Size > 1<<20 && verbose {
-		fmt.Fprintf(os.Stderr, "uploading %s (%d bytes)\n", desc.Digest, desc.Size)
+		fmt.Fprintf(reg.DiagnosticWriter(), "uploading %s (%d bytes)\n", desc.Digest, desc.Size)
 	}
 
 	return reg.FinishUpload(up.Started, desc, filePath)
@@ -1356,7 +1356,7 @@ func PushImage(ctx *context.Context, img *oci.Image, targetText string, opts Pus
 	}
 
 	mounts := MountSources(ref, img.Source, img.Manifest, img.Config)
-	reg, err := registry.New(ref, "pull,push", ctx.Verbose)
+	reg, err := registry.NewWithDiagnostics(ref, "pull,push", ctx.Verbose, ctx.Store.DiagnosticWriter())
 	if err != nil {
 		return err
 	}

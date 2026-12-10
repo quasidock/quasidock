@@ -50,8 +50,18 @@ type Store struct {
 	Root      string
 	Verbose   bool
 	LedgerKey string
+	// Diagnostics overrides stderr for operations that use a store without a command context.
+	Diagnostics io.Writer
 	// EventWarnings receives best-effort journal failures; nil uses os.Stderr.
 	EventWarnings io.Writer
+}
+
+// DiagnosticWriter returns the store's diagnostics destination, defaulting to stderr.
+func (s *Store) DiagnosticWriter() io.Writer {
+	if s != nil && s.Diagnostics != nil {
+		return s.Diagnostics
+	}
+	return os.Stderr
 }
 
 var subdirs = []string{

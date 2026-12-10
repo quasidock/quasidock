@@ -442,7 +442,7 @@ func Leave(st *store.Store, s *Session) {
 		return
 	}
 	if err := leaveOrFail(st, s); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %s's registry keys stay in HKCU until its next run, `quasidock repair` or `quasidock rmi`\n", s.ID)
+		fmt.Fprintf(st.DiagnosticWriter(), "warning: %s's registry keys stay in HKCU until its next run, `quasidock repair` or `quasidock rmi`\n", s.ID)
 	}
 }
 
@@ -604,7 +604,7 @@ func putInPlace(st *store.Store, id, key, dataDir, hiveDir, leasePath string) er
 
 	if native {
 		_ = deleteKey(key)
-		fmt.Fprintf(os.Stderr, "moved HKCU\\%s aside while %s runs; it comes back when the app ends\n", key, id)
+		fmt.Fprintf(st.DiagnosticWriter(), "moved HKCU\\%s aside while %s runs; it comes back when the app ends\n", key, id)
 	}
 
 	dest, err := regkey.CreateWith(hkcuRoot, key, win32.KEY_ALL_ACCESS)
