@@ -90,10 +90,10 @@ func TestStartsWithHost(t *testing.T) {
 
 func TestNormalizeRule(t *testing.T) {
 	cases := []struct {
-		from, to   string
-		wantFrom   string
-		wantTo     string
-		wantErr    bool
+		from, to string
+		wantFrom string
+		wantTo   string
+		wantErr  bool
 	}{
 		{"docker.io", "ghcr.io/quasidock/quasidock", "docker.io", "ghcr.io/quasidock/quasidock", false},
 		{"index.docker.io/*", "localhost:5000/mirror", "docker.io", "localhost:5000/mirror", false},

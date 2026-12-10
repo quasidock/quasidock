@@ -112,34 +112,36 @@ func grantKey(spec string) string {
 }
 
 type Options struct {
-	Publish       []services.PublishSpec
-	Resources     store.ContainerResources
-	RestartPolicy store.RestartPolicy
-	Mounts        []mounts.Spec
-	Links         []store.LinkRequest
+	Publish           []services.PublishSpec
+	Resources         store.ContainerResources
+	RestartPolicy     store.RestartPolicy
+	Mounts            []mounts.Spec
+	Links             []store.LinkRequest
 	ID                string
 	Args              []string
 	Entrypoint        *string
 	LiteralEntrypoint bool
 	Pull              string
-	Image         *store.Ref
-	Name          string
-	Workdir       string
-	User          string
-	Labels        map[string]string
-	StopSignal    KillSignal
-	StopTimeout   *int
-	Detach        bool
-	AutoRemove    bool
-	Interactive   bool
-	TTY           bool
-	ContainerID   string
-	Settings      Settings
-	operation     *store.ContainerOperation
-	runLock       *store.Lock
-	attachment    *attachRuntime
-	controlEvent  win32.HANDLE
-	networkHelper *networkHelper
+	Image             *store.Ref
+	Name              string
+	Workdir           string
+	User              string
+	Labels            map[string]string
+	StopSignal        KillSignal
+	StopTimeout       *int
+	Detach            bool
+	AutoRemove        bool
+	Interactive       bool
+	TTY               bool
+	ContainerID       string
+	Settings          Settings
+	operation         *store.ContainerOperation
+	runLock           *store.Lock
+	attachment        *attachRuntime
+	controlEvent      win32.HANDLE
+	networkHelper     *networkHelper
+
+	Healthcheck *store.HealthConfig
 }
 
 // ReadyEventName returns the named manual-reset Win32 event signaled by a
@@ -356,17 +358,17 @@ func superviseAttempt(ctx *context.Context, rec *store.ContainerRecord, runLock 
 		Entrypoint:        rec.RunSpec.Entrypoint,
 		LiteralEntrypoint: rec.RunSpec.LiteralEntrypoint,
 		Detach:            true,
-		AutoRemove:    rec.HostConfig.AutoRemove,
-		Interactive:   rec.Config.OpenStdin,
-		TTY:           rec.Config.Tty,
-		ContainerID:   rec.ID,
-		Name:          rec.BareName(),
-		runLock:       runLock,
-		controlEvent:  event,
-		operation:     operation,
-		networkHelper: networkHelper,
-		Resources:     rec.HostConfig.ContainerResources,
-		RestartPolicy: rec.HostConfig.RestartPolicy,
+		AutoRemove:        rec.HostConfig.AutoRemove,
+		Interactive:       rec.Config.OpenStdin,
+		TTY:               rec.Config.Tty,
+		ContainerID:       rec.ID,
+		Name:              rec.BareName(),
+		runLock:           runLock,
+		controlEvent:      event,
+		operation:         operation,
+		networkHelper:     networkHelper,
+		Resources:         rec.HostConfig.ContainerResources,
+		RestartPolicy:     rec.HostConfig.RestartPolicy,
 		Settings: Settings{
 			Sandbox:         sandboxPtr,
 			Filesystem:      append([]string(nil), rec.HostConfig.Filesystem...),

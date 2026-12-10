@@ -53,6 +53,7 @@ type ContainerState struct {
 }
 
 type ContainerConfig struct {
+	Healthcheck *HealthConfig     `json:"Healthcheck,omitempty"`
 	Image       string            `json:"Image"`
 	Entrypoint  []string          `json:"Entrypoint"`
 	Cmd         []string          `json:"Cmd"`
@@ -65,6 +66,15 @@ type ContainerConfig struct {
 	Tty         bool              `json:"Tty"`
 	AttachStdin bool              `json:"AttachStdin"`
 	OpenStdin   bool              `json:"OpenStdin"`
+}
+
+type HealthConfig struct {
+	Test          []string      `json:"Test"`
+	Interval      time.Duration `json:"Interval"`
+	Timeout       time.Duration `json:"Timeout"`
+	StartPeriod   time.Duration `json:"StartPeriod"`
+	StartInterval time.Duration `json:"StartInterval"`
+	Retries       int           `json:"Retries"`
 }
 
 type ContainerHostConfig struct {

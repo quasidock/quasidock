@@ -93,6 +93,11 @@ type Server struct {
 	execMu sync.Mutex
 	execs  map[string]*execRecord
 
+	healthMu      sync.Mutex
+	health        map[string]*healthMonitor
+	healthContext stdcontext.Context
+	stopHealth    stdcontext.CancelFunc
+
 	attachMu      sync.Mutex
 	pendingAttach map[string][]*attachWaiter
 	activeAttach  map[string][]*run.AttachStream
@@ -118,6 +123,7 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 	}
 	buildkitCtx.Stderr = output
 	bk, _ := buildkitrpc.New(&buildkitCtx)
+	healthContext, stopHealth := stdcontext.WithCancel(stdcontext.Background())
 	s := &Server{
 		base:          ctx,
 		stderr:        output,
@@ -125,6 +131,9 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 		buildkit:      bk,
 		shutdownCtx:   stdcontext.Background(),
 		execs:         make(map[string]*execRecord),
+		health:        make(map[string]*healthMonitor),
+		healthContext: healthContext,
+		stopHealth:    stopHealth,
 		pendingAttach: make(map[string][]*attachWaiter),
 		activeAttach:  make(map[string][]*run.AttachStream),
 	}
@@ -132,8 +141,9 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 	return s
 }
 
-// Close releases background BuildKit RPC resources owned by the server.
+// Close releases background resources owned by the server.
 func (s *Server) Close() error {
+	s.stopHealth()
 	if s.buildkit != nil {
 		return s.buildkit.Close()
 	}

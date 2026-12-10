@@ -23,13 +23,13 @@ type Sources struct {
 	prefix               string
 	allowUnresolvedLinks bool
 	outputs              map[string]*tree.Tree
-	ctx       *context.Context
-	fetcher   *Fetcher
-	projects  *Snapshots
-	openFiles []*os.File
-	releases  []func()
-	hashes    []string
-	images    []string
+	ctx                  *context.Context
+	fetcher              *Fetcher
+	projects             *Snapshots
+	openFiles            []*os.File
+	releases             []func()
+	hashes               []string
+	images               []string
 }
 
 func NewSources(ctx *context.Context, baseDir, appID string, projects *Snapshots, mirrors ...string) *Sources {
