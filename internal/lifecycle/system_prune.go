@@ -3,6 +3,9 @@ package lifecycle
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"time"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/grants"
@@ -13,6 +16,46 @@ type ImageAndCachePruneResult struct {
 	Images *store.ImagePrunePlan
 	Cache  []store.BuildCachePruneEntry
 	Bytes  uint64
+}
+
+// BuildCachePruneResult summarizes build cache entries and bytes reclaimed by
+// PruneBuildCache.
+type BuildCachePruneResult struct {
+	Entries []store.BuildCachePruneEntry
+	Bytes   uint64
+}
+
+// PruneBuildCache removes eligible build cache entries and unreferenced build-only
+// blobs while retaining all catalogued images and container-referenced content.
+// The caller holds the exclusive store operation lock.
+func PruneBuildCache(ctx *context.Context, until []time.Time, dry bool) (BuildCachePruneResult, error) {
+	st := ctx.Store
+	idx, err := st.ImageCatalog()
+	if err != nil {
+		return BuildCachePruneResult{}, err
+	}
+	containers, err := st.ListContainers(true)
+	if err != nil {
+		return BuildCachePruneResult{}, err
+	}
+	retained := make([]store.Ref, 0, len(idx.Images))
+	for _, digest := range slices.Sorted(maps.Keys(idx.Images)) {
+		retained = append(retained, idx.Images[digest])
+	}
+	plan := &store.ImagePrunePlan{
+		Retained:   retained,
+		Containers: containers,
+	}
+	var tmp ImageAndCachePruneResult
+	content, err := pruneBuildCache(st, plan, store.ImagePruneOptions{Until: until}, dry, &tmp)
+	if err != nil {
+		return BuildCachePruneResult{}, err
+	}
+	freed, err := content.collect(st, dry)
+	return BuildCachePruneResult{
+		Entries: tmp.Cache,
+		Bytes:   tmp.Bytes + freed,
+	}, err
 }
 
 // PruneImagesAndBuildCache collects content using both sets of surviving

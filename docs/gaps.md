@@ -237,12 +237,17 @@ TERM/KILL requests; recorded exit codes retain Quasidock's Windows semantics.
   `--print`), exporters (`local`, `tar`, `oci`, `docker`, `image`, `registry`,
   `cacheonly`), `--secret` / `RUN --mount=type=secret`, `--build-context`,
   `--cache-from`/`--cache-to` (`local` and `registry`), `--label`, `--annotation`,
-  `--iidfile`, and `--metadata-file` without a Docker daemon. Targets are
-  restricted to `windows/amd64`; multi-target `buildx bake` runs sequentially
-  because builds exclusively mount `B:`; non-secret `RUN --mount` types
-  (`cache`, `bind`, `tmpfs`, `ssh`), `buildx ls`/`create`/`use`/`inspect`/`rm`/`stop`/`du`/`prune`,
-  `buildx imagetools`, and Engine API `/grpc` + `/session` endpoints are out of
-  scope. See [Buildx documentation](buildx.md).
+  `--iidfile`, and `--metadata-file` without a Docker daemon, plus Engine API
+  `/grpc` and `/session` BuildKit RPC endpoints (and `POST /build/prune`) in
+  `quasidock serve` for external `docker build` / `docker buildx` clients. Targets
+  are restricted to `windows/amd64`; multi-target `buildx bake` runs
+  sequentially because builds exclusively mount `B:`; non-secret `RUN --mount`
+  types (`cache`, `bind`, `tmpfs`, `ssh`), `quasidock buildx` CLI builder
+  management (`ls`/`create`/`use`/`inspect`/`rm`/`stop`/`du`/`prune`) and
+  `imagetools`, raw LLB `Definition` execution, custom `# syntax=` frontends,
+  attestations, BuildKit build history APIs, and per-session registry auth
+  (`session/auth`; host Docker credentials are used) are out of scope. See
+  [Buildx documentation](buildx.md).
 
 - **Compose (`quasidock compose`).** Compose support runs natively in the CLI
   via `compose-spec/compose-go/v2` without requiring an external Docker daemon

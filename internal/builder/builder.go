@@ -45,6 +45,7 @@ type Options struct {
 	Labels            map[string]string
 	Annotations       map[string]string
 	Secrets           map[string][]byte
+	SecretLookup      func(id string) ([]byte, bool, error)
 	Pull              bool
 	ArtifactOnly      bool
 	ExternalCache     ExternalCacheLookup
@@ -678,19 +679,20 @@ func runtimeDirs(c oci.AppConfig, dirs []string) []oci.DirPlaceholder {
 }
 
 type BuildRoot struct {
-	path     string
-	drive    *Drive
-	id       string
-	profile  environment.Profile
-	pathDirs []string
-	toolVars []environment.Var
-	msvc     *MSVCToolchain
-	caches   []string
-	secrets  map[string][]byte
-	work     *Work
+	path         string
+	drive        *Drive
+	id           string
+	profile      environment.Profile
+	pathDirs     []string
+	toolVars     []environment.Var
+	msvc         *MSVCToolchain
+	caches       []string
+	secrets      map[string][]byte
+	secretLookup func(id string) ([]byte, bool, error)
+	work         *Work
 }
 
-func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool, secrets map[string][]byte) (*BuildRoot, error) {
+func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool, secrets map[string][]byte, secretLookup func(id string) ([]byte, bool, error)) (*BuildRoot, error) {
 	path, err := ctx.Store.MakeTmpDir(DirPrefix[:len(DirPrefix)-1])
 	if err != nil {
 		return nil, err
@@ -763,16 +765,21 @@ func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool, secrets
 		return nil, err
 	}
 
+	clonedSecrets := maps.Clone(secrets)
+	if clonedSecrets == nil && secretLookup != nil {
+		clonedSecrets = map[string][]byte{}
+	}
 	br := &BuildRoot{
-		path:     path,
-		drive:    drv,
-		id:       r.ID,
-		profile:  profile,
-		pathDirs: pathDirs,
-		toolVars: toolVars,
-		msvc:     msvc,
-		caches:   caches,
-		secrets:  secrets,
+		path:         path,
+		drive:        drv,
+		id:           r.ID,
+		profile:      profile,
+		pathDirs:     pathDirs,
+		toolVars:     toolVars,
+		msvc:         msvc,
+		caches:       caches,
+		secrets:      clonedSecrets,
+		secretLookup: secretLookup,
 	}
 
 	for _, cid := range caches {
@@ -1101,7 +1108,7 @@ func (b *BuildRoot) runCommands(ctx *context.Context, m recipe.Stage, step strin
 	if err := environment.Expand(&vars, oci.Placeholders{App: DriveLetter + `\prefix`, Data: ""}, m.Env); err != nil {
 		return err
 	}
-	stageSecrets, err := resolveStageSecrets(m, b.secrets)
+	stageSecrets, err := resolveStageSecrets(m, b.secrets, b.secretLookup)
 	if err != nil {
 		return err
 	}
@@ -1339,13 +1346,26 @@ type resolvedSecret struct {
 	data   []byte
 }
 
-func resolveStageSecrets(m recipe.Stage, available map[string][]byte) ([]resolvedSecret, error) {
+func resolveStageSecrets(m recipe.Stage, available map[string][]byte, lookup func(id string) ([]byte, bool, error)) ([]resolvedSecret, error) {
 	if len(m.Secrets) == 0 {
 		return nil, nil
 	}
 	var out []resolvedSecret
 	for _, sec := range m.Secrets {
 		data, ok := available[sec.ID]
+		if !ok && lookup != nil {
+			fetched, found, err := lookup(sec.ID)
+			if err != nil {
+				return nil, fmt.Errorf("fetching secret %q: %w", sec.ID, err)
+			}
+			if found {
+				data = fetched
+				ok = true
+				if available != nil {
+					available[sec.ID] = fetched
+				}
+			}
+		}
 		if !ok {
 			if sec.Required {
 				return nil, fmt.Errorf("required secret %q was not provided (use --secret id=%s,...)", sec.ID, sec.ID)

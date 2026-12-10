@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/buildkitrpc"
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
 	"github.com/quasidock/quasidock/internal/store"
@@ -79,10 +80,11 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 // Server serves the Docker Engine HTTP API over a listener (typically a Windows
 // named pipe listener created via win32.ListenPipeWithConfig).
 type Server struct {
-	base    *context.Context
-	stderr  *syncWriter
-	network NetworkBackend
-	handler http.Handler
+	base     *context.Context
+	stderr   *syncWriter
+	network  NetworkBackend
+	buildkit *buildkitrpc.Server
+	handler  http.Handler
 
 	shutdownMu  sync.RWMutex
 	shutdownCtx stdcontext.Context
@@ -105,10 +107,12 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
+	bk, _ := buildkitrpc.New(ctx)
 	s := &Server{
 		base:          ctx,
 		stderr:        &syncWriter{w: stderr},
 		network:       nb,
+		buildkit:      bk,
 		shutdownCtx:   stdcontext.Background(),
 		execs:         make(map[string]*execRecord),
 		pendingAttach: make(map[string][]*attachWaiter),
@@ -116,6 +120,14 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 	}
 	s.handler = s.buildHandler()
 	return s
+}
+
+// Close releases background BuildKit RPC resources owned by the server.
+func (s *Server) Close() error {
+	if s.buildkit != nil {
+		return s.buildkit.Close()
+	}
+	return nil
 }
 
 func (s *Server) serverContext() stdcontext.Context {
@@ -139,6 +151,7 @@ func (s *Server) Serve(ctx stdcontext.Context, ln net.Listener) error {
 	s.shutdownCtx = ctx
 	s.shutdownMu.Unlock()
 	defer func() {
+		_ = s.Close()
 		s.shutdownMu.Lock()
 		s.shutdownCtx = stdcontext.Background()
 		s.shutdownMu.Unlock()
@@ -238,6 +251,13 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("DELETE /networks/{id}", s.handleNetworkDelete)
 	mux.HandleFunc("POST /networks/{id}/connect", s.handleNetworkConnect)
 	mux.HandleFunc("POST /networks/{id}/disconnect", s.handleNetworkDisconnect)
+
+	// BuildKit RPC & Build Cache endpoints
+	if s.buildkit != nil {
+		mux.HandleFunc("POST /grpc", s.buildkit.HandleGRPC)
+		mux.HandleFunc("POST /session", s.buildkit.HandleSession)
+	}
+	mux.HandleFunc("POST /build/prune", s.handleBuildPrune)
 
 	// Fallback returns Docker-style JSON 404.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

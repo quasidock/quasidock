@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/quasidock/quasidock/internal/grants"
+	"github.com/quasidock/quasidock/internal/lifecycle"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/version"
 	"github.com/quasidock/quasidock/internal/win32"
@@ -380,11 +381,70 @@ func (s *Server) handleSystemDF(w http.ResponseWriter, _ *http.Request) {
 			},
 		})
 	}
+	buildCache := make([]map[string]any, 0, len(usage.Cache))
+	for _, c := range usage.Cache {
+		recType := "regular"
+		switch c.Area {
+		case "downloads":
+			recType = "source.local"
+		case "images", "builds":
+			recType = "exec.cachemount"
+		}
+		buildCache = append(buildCache, map[string]any{
+			"ID":          c.Area + "/" + c.Name,
+			"Type":        recType,
+			"Description": c.Area + " cache " + c.Name,
+			"InUse":       false,
+			"Shared":      false,
+			"Size":        c.Size,
+			"UsageCount":  1,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"LayersSize": usage.ImageTotals.Size,
 		"Images":     images,
 		"Containers": containers,
 		"Volumes":    volumes,
-		"BuildCache": []any{},
+		"BuildCache": buildCache,
+	})
+}
+
+func (s *Server) handleBuildPrune(w http.ResponseWriter, r *http.Request) {
+	filters, err := parseDockerFilters(r.URL.Query().Get("filters"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := time.Now()
+	var until []time.Time
+	for _, raw := range filters["until"] {
+		ts, parseErr := parseDockerTime(raw, now)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, parseErr.Error())
+			return
+		}
+		until = append(until, ts)
+	}
+
+	reqCtx := s.requestContext()
+	lock, err := reqCtx.Store.Lock(true)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	defer lock.Release()
+
+	res, err := lifecycle.PruneBuildCache(reqCtx, until, false)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	deleted := make([]string, 0, len(res.Entries))
+	for _, entry := range res.Entries {
+		deleted = append(deleted, entry.Area+"/"+entry.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"CachesDeleted":  deleted,
+		"SpaceReclaimed": res.Bytes,
 	})
 }
