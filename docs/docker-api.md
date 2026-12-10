@@ -136,6 +136,10 @@ paths and reject `:ro`.
   Builds over `/grpc` use the `dockerfile.v0` (or standard `docker/dockerfile`
   `gateway.v0`) frontend targeting `windows/amd64` with host Docker credentials.
 
+Container creation accepts Docker `Healthcheck` probes and reports their current
+result and recent output through `State.Health` on inspection. MSYS2 images accept
+POSIX filesystem mount destinations in short binds and structured mounts.
+
 Unelevated containers without a Windows HCN private network are presented under
 a synthetic `"bridge"` network (`127.0.0.1`) with IPv4 loopback port bindings
 ordered first in `NetworkSettings.Ports`, enabling Traefik (`useBindPortIP=true`)

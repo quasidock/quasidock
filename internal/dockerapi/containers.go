@@ -1,10 +1,13 @@
 package dockerapi
 
 import (
+	"bufio"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -279,11 +282,15 @@ func containerDockerMounts(c store.ContainerRecord) []dockerMountPoint {
 		if m.Type == "volume" {
 			driver = "local"
 		}
+		destination := m.Destination
+		if m.POSIXTarget != "" {
+			destination = m.POSIXTarget
+		}
 		out = append(out, dockerMountPoint{
 			Type:        m.Type,
 			Name:        m.Name,
 			Source:      m.Source,
-			Destination: m.Destination,
+			Destination: destination,
 			Driver:      driver,
 			Mode:        "rw",
 			RW:          m.RW,
@@ -355,6 +362,9 @@ func (s *Server) handleContainerList(w http.ResponseWriter, r *http.Request) {
 				"Networks": nets,
 			},
 			"Mounts": containerDockerMounts(c),
+		}
+		if health := s.containerHealth(&c); health != nil {
+			item["Status"] = fmt.Sprintf("%s (%s)", item["Status"], health.Status)
 		}
 		if showSize {
 			if sz, err := s.base.Store.ContainerSize(c.ID); err == nil {
@@ -557,6 +567,12 @@ func (s *Server) handleContainerInspect(w http.ResponseWriter, r *http.Request) 
 			"MacAddress": "",
 		},
 	}
+	if rec.Config.Healthcheck != nil {
+		resp["Config"].(map[string]any)["Healthcheck"] = rec.Config.Healthcheck
+	}
+	if health := s.containerHealth(rec); health != nil {
+		resp["State"].(map[string]any)["Health"] = health
+	}
 	if queryBool(r, "size") {
 		if sz, err := s.base.Store.ContainerSize(rec.ID); err == nil {
 			resp["SizeRw"] = sz
@@ -567,6 +583,7 @@ func (s *Server) handleContainerInspect(w http.ResponseWriter, r *http.Request) 
 }
 
 type dockerCreateRequest struct {
+	Healthcheck  *store.HealthConfig  `json:"Healthcheck"`
 	Image        string               `json:"Image"`
 	Cmd          []string             `json:"Cmd"`
 	Entrypoint   []string             `json:"Entrypoint"`
@@ -670,9 +687,14 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 		Interactive: body.OpenStdin || body.AttachStdin,
 		TTY:         body.Tty,
 		StopTimeout: body.StopTimeout,
+		Healthcheck: body.Healthcheck,
 		Settings: run.Settings{
 			Env: append([]string(nil), body.Env...),
 		},
+	}
+	if err := validateHealthcheck(opts.Healthcheck); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if body.Entrypoint != nil {
 		if len(body.Entrypoint) == 0 || body.Entrypoint[0] == "" {
@@ -793,6 +815,10 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 				}
 				spec.Source, spec.Target = src, src
 			case "volume", "bind":
+				if imgCfg.Rootfs == oci.RootfsMSYS2 && oci.IsSafePOSIXPath(spec.Target) {
+					spec.POSIXTarget = spec.Target
+					break
+				}
 				norm, err := mounts.NormalizeTarget(spec.Target)
 				if err != nil {
 					writeError(w, http.StatusBadRequest, err.Error())
@@ -883,7 +909,7 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := mounts.ValidateTargets(opts.Mounts); err != nil {
+	if err := mounts.ValidateParsedTargets(opts.Mounts); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -923,8 +949,9 @@ func (s *Server) handleContainerStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	waiters := s.popPendingAttach(rec.ID)
+	var started *store.ContainerRecord
 	if len(waiters) > 0 {
-		_, err = run.StartContainerWithAttach(reqCtx, rec.ID, func(startedRec *store.ContainerRecord, supervisor win32.HANDLE) error {
+		started, err = run.StartContainerWithAttach(reqCtx, rec.ID, func(startedRec *store.ContainerRecord, supervisor win32.HANDLE) error {
 			var firstErr error
 			for _, waiter := range waiters {
 				stream, dialErr := run.DialAttachStream(reqCtx, startedRec, waiter.opts, supervisor)
@@ -940,12 +967,13 @@ func (s *Server) handleContainerStart(w http.ResponseWriter, r *http.Request) {
 			return firstErr
 		})
 	} else {
-		_, err = run.StartContainer(reqCtx, rec.ID)
+		started, err = run.StartContainer(reqCtx, rec.ID)
 	}
 	if err != nil {
 		writeMappedError(w, err)
 		return
 	}
+	s.containerHealth(started)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -974,6 +1002,7 @@ func (s *Server) handleContainerStop(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
+	s.cancelHealth(rec.ID, rec.State.RunID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -989,10 +1018,12 @@ func (s *Server) handleContainerRestart(w http.ResponseWriter, r *http.Request) 
 		}
 		timeout = &v
 	}
-	if _, err := run.RestartContainer(r.Context(), reqCtx, target, timeout); err != nil {
+	started, err := run.RestartContainer(r.Context(), reqCtx, target, timeout)
+	if err != nil {
 		writeMappedError(w, err)
 		return
 	}
+	s.containerHealth(started)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1003,9 +1034,13 @@ func (s *Server) handleContainerKill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := run.KillContainer(s.requestContext(), target, sig); err != nil {
+	rec, err := run.KillContainer(s.requestContext(), target, sig)
+	if err != nil {
 		writeMappedError(w, err)
 		return
+	}
+	if !rec.State.Running {
+		s.cancelHealth(rec.ID, rec.State.RunID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1040,10 +1075,12 @@ func (s *Server) handleContainerDelete(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if _, err := run.RemoveContainer(reqCtx, target, force, volumes); err != nil {
+	rec, err := run.RemoveContainer(reqCtx, target, force, volumes)
+	if err != nil {
 		writeMappedError(w, err)
 		return
 	}
+	s.cancelHealth(rec.ID, rec.State.RunID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1284,7 +1321,7 @@ func (s *Server) handleContainerArchiveHead(w http.ResponseWriter, r *http.Reque
 		writeMappedError(w, err)
 		return
 	}
-	rel := strings.TrimPrefix(strings.ReplaceAll(pathParam, `\`, "/"), "/")
+	rel := strings.TrimPrefix(strings.ReplaceAll(s.archivePath(rec, pathParam), `\`, "/"), "/")
 	full := filepath.Join(rec.DataDir, filepath.FromSlash(rel))
 	info, err := os.Stat(full)
 	if err != nil {
@@ -1299,6 +1336,16 @@ func (s *Server) handleContainerArchiveHead(w http.ResponseWriter, r *http.Reque
 	})
 	w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(statJSON))
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) archivePath(rec *store.ContainerRecord, target string) string {
+	if strings.HasPrefix(target, "/") {
+		image, err := s.base.Store.ReadImage(rec.AppID, rec.Image)
+		if err == nil && image.Config.Rootfs == oci.RootfsMSYS2 {
+			return "/posix" + target
+		}
+	}
+	return target
 }
 
 func (s *Server) handleContainerArchiveGet(w http.ResponseWriter, r *http.Request) {
@@ -1323,7 +1370,7 @@ func (s *Server) handleContainerArchiveGet(w http.ResponseWriter, r *http.Reques
 		_, err := w.Write(p)
 		return err
 	})
-	if err := containercopy.Copy(r.Context(), s.base.Store, rec.ID+":"+pathParam, "-", nil, dst); err != nil {
+	if err := containercopy.Copy(r.Context(), s.base.Store, rec.ID+":"+s.archivePath(rec, pathParam), "-", nil, dst); err != nil {
 		if !wrote {
 			writeMappedError(w, err)
 		}
@@ -1342,7 +1389,18 @@ func (s *Server) handleContainerArchivePut(w http.ResponseWriter, r *http.Reques
 		writeMappedError(w, err)
 		return
 	}
-	if err := containercopy.Copy(r.Context(), s.base.Store, "-", rec.ID+":"+pathParam, r.Body, nil); err != nil {
+	body := bufio.NewReader(r.Body)
+	var input io.Reader = body
+	if magic, _ := body.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gzipInput, err := gzip.NewReader(body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid gzip archive: %v", err))
+			return
+		}
+		defer func() { _ = gzipInput.Close() }()
+		input = gzipInput
+	}
+	if err := containercopy.Copy(r.Context(), s.base.Store, "-", rec.ID+":"+s.archivePath(rec, pathParam), input, nil); err != nil {
 		writeMappedError(w, err)
 		return
 	}

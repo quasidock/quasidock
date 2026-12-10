@@ -135,6 +135,7 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 		Args:       append([]string(nil), opts.Args...),
 		State:      store.ContainerState{Status: "created", RunID: runID, SupervisorID: runID},
 		Config: store.ContainerConfig{
+			Healthcheck: opts.Healthcheck,
 			Image:       imageRef,
 			Cmd:         append([]string(nil), opts.Args...),
 			Env:         append([]string(nil), opts.Settings.Env...),
