@@ -80,9 +80,19 @@ func (g *stageGraph) baseOverrides(opts Options, selection stageSelection) (map[
 }
 
 func distroBase(base string) bool {
+	return debianBase(base) || officialBaseName(base) == "alpine"
+}
+
+func debianBase(base string) bool {
+	name := officialBaseName(base)
+	return name == "ubuntu" || name == "debian"
+}
+
+func officialBaseName(base string) string {
 	base = strings.TrimPrefix(strings.TrimPrefix(base, "docker.io/"), "library/")
-	name := strings.FieldsFunc(base, func(r rune) bool { return r == ':' || r == '@' })
-	return len(name) > 0 && (name[0] == "ubuntu" || name[0] == "debian")
+	base, _, _ = strings.Cut(base, "@")
+	name, _, _ := strings.Cut(base, ":")
+	return name
 }
 
 func (g *stageGraph) targetDiagnostic(opts Options, selection stageSelection) Diagnostic {

@@ -88,6 +88,7 @@ try {
     New-Item -ItemType Directory -Path $configDir | Out-Null
     @'
 omit_containers: [ddev-router, ddev-ssh-agent]
+docker_buildx_version: "0.38.1"
 instrumentation_opt_in: false
 xhprof_mode: prepend
 '@ | Set-Content -Encoding ascii (Join-Path $configDir 'global_config.yaml')

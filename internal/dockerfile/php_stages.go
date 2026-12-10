@@ -77,7 +77,7 @@ func (g *stageGraph) usesPHPFamily(selection stageSelection) bool {
 		if _, _, ok := PHPFamilyReference(st.base); ok {
 			return true
 		}
-		if distroBase(st.base) {
+		if debianBase(st.base) {
 			for _, inst := range st.commands {
 				if run, ok := inst.command.(*instructions.RunCommand); ok {
 					_, pkgs, _ := phpAptRun(run)
@@ -102,13 +102,13 @@ func (g *stageGraph) convertPHPStage(st *dockerStage, opts Options, compiled map
 		// A named Dockerfile stage takes precedence over an image of that name.
 		ref, id, family = "", "", false
 	}
-	if !family && !inherited && !distroBase(st.base) {
+	if !family && !inherited && !debianBase(st.base) {
 		return nil, nil, nil
 	}
 	stage := *st
 	stage.commands = append([]stageInstruction(nil), st.commands...)
 	pkgs := map[string]bool{}
-	if !strings.Contains(st.base, "alpine") {
+	if g.alpineStageBase(st) == "" {
 		for i, inst := range stage.commands {
 			if run, ok := inst.command.(*instructions.RunCommand); ok {
 				script, found, err := phpAptRun(run)
@@ -217,10 +217,14 @@ func (g *stageGraph) convertPHPStage(st *dockerStage, opts Options, compiled map
 		BuildContexts: opts.BuildContexts, ArtifactOnly: opts.ArtifactOnly,
 		ResolveBase: func(string) (MSYS2Base, error) { return base, nil },
 	}
-	s, err := compileMSYS2Stage(g, &stage, compiled, posix, notes)
+	s, err := compileMSYS2Stage(g, &stage, compiled, posix, notes, true)
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, d := range s.apkDiagnostics {
+		*notes = append(*notes, "note: "+d.String())
+	}
+	addComposer = addComposer || s.apkComposerAt != 0
 	if !inherited {
 		s.phpTools = map[string]int{"php": st.index}
 		if id == "composer" {
@@ -267,6 +271,10 @@ func (g *stageGraph) convertPHPStage(st *dockerStage, opts Options, compiled map
 		install.Shell = recipe.ShellMSYS2
 		install.Build = []string{"mkdir -p -- " + posixShellQuote(base.Config.Workdir)}
 	}
-	s.stages = slices.Insert(s.stages, 1, install)
+	at := 1
+	if s.apkComposerAt != 0 {
+		at = s.apkComposerAt
+	}
+	s.stages = slices.Insert(s.stages, at, install)
 	return s, []recipe.BuildUnit{unit}, nil
 }

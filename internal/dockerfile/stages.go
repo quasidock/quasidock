@@ -2,6 +2,7 @@ package dockerfile
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 
 	"github.com/quasidock/quasidock/internal/recipe"
@@ -21,10 +22,16 @@ func (g *stageGraph) convertStages(opts Options, resolver Resolver, selection st
 			var notes []string
 			ms, units, err := g.convertPHPStage(stage, local, posix, &notes)
 			if err != nil {
-				result.Diagnostics = append(result.Diagnostics, g.diagnostic(opts, stage, stage.from.node, err.Error()))
+				var instructionError msys2InstructionError
+				if errors.As(err, &instructionError) {
+					result.Diagnostics = append(result.Diagnostics, instructionError.Diagnostic)
+				} else {
+					result.Diagnostics = append(result.Diagnostics, g.diagnostic(opts, stage, stage.from.node, err.Error()))
+				}
 				return result, conversionError()
 			}
 			if ms != nil {
+				result.Diagnostics = append(result.Diagnostics, ms.apkDiagnostics...)
 				posix[stage.index] = ms
 				tools = append(tools, units...)
 				s := newState(local, g.escape, g.globals)

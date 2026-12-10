@@ -8,7 +8,7 @@ Build QuasiDock and the three images with `task ddev:images`. For an existing bu
 .\out\bin\quasidock.exe buildx bake -f recipes/ddev/docker-bake.hcl
 ```
 
-Use the stock [DDEV v1.25.5 Windows ZIP](https://github.com/ddev/ddev/releases/tag/v1.25.5). Keep its companion executables in the same directory. DDEV installs its Buildx plugin during startup if the required version is missing.
+Use the stock [DDEV v1.25.5 Windows ZIP](https://github.com/ddev/ddev/releases/tag/v1.25.5). Keep its companion executables in the same directory. The smoke test configures DDEV to install Buildx 0.38.1 in its isolated configuration.
 
 ## Run the test project
 
@@ -23,7 +23,7 @@ The test uses two clean stores to compare build digests. It then starts a dedica
 1. Copy [the Compose override](../tests/ddev/project/.ddev/docker-compose.quasidock.yaml) to the project's `.ddev` directory. Set `performance_mode: none`, `php_version: "8.4"`, `webserver_type: nginx-fpm`, and MariaDB version `"11.8"`. Choose free `host_db_port` and `host_webserver_port` values.
 2. Load [the local database settings](../tests/ddev/project/web/sites/default/settings.local.php) after DDEV's generated settings. PHP connects over loopback using the published database port.
 3. Start `quasidock serve -H npipe:////./pipe/quasidock_ddev` in its own terminal. In a second terminal using the same `QUASIDOCK_HOME`, set `DOCKER_HOST` to that pipe URL and use a separate `DDEV_XDG_CONFIG_HOME`.
-4. Run `ddev config global --omit-containers=ddev-router,ddev-ssh-agent --xhprof-mode=prepend` in that isolated configuration. Run `ddev start` in the project directory and open the reported localhost HTTP URL.
+4. Run `ddev config global --omit-containers=ddev-router,ddev-ssh-agent --xhprof-mode=prepend` in that isolated configuration. If Buildx is missing, run `ddev config global --docker-buildx-version=0.38.1` so DDEV can install it. Run `ddev start` in the project directory and open the reported localhost HTTP URL.
 
 Give DDEV's build-log diagnostic a local image alias. Replace `my-project` with the configured project name.
 

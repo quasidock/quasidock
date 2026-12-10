@@ -91,6 +91,10 @@ func (s *state) compileCall(words []commandWord, assigns []*syntax.Assign, wd st
 		compiled, err := s.compileApt(args, runtime)
 		return prefix + compiled, wd, err
 	}
+	if apkCommand(words[0].value) {
+		compiled, err := s.compileAPK(args, runtime)
+		return prefix + compiled, wd, err
+	}
 	if s.aptCleanup(name, args, runtime) {
 		return prefix + "true", wd, nil
 	}

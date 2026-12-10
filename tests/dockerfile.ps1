@@ -298,9 +298,40 @@ echo 'composer-ok';
         $conversionComposerOutput = Invoke-ConversionCLI @('run', '--rm', 'converted-composer')
         if ($conversionComposerOutput -ne 'composer-ok') { throw "Composer output: $conversionComposerOutput" }
         Write-Host 'PASS offline Composer install, inherited autoload stage and PHP runtime isolation'
+
+        $conversionAlpinePHPProject = Join-Path $conversionWork 'alpine-php'
+        New-Item -ItemType Directory -Path $conversionAlpinePHPProject | Out-Null
+        Write-ConversionFile (Join-Path $conversionAlpinePHPProject 'Dockerfile') @"
+FROM php:$conversionPHPVersion-cli-alpine
+RUN apk update && apk add --no-cache make composer && make --version && composer --version
+CMD ["php", "-r", "echo 'alpine-php-ok';"]
+"@
+        Invoke-ConversionCLI @('convert', $conversionAlpinePHPProject, '--tool', "composer=composer:$conversionComposerVersion") | Write-Host
+        Invoke-ConversionCLI @('build', $conversionAlpinePHPProject) | Write-Host
+        $conversionAlpinePHPOutput = Invoke-ConversionCLI @('run', '--rm', 'alpine-php')
+        if ($conversionAlpinePHPOutput -ne 'alpine-php-ok') { throw "Alpine PHP output: $conversionAlpinePHPOutput" }
+        Write-Host 'PASS Alpine PHP APK translation, bundled Make and pinned Composer'
     }
 
     if ($Language -contains 'python') {
+        $conversionAlpineProject = Join-Path $conversionWork 'alpine-python'
+        New-Item -ItemType Directory -Path $conversionAlpineProject | Out-Null
+        Write-ConversionFile (Join-Path $conversionAlpineProject 'Dockerfile') @'
+FROM alpine:3.22
+RUN /sbin/apk update && apk add --no-cache python3 py3-pip && python3 --version
+COPY main.py /main.py
+CMD ["python3", "/main.py"]
+'@
+        Write-ConversionFile (Join-Path $conversionAlpineProject 'main.py') "print('alpine-python-ok')"
+        Invoke-ConversionCLI @('build', '--id', 'alpine-python', $conversionAlpineProject) | Write-Host
+        $conversionAlpineOutput = Invoke-ConversionCLI @('run', '--rm', 'alpine-python')
+        if ($conversionAlpineOutput -ne 'alpine-python-ok') { throw "Alpine Python direct-build output: $conversionAlpineOutput" }
+        Invoke-ConversionCLI @('convert', $conversionAlpineProject, '--id', 'converted-alpine-python') | Write-Host
+        Invoke-ConversionCLI @('build', $conversionAlpineProject) | Write-Host
+        $conversionAlpineOutput = Invoke-ConversionCLI @('run', '--rm', 'converted-alpine-python')
+        if ($conversionAlpineOutput -ne 'alpine-python-ok') { throw "Alpine Python converted-recipe output: $conversionAlpineOutput" }
+        Write-Host 'PASS Alpine APK Python through direct and converted builds'
+
         $conversionFlaskProject = Join-Path $conversionWork 'flask'
         New-Item -ItemType Directory -Path $conversionFlaskProject | Out-Null
         $conversionListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
