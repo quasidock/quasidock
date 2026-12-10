@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -534,7 +535,7 @@ func TestNetworksWithUnavailableAndMockHCN(t *testing.T) {
 		},
 	}
 	env2 := startTestServer(t, mock)
-	resp, data = env2.doJSON(http.MethodPost, "/v1.47/networks/create", map[string]any{"Name": "appnet"})
+	resp, data = env2.doJSON(http.MethodPost, "/v1.47/networks/create", map[string]any{"Name": "appnet", "Driver": "private"})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("networks/create = %d %s", resp.StatusCode, data)
 	}
@@ -550,6 +551,71 @@ func TestNetworksWithUnavailableAndMockHCN(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 after prune, got %d", resp.StatusCode)
 	}
+}
+
+func TestBridgeNetworksWithoutHCNPermission(t *testing.T) {
+	env := startTestServer(t, &dockerapi.NetworkBackend{
+		List:          func() ([]win32.HCNNetwork, error) { return nil, syscall.ERROR_ACCESS_DENIED },
+		CreatePrivate: func(string, func(string) error) (string, error) { return "", syscall.ERROR_ACCESS_DENIED },
+		LockMutation:  func() (func(), error) { return func() {}, nil },
+		DeleteNetwork: func(string) error { return syscall.ERROR_ACCESS_DENIED },
+	})
+	request := func(method, path string, body any, status int) []byte {
+		t.Helper()
+		resp, data := env.doJSON(method, "/v1.47"+path, body)
+		if resp.StatusCode != status {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, resp.StatusCode, data, status)
+		}
+		return data
+	}
+	create := map[string]any{
+		"Name": "ddev_default", "Driver": "bridge",
+		"Labels": map[string]string{"com.ddev.test": "true"},
+	}
+	var network struct{ Id string }
+	data := request(http.MethodPost, "/networks/create", create, http.StatusCreated)
+	if err := json.Unmarshal(data, &network); err != nil || len(network.Id) != 64 {
+		t.Fatalf("invalid network create response: %s (%v)", data, err)
+	}
+	request(http.MethodPost, "/networks/create", create, http.StatusConflict)
+	request(http.MethodPost, "/networks/create", map[string]any{"Name": "private-app", "Driver": "private"}, http.StatusForbidden)
+	request(http.MethodPost, "/networks/create", map[string]string{"Name": "project_default"}, http.StatusCreated)
+
+	labelQuery := url.QueryEscape(`{"label":{"com.ddev.test=true":true}}`)
+	data = request(http.MethodGet, "/networks?filters="+labelQuery, nil, http.StatusOK)
+	if !strings.Contains(string(data), network.Id) || strings.Contains(string(data), "project_default") {
+		t.Fatalf("unexpected filtered network list: %s", data)
+	}
+	data = request(http.MethodGet, "/networks/"+network.Id[:12], nil, http.StatusOK)
+	if !strings.Contains(string(data), `"Driver":"bridge"`) || !strings.Contains(string(data), `"com.ddev.test":"true"`) {
+		t.Fatalf("unexpected bridge network inspect: %s", data)
+	}
+	image := publishDummyImage(t, env.reg, "quasidock/bridge-app", "1.0", "bridge-app", "1.0")
+	request(http.MethodPost, "/images/create?fromImage="+url.QueryEscape(image), nil, http.StatusOK)
+	request(http.MethodPost, "/containers/create?name=bridge-app", map[string]any{
+		"Image":            image,
+		"HostConfig":       map[string]string{"NetworkMode": "ddev_default"},
+		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{"ddev_default": map[string]any{}}},
+	}, http.StatusCreated)
+	member := map[string]string{"Container": "bridge-app"}
+	request(http.MethodPost, "/networks/project_default/connect", member, http.StatusOK)
+	data = request(http.MethodGet, "/containers/bridge-app/json", nil, http.StatusOK)
+	if !strings.Contains(string(data), `"ddev_default":{"NetworkID":"`+network.Id+`"`) || !strings.Contains(string(data), `"project_default":{"NetworkID":`) {
+		t.Fatalf("missing bridge memberships: %s", data)
+	}
+	request(http.MethodDelete, "/networks/ddev_default", nil, http.StatusConflict)
+	data = request(http.MethodPost, "/networks/prune", nil, http.StatusOK)
+	if !strings.Contains(string(data), `"NetworksDeleted":[]`) {
+		t.Fatalf("pruned a referenced bridge network: %s", data)
+	}
+	request(http.MethodPost, "/networks/ddev_default/disconnect", member, http.StatusOK)
+	request(http.MethodPost, "/networks/project_default/disconnect", member, http.StatusOK)
+	request(http.MethodDelete, "/networks/project_default", nil, http.StatusNoContent)
+	data = request(http.MethodPost, "/networks/prune?filters="+labelQuery, nil, http.StatusOK)
+	if !strings.Contains(string(data), `"NetworksDeleted":["ddev_default"]`) {
+		t.Fatalf("bridge network was not pruned: %s", data)
+	}
+	request(http.MethodGet, "/networks/ddev_default", nil, http.StatusNotFound)
 }
 
 func TestDockerAPIMSYS2UserConfig(t *testing.T) {

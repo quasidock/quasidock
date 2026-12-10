@@ -76,6 +76,7 @@ type ContainerHostConfig struct {
 	Sandbox         string                   `json:"Sandbox,omitempty"`
 	Network         *bool                    `json:"Network,omitempty"`
 	Networks        map[string]string        `json:"Networks,omitempty"`
+	BridgeNetworks  map[string]string        `json:"BridgeNetworks,omitempty"`
 	Links           []ContainerLink          `json:"Links,omitempty"`
 	Host            *bool                    `json:"Host,omitempty"`
 	HighEntropyASLR *bool                    `json:"HighEntropyASLR,omitempty"`

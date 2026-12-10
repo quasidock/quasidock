@@ -119,3 +119,10 @@ Unelevated containers without a Windows HCN private network are presented under
 a synthetic `"bridge"` network (`127.0.0.1`) with IPv4 loopback port bindings
 ordered first in `NetworkSettings.Ports`, enabling Traefik (`useBindPortIP=true`)
 and Testcontainers without requiring host elevation.
+
+Network creation through the Engine API defaults to the `bridge` driver. Named
+bridge networks use Quasidock's loopback networking and persist with their labels
+and container memberships in the selected store. They share the default network's
+loopback connectivity and use the same port publishing behavior. Use
+`--driver private` to provision an HCN virtual network from an elevated Windows
+process.
