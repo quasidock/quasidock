@@ -16,6 +16,7 @@ import (
 	"github.com/quasidock/quasidock/internal/catalog"
 	"github.com/quasidock/quasidock/internal/lazy"
 	"github.com/quasidock/quasidock/internal/lifecycle"
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
 	"github.com/quasidock/quasidock/internal/remote"
@@ -193,21 +194,31 @@ func imageMatchesReferenceFilter(tags []string, ref store.Ref, patterns []string
 	candidates := append([]string(nil), tags...)
 	candidates = append(candidates, ref.ID, ref.ID+":"+ref.Version)
 	for _, pat := range patterns {
+		hasSlash := strings.ContainsRune(pat, '/')
+		noHost := hasSlash && !mirrors.StartsWithHost(pat)
 		for _, cand := range candidates {
-			target := cand
-			if !strings.ContainsRune(pat, '/') {
-				if trimmed, ok := strings.CutPrefix(target, regPrefix); ok {
-					target = trimmed
+			targets := []string{cand}
+			if !hasSlash {
+				if trimmed, ok := strings.CutPrefix(cand, regPrefix); ok {
+					targets = []string{trimmed}
+				} else if trimmed, ok := strings.CutPrefix(cand, "docker.io/library/"); ok {
+					targets = []string{trimmed}
+				}
+			} else if noHost {
+				if trimmed, ok := strings.CutPrefix(cand, "docker.io/"); ok {
+					targets = append(targets, trimmed)
 				}
 			}
-			if ok, _ := path.Match(pat, target); ok || target == pat {
-				return true
-			}
-			// Match repository without tag when pattern has no ':'.
-			if !strings.ContainsRune(pat, ':') {
-				if repo, _, hasTag := strings.Cut(target, ":"); hasTag {
-					if ok, _ := path.Match(pat, repo); ok || repo == pat {
-						return true
+			for _, target := range targets {
+				if ok, _ := path.Match(pat, target); ok || target == pat {
+					return true
+				}
+				// Match repository without tag when pattern has no ':'.
+				if !strings.ContainsRune(pat, ':') {
+					if repo, _, hasTag := strings.Cut(target, ":"); hasTag {
+						if ok, _ := path.Match(pat, repo); ok || repo == pat {
+							return true
+						}
 					}
 				}
 			}
@@ -259,8 +270,8 @@ func decodeImagePath(s string) string {
 	return s
 }
 
-func (s *Server) resolveImageByNameOrPrefix(idx *store.ImageIndex, envReg, target string) (*store.Ref, error) {
-	if ref, err := idx.Resolve(envReg, target); err == nil {
+func (s *Server) resolveImageByNameOrPrefix(st *store.Store, idx *store.ImageIndex, envReg, target string) (*store.Ref, error) {
+	if ref, err := idx.ResolveForStore(st, envReg, target); err == nil {
 		return ref, nil
 	}
 	// Support short 12+ hex digest IDs used by Docker CLI.
@@ -297,7 +308,7 @@ func (s *Server) handleImageInspect(w http.ResponseWriter, _ *http.Request, name
 		writeMappedError(w, err)
 		return
 	}
-	ref, err := s.resolveImageByNameOrPrefix(idx, reqCtx.Env["QUASIDOCK_REGISTRY"], name)
+	ref, err := s.resolveImageByNameOrPrefix(reqCtx.Store, idx, reqCtx.Env["QUASIDOCK_REGISTRY"], name)
 	if err != nil {
 		writeMappedError(w, err)
 		return
@@ -375,7 +386,7 @@ func (s *Server) handleImageHistory(w http.ResponseWriter, _ *http.Request, name
 		writeMappedError(w, err)
 		return
 	}
-	ref, err := s.resolveImageByNameOrPrefix(idx, reqCtx.Env["QUASIDOCK_REGISTRY"], name)
+	ref, err := s.resolveImageByNameOrPrefix(reqCtx.Store, idx, reqCtx.Env["QUASIDOCK_REGISTRY"], name)
 	if err != nil {
 		writeMappedError(w, err)
 		return
@@ -481,6 +492,9 @@ func (s *Server) handleImageCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sendStatus("Pulling from " + refStr)
+	if target, rErr := remote.ResolveForStore(reqCtx.Store, reqCtx.Env["QUASIDOCK_REGISTRY"], refStr); rErr == nil && target.Redirected {
+		sendStatus("Redirecting to " + target.Text)
+	}
 	img, err := remote.FetchPrepared(reqCtx.Store, reqCtx.Env["QUASIDOCK_REGISTRY"], refStr, reqCtx.Verbose, nil)
 	if err != nil {
 		_ = enc.Encode(map[string]any{

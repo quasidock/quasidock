@@ -9,11 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
 )
 
-const DefaultImageRegistry = "ghcr.io/quasidock/quasidock"
+const DefaultImageRegistry = mirrors.DefaultRegistry
 
 var ErrImageNotFound = errors.New("image is not cached")
 
@@ -30,30 +31,22 @@ func newImageIndex() *ImageIndex {
 	return &ImageIndex{Version: 1, Images: map[string]Ref{}, Names: map[string]string{}, Defaults: map[string]string{}}
 }
 
-// ImageName expands Quasidock's short names and makes the implicit latest tag
-// explicit. It deliberately does not apply Docker Hub's namespace rules.
+// ImageName expands Quasidock's short app IDs, canonicalizes Docker Hub
+// references (including library/ and org/repo shorthand), and makes the
+// implicit latest tag explicit.
 func ImageName(envRegistry, text string) (string, error) {
-	if !strings.ContainsRune(text, '/') {
-		end := strings.IndexAny(text, ":@")
-		if end < 0 {
-			end = len(text)
-		}
-		if !oci.IsValidID(text[:end]) {
-			return "", fmt.Errorf("invalid image reference %q", text)
-		}
-		if envRegistry == "" {
-			envRegistry = DefaultImageRegistry
-		}
-		text = strings.TrimRight(envRegistry, "/") + "/" + strings.ToLower(text[:end]) + text[end:]
-	}
-	ref, err := registry.ParseReference(text)
+	parsed, err := mirrors.ParseInput(envRegistry, text)
 	if err != nil {
 		return "", fmt.Errorf("invalid image reference %q: %w", text, err)
 	}
+	return canonicalRefName(parsed.Canonical), nil
+}
+
+func canonicalRefName(ref registry.Reference) string {
 	if ref.Tag == "" && ref.Digest == "" {
 		ref.Tag = "latest"
 	}
-	return ref.String(), nil
+	return ref.String()
 }
 
 func (s *Store) readImageIndex() (*ImageIndex, error) {
@@ -174,43 +167,85 @@ func (s *Store) changeImages(change func(*ImageIndex) error) error {
 	return s.writeImageIndex(idx)
 }
 
+func (idx *ImageIndex) lookupByName(name string) string {
+	if digest := idx.Names[name]; digest != "" {
+		return digest
+	}
+	// A repository-qualified digest selects its exact known manifest even
+	// when it was originally cached through another tag of that repository.
+	ref, _ := registry.ParseReference(name)
+	if ref.Digest == "" {
+		return ""
+	}
+	if cached, ok := idx.Images[ref.Digest]; ok {
+		origin, _ := registry.ParseReference(cached.Source)
+		if origin.Host == ref.Host && origin.Repository == ref.Repository {
+			return ref.Digest
+		}
+		for _, repository := range cached.Repositories {
+			if repository == ref.Host+"/"+ref.Repository {
+				return ref.Digest
+			}
+		}
+	}
+	for n, d := range idx.Names {
+		r, _ := registry.ParseReference(n)
+		if d == ref.Digest && r.Host == ref.Host && r.Repository == ref.Repository {
+			return d
+		}
+	}
+	return ""
+}
+
 func (idx *ImageIndex) Resolve(envRegistry, text string) (*Ref, error) {
+	return idx.ResolveForStore(nil, envRegistry, text)
+}
+
+func (idx *ImageIndex) ResolveForStore(st *Store, envRegistry, text string) (*Ref, error) {
 	digest := ""
 	if oci.DigestHex(text) != "" {
 		digest = text
-	} else if oci.IsValidID(text) {
-		digest = idx.Defaults[strings.ToLower(text)]
-	}
-	if digest == "" {
-		name, err := ImageName(envRegistry, text)
+	} else {
+		var storeRoot string
+		var storeEnv map[string]string
+		if st != nil {
+			storeRoot = st.Root
+			storeEnv = st.Env
+		}
+		cfg, err := mirrors.Load(storeRoot, storeEnv)
 		if err != nil {
 			return nil, err
 		}
-		digest = idx.Names[name]
-		// A repository-qualified digest selects its exact known manifest even
-		// when it was originally cached through another tag of that repository.
-		if digest == "" {
-			ref, _ := registry.ParseReference(name)
-			if ref.Digest != "" {
-				if cached, ok := idx.Images[ref.Digest]; ok {
-					origin, _ := registry.ParseReference(cached.Source)
-					if origin.Host == ref.Host && origin.Repository == ref.Repository {
-						digest = ref.Digest
-					}
-					for _, repository := range cached.Repositories {
-						if repository == ref.Host+"/"+ref.Repository {
-							digest = ref.Digest
-							break
-						}
+		res, resErr := cfg.Resolve(envRegistry, text)
+
+		if oci.IsValidID(text) {
+			if resErr == nil && res.Redirected && res.Custom {
+				digest = idx.lookupByName(canonicalRefName(res.Original))
+				if digest == "" {
+					digest = idx.lookupByName(canonicalRefName(res.Target))
+				}
+				if digest == "" {
+					digest = idx.Defaults[strings.ToLower(text)]
+				}
+			} else {
+				digest = idx.Defaults[strings.ToLower(text)]
+				if digest == "" {
+					if name, nameErr := ImageName(envRegistry, text); nameErr == nil {
+						digest = idx.lookupByName(name)
 					}
 				}
-				for n, d := range idx.Names {
-					r, _ := registry.ParseReference(n)
-					if d == ref.Digest && r.Host == ref.Host && r.Repository == ref.Repository {
-						digest = d
-						break
-					}
+				if digest == "" && resErr == nil && res.Redirected {
+					digest = idx.lookupByName(canonicalRefName(res.Target))
 				}
+			}
+		} else {
+			name, err := ImageName(envRegistry, text)
+			if err != nil {
+				return nil, err
+			}
+			digest = idx.lookupByName(name)
+			if digest == "" && resErr == nil && res.Redirected {
+				digest = idx.lookupByName(canonicalRefName(res.Target))
 			}
 		}
 	}
@@ -226,7 +261,7 @@ func (s *Store) ResolveLocalImage(envRegistry, text string) (*Ref, error) {
 	if err != nil {
 		return nil, err
 	}
-	return idx.Resolve(envRegistry, text)
+	return idx.ResolveForStore(s, envRegistry, text)
 }
 
 // DefaultPolicy controls how RegisterImageWithTags updates idx.Defaults[id].
@@ -305,7 +340,7 @@ func (s *Store) TagImage(envRegistry, source, target string) error {
 		return errors.New("tag target must be a name and tag, not a digest")
 	}
 	return s.changeImages(func(idx *ImageIndex) error {
-		ref, err := idx.Resolve(envRegistry, source)
+		ref, err := idx.ResolveForStore(s, envRegistry, source)
 		if err != nil {
 			return err
 		}
@@ -353,7 +388,7 @@ func (s *Store) RemoveImage(envRegistry, text string) (*Ref, bool, error) {
 	var removed *Ref
 	lastApp := false
 	err := s.changeImages(func(idx *ImageIndex) error {
-		ref, err := idx.Resolve(envRegistry, text)
+		ref, err := idx.ResolveForStore(s, envRegistry, text)
 		if err != nil {
 			return err
 		}

@@ -54,6 +54,8 @@ type Store struct {
 	Diagnostics io.Writer
 	// EventWarnings receives best-effort journal failures; nil uses os.Stderr.
 	EventWarnings io.Writer
+	// Env optionally provides command environment overrides for mirror/redirect settings.
+	Env map[string]string
 }
 
 // DiagnosticWriter returns the store's diagnostics destination, defaulting to stderr.

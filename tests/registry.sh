@@ -581,7 +581,7 @@ ghcr_cat() {
 check "ghcr.io: cat a file of an eStargz layer by Range requests" ghcr_cat
 # Credentials in the environment are for the default registry (ghcr.io), so
 # Docker Hub never sees them; if it did, it would refuse these.
-docker_hub() { QUASIDOCK_REGISTRY_USERNAME=quasidock-nobody QUASIDOCK_REGISTRY_PASSWORD=wrong refused docker.io/library/alpine:3.20; }
+docker_hub() { QUASIDOCK_DOCKERHUB_REDIRECT=false QUASIDOCK_REGISTRY_USERNAME=quasidock-nobody QUASIDOCK_REGISTRY_PASSWORD=wrong refused docker.io/library/alpine:3.20; }
 check "Docker Hub: anonymous token despite credentials for ghcr.io" docker_hub
 
 if [ -n "${AUTH_REGISTRY:-}" ]; then

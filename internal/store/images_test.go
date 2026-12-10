@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 )
 
@@ -363,5 +364,71 @@ func TestRegisterImageWithTagsAndDefaultPolicy(t *testing.T) {
 	gotFPM, err := st.ResolveLocalImage("", "php:8.5-fpm")
 	if err != nil || gotFPM.Manifest != fpmImg.Manifest {
 		t.Fatalf("resolve php:8.5-fpm = %+v %v", gotFPM, err)
+	}
+}
+
+func TestDockerHubCanonicalizationAndLocalRedirectResolve(t *testing.T) {
+	for _, tc := range []struct {
+		reg, in, want string
+	}{
+		{"", "library/nginx", "docker.io/library/nginx:latest"},
+		{"", "docker.io/nginx:1", "docker.io/library/nginx:1"},
+		{"", "index.docker.io/library/nginx", "docker.io/library/nginx:latest"},
+		{"", "ddev/ddev-webserver:v1.25.2", "docker.io/ddev/ddev-webserver:v1.25.2"},
+		{"localhost:5000/qd", "nginx", "localhost:5000/qd/nginx:latest"},
+	} {
+		got, err := ImageName(tc.reg, tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("ImageName(%q, %q) = (%q, %v), want %q", tc.reg, tc.in, got, err, tc.want)
+		}
+	}
+
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Env = map[string]string{}
+	nginxRef := catalogFixture(t, st, "1")
+	nginxRef.ID = "nginx"
+	if err := st.RegisterImage(nginxRef, DefaultImageRegistry+"/nginx:1", true); err != nil {
+		t.Fatal(err)
+	}
+	ddevRef := catalogFixture(t, st, "v1")
+	ddevRef.ID = "ddev-web"
+	if err := st.RegisterImage(ddevRef, DefaultImageRegistry+"/ddev/ddev-webserver:v1", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Docker Hub refs resolve to redirected Quasidock registry images in local store.
+	for _, q := range []string{"docker.io/library/nginx:1", "library/nginx:1", "docker.io/nginx:1", "index.docker.io/library/nginx:1"} {
+		got, err := st.ResolveLocalImage("", q)
+		if err != nil || got.Manifest != nginxRef.Manifest {
+			t.Fatalf("ResolveLocalImage(%q) = (%+v, %v), want %s", q, got, err, nginxRef.Manifest)
+		}
+	}
+	if got, err := st.ResolveLocalImage("", "ddev/ddev-webserver:v1"); err != nil || got.Manifest != ddevRef.Manifest {
+		t.Fatalf("ResolveLocalImage(ddev/ddev-webserver:v1) = (%+v, %v)", got, err)
+	}
+
+	// TagImage accepts org/repo:tag shorthand.
+	if err := st.TagImage("", nginxRef.Manifest, "myorg/nginx:local"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ResolveLocalImage("", "docker.io/myorg/nginx:local"); err != nil || got.Manifest != nginxRef.Manifest {
+		t.Fatalf("tagged org/repo lookup failed: %+v %v", got, err)
+	}
+
+	// Custom rule in mirrors.json maps mysql -> nginx.
+	if _, _, err := mirrors.AddRule(st.Root, "mysql", "nginx"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ResolveLocalImage("", "mysql:1"); err != nil || got.Manifest != nginxRef.Manifest {
+		t.Fatalf("custom remap local resolve failed: %+v %v", got, err)
+	}
+
+	// Disabling Docker Hub redirect stops fallback lookup for un-aliased Docker Hub refs.
+	st.Env[mirrors.DockerHubRedirectVar] = "false"
+	if _, err := st.ResolveLocalImage("", "docker.io/library/nginx:1"); !errors.Is(err, ErrImageNotFound) {
+		t.Fatalf("expected ErrImageNotFound when redirect disabled, got %v", err)
 	}
 }

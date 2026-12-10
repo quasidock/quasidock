@@ -16,6 +16,7 @@ import (
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/estargz"
 	"github.com/quasidock/quasidock/internal/format"
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
 	"github.com/quasidock/quasidock/internal/signature"
@@ -24,8 +25,8 @@ import (
 )
 
 const (
-	DefaultRegistry = store.DefaultImageRegistry
-	RegistryVar     = "QUASIDOCK_REGISTRY"
+	DefaultRegistry = mirrors.DefaultRegistry
+	RegistryVar     = mirrors.RegistryVar
 	MaxBlobWorkers  = 4
 	MinReuseTenths  = 1
 )
@@ -35,9 +36,12 @@ var (
 )
 
 type Target struct {
-	Text  string
-	Ref   registry.Reference
-	AppID *string
+	Text         string
+	Ref          registry.Reference
+	AppID        *string
+	OriginalText string
+	Redirected   bool
+	RedirectRule string
 }
 
 type Short struct {
@@ -67,37 +71,64 @@ func ExpandShort(reg, text string) (*Short, error) {
 	}, nil
 }
 
-// Resolve resolves an image text (short app ID or full reference) into a Target.
+// Resolve resolves an image text (short app ID or full reference) into a Target,
+// applying mirror and Docker Hub redirection rules from the environment.
 func Resolve(envRegistry, text string) (Target, error) {
+	return ResolveForStore(nil, envRegistry, text)
+}
+
+// ResolveForStore resolves an image text using mirror and Docker Hub
+// redirection rules from st (mirrors.json / st.Env) and the environment.
+func ResolveForStore(st *store.Store, envRegistry, text string) (Target, error) {
 	if oci.DigestHex(text) != "" {
 		return Target{}, fmt.Errorf("%s is a local image ID; use a repository@digest reference for registry operations", text)
 	}
-	if envRegistry == "" {
-		envRegistry = DefaultRegistry
+	var storeRoot string
+	var storeEnv map[string]string
+	if st != nil {
+		storeRoot = st.Root
+		storeEnv = st.Env
 	}
-	short, err := ExpandShort(envRegistry, text)
+	cfg, err := mirrors.Load(storeRoot, storeEnv)
 	if err != nil {
-		return Target{}, fmt.Errorf("%q isn't an app id, or an image reference like ghcr.io/owner/app:tag", text)
+		return Target{}, err
 	}
-	full := text
-	if short != nil {
-		full = short.Text
-	}
-	ref, err := registry.ParseReference(full)
+	res, err := cfg.Resolve(envRegistry, text)
 	if err != nil {
-		if short != nil {
-			return Target{}, fmt.Errorf("%s (from %s) isn't a valid image reference; check %s", full, text, RegistryVar)
-		}
-		return Target{}, fmt.Errorf("%q isn't an image reference like ghcr.io/owner/app:tag or localhost:5000/app@sha256:...", text)
+		return Target{}, err
 	}
 	var appID *string
-	if short != nil {
-		appID = &short.AppID
+	if !res.Redirected && res.Input.BareAppID != "" {
+		id := res.Input.BareAppID
+		appID = &id
 	}
 	return Target{
-		Text:  full,
-		Ref:   ref,
-		AppID: appID,
+		Text:         res.Target.String(),
+		Ref:          res.Target,
+		AppID:        appID,
+		OriginalText: res.Original.String(),
+		Redirected:   res.Redirected,
+		RedirectRule: res.RuleDesc,
+	}, nil
+}
+
+// ResolveDirect parses an image reference without applying pull mirror or
+// redirection rules (used for push and signing targets).
+func ResolveDirect(envRegistry, text string) (Target, error) {
+	parsed, err := mirrors.ParseInput(envRegistry, text)
+	if err != nil {
+		return Target{}, err
+	}
+	var appID *string
+	if parsed.BareAppID != "" {
+		id := parsed.BareAppID
+		appID = &id
+	}
+	return Target{
+		Text:         parsed.Canonical.String(),
+		Ref:          parsed.Canonical,
+		AppID:        appID,
+		OriginalText: parsed.Canonical.String(),
 	}, nil
 }
 
@@ -537,9 +568,12 @@ func FetchInfo(st *store.Store, envRegistry, imageText string, verbose bool) (In
 }
 
 func fetchInfo(st *store.Store, envRegistry, imageText string, verbose, verify bool) (Info, error) {
-	target, err := Resolve(envRegistry, imageText)
+	target, err := ResolveForStore(st, envRegistry, imageText)
 	if err != nil {
 		return Info{}, err
+	}
+	if target.Redirected {
+		fmt.Fprintf(st.DiagnosticWriter(), "redirecting %s -> %s\n", target.OriginalText, target.Text)
 	}
 
 	reg, err := registry.NewWithDiagnostics(target.Ref, "pull", verbose, st.DiagnosticWriter())
@@ -682,12 +716,18 @@ func FetchPrepared(st *store.Store, envRegistry, imageText string, verbose bool,
 		return nil, errors.New("downloaded manifest digest mismatch")
 	}
 
+	var extraTags []string
+	if info.Target.Redirected && info.Target.OriginalText != "" {
+		extraTags = []string{info.Target.OriginalText}
+	}
+
 	return &oci.Image{
 		ManifestDigest: info.ManifestDigest,
 		Manifest:       *info.Manifest,
 		Config:         *info.Config,
 		Source:         info.Target.Ref.String(),
 		Described:      true,
+		ExtraTags:      extraTags,
 	}, nil
 }
 
@@ -1148,16 +1188,9 @@ func WriteLine(w io.Writer, label, value string) {
 	}
 }
 
-func ManifestDigest(ctx *context.Context, imageText string) (string, error) {
-	envReg := ""
-	if ctx != nil && ctx.Env != nil {
-		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
-	}
-	target, err := Resolve(envReg, imageText)
-	if err != nil {
-		return "", err
-	}
-	reg, err := registry.New(target.Ref, "pull", ctx.Verbose)
+func manifestDigest(ctx *context.Context, imageText string, target Target) (string, error) {
+	verbose := ctx != nil && ctx.Verbose
+	reg, err := registry.New(target.Ref, "pull", verbose)
 	if err != nil {
 		return "", err
 	}
@@ -1175,16 +1208,32 @@ func ManifestDigest(ctx *context.Context, imageText string) (string, error) {
 	return res.Digest, nil
 }
 
+func ManifestDigest(ctx *context.Context, imageText string) (string, error) {
+	envReg := ""
+	var st *store.Store
+	if ctx != nil {
+		st = ctx.Store
+		if ctx.Env != nil {
+			envReg = ctx.Env["QUASIDOCK_REGISTRY"]
+		}
+	}
+	target, err := ResolveForStore(st, envReg, imageText)
+	if err != nil {
+		return "", err
+	}
+	return manifestDigest(ctx, imageText, target)
+}
+
 func SignaturePayload(ctx *context.Context, imageText string) ([]byte, error) {
 	envReg := ""
 	if ctx != nil && ctx.Env != nil {
 		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
 	}
-	target, err := Resolve(envReg, imageText)
+	target, err := ResolveDirect(envReg, imageText)
 	if err != nil {
 		return nil, err
 	}
-	dig, err := ManifestDigest(ctx, imageText)
+	dig, err := manifestDigest(ctx, imageText, target)
 	if err != nil {
 		return nil, err
 	}
@@ -1197,7 +1246,7 @@ func PushSignature(ctx *context.Context, imageText string, payload []byte, text 
 	if ctx != nil && ctx.Env != nil {
 		envReg = ctx.Env["QUASIDOCK_REGISTRY"]
 	}
-	target, err := Resolve(envReg, imageText)
+	target, err := ResolveDirect(envReg, imageText)
 	if err != nil {
 		return err
 	}

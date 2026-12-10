@@ -34,7 +34,7 @@ func Save(st *store.Store, envRegistry string, images []string, dst io.Writer) e
 	}
 	selected := map[string]store.Ref{}
 	for _, name := range images {
-		ref, err := catalog.Resolve(envRegistry, name)
+		ref, err := catalog.ResolveForStore(st, envRegistry, name)
 		if err != nil {
 			return err
 		}

@@ -110,6 +110,12 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 	}
 	output := &syncWriter{w: stderr}
 	buildkitCtx := *ctx
+	buildkitCtx.Env = maps.Clone(ctx.Env)
+	if buildkitCtx.Store != nil {
+		storeCopy := *buildkitCtx.Store
+		storeCopy.Env = buildkitCtx.Env
+		buildkitCtx.Store = &storeCopy
+	}
 	buildkitCtx.Stderr = output
 	bk, _ := buildkitrpc.New(&buildkitCtx)
 	s := &Server{
@@ -187,9 +193,16 @@ func (s *Server) Serve(ctx stdcontext.Context, ln net.Listener) error {
 }
 
 func (s *Server) requestContext() *context.Context {
+	env := maps.Clone(s.base.Env)
+	st := s.base.Store
+	if st != nil {
+		storeCopy := *st
+		storeCopy.Env = env
+		st = &storeCopy
+	}
 	return &context.Context{
-		Store:   s.base.Store,
-		Env:     maps.Clone(s.base.Env),
+		Store:   st,
+		Env:     env,
 		Verbose: s.base.Verbose,
 		Stdout:  io.Discard,
 		Stderr:  s.stderr,

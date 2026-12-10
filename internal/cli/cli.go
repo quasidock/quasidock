@@ -19,6 +19,7 @@ import (
 	"github.com/quasidock/quasidock/internal/hkcu"
 	"github.com/quasidock/quasidock/internal/lazy"
 	"github.com/quasidock/quasidock/internal/lifecycle"
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/mounts"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/prompt"
@@ -757,7 +758,7 @@ func newSignatureCmd(ctx *context.Context) *cobra.Command {
 				if ctx.Env != nil {
 					envReg = ctx.Env["QUASIDOCK_REGISTRY"]
 				}
-				target, err := remote.Resolve(envReg, image)
+				target, err := remote.ResolveForStore(ctx.Store, envReg, image)
 				if err != nil {
 					return err
 				}
@@ -902,6 +903,8 @@ func addRetiredRootCmd(root *cobra.Command, name, replacement string) {
 func newRootCmd(ctx *context.Context) *cobra.Command {
 	var showVersion bool
 	var verbose bool
+	dockerHubRedirect := true
+	var mirrorFlags []string
 
 	root := &cobra.Command{
 		Use:           "quasidock",
@@ -909,13 +912,37 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
-		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if verbose {
 				ctx.Verbose = true
 			}
 			if ctx.Store != nil && ctx.Verbose {
 				ctx.Store.Verbose = true
 			}
+			if cmd.Flags().Changed("dockerhub-redirect") {
+				if ctx.Env == nil {
+					ctx.Env = make(map[string]string)
+				}
+				ctx.Env[mirrors.DockerHubRedirectVar] = strconv.FormatBool(dockerHubRedirect)
+			}
+			if len(mirrorFlags) > 0 {
+				joined := strings.Join(mirrorFlags, ",")
+				if _, err := mirrors.ParseEnvRules(joined); err != nil {
+					return fmt.Errorf("--mirror: %w", err)
+				}
+				if ctx.Env == nil {
+					ctx.Env = make(map[string]string)
+				}
+				if prev := strings.TrimSpace(ctx.Env[mirrors.RegistryMirrorsVar]); prev != "" {
+					ctx.Env[mirrors.RegistryMirrorsVar] = prev + "," + joined
+				} else {
+					ctx.Env[mirrors.RegistryMirrorsVar] = joined
+				}
+			}
+			if ctx.Store != nil {
+				ctx.Store.Env = ctx.Env
+			}
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if showVersion {
@@ -942,6 +969,11 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 	}
 
 	root.PersistentFlags().BoolVar(&verbose, "verbose", false, "Print runtime diagnostics")
+	root.PersistentFlags().BoolVar(&dockerHubRedirect, "dockerhub-redirect", true, "Redirect Docker Hub pulls to the configured Quasidock registry")
+	root.PersistentFlags().Var(newFuncValue("FROM=TO", func(val string) error {
+		mirrorFlags = append(mirrorFlags, val)
+		return nil
+	}), "mirror", "Add a registry mirror or remap rule (FROM=TO)")
 	root.Flags().BoolVarP(&showVersion, "version", "V", false, "Print quasidock's version")
 
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
@@ -1024,6 +1056,7 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 		newLoginCmd(ctx),
 		newLogoutCmd(ctx),
 		newTrustCmd(ctx),
+		newMirrorCmd(ctx),
 		newSignatureCmd(ctx),
 		newGrantsCmd(ctx),
 		newPruneCmd(ctx),
@@ -1119,12 +1152,34 @@ func executeCobra(root *cobra.Command, args []string) (uint32, error) {
 }
 
 func Dispatch(ctx *context.Context, allArgs []string) (uint32, error) {
+	var prevRedirect, prevMirrors string
+	var hadRedirect, hadMirrors bool
+	if ctx != nil && ctx.Env != nil {
+		prevRedirect, hadRedirect = ctx.Env[mirrors.DockerHubRedirectVar]
+		prevMirrors, hadMirrors = ctx.Env[mirrors.RegistryMirrorsVar]
+		defer func() {
+			if hadRedirect {
+				ctx.Env[mirrors.DockerHubRedirectVar] = prevRedirect
+			} else {
+				delete(ctx.Env, mirrors.DockerHubRedirectVar)
+			}
+			if hadMirrors {
+				ctx.Env[mirrors.RegistryMirrorsVar] = prevMirrors
+			} else {
+				delete(ctx.Env, mirrors.RegistryMirrorsVar)
+			}
+			if ctx.Store != nil {
+				ctx.Store.Env = ctx.Env
+			}
+		}()
+	}
 	return executeCobra(newRootCmd(ctx), allArgs)
 }
 
 func openCommandStore(ctx *context.Context) error {
 	if ctx.Store != nil {
 		ctx.Store.Verbose = ctx.Verbose
+		ctx.Store.Env = ctx.Env
 		return nil
 	}
 	st, err := store.Open("", ctx.Verbose, "")
@@ -1132,6 +1187,7 @@ func openCommandStore(ctx *context.Context) error {
 		return err
 	}
 	st.EventWarnings = ctx.Stderr
+	st.Env = ctx.Env
 	ctx.Store = st
 	return nil
 }

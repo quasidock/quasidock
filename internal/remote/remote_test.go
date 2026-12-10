@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -10,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
 	"github.com/quasidock/quasidock/internal/store"
+	"github.com/quasidock/quasidock/internal/testregistry"
 )
 
 func TestRemoteBlobReadAcrossCachedTail(t *testing.T) {
@@ -227,5 +231,90 @@ func TestMountSources(t *testing.T) {
 	other := MountSources(target, "docker.io/me/prettier:3", manifest, config)
 	if len(other.ByDigest) != 1 || other.ByDigest[nodeLayer] != "quasidock/node" {
 		t.Errorf("unexpected other mounts: %+v", other.ByDigest)
+	}
+}
+
+func TestDockerHubRedirectAndMirrorFetch(t *testing.T) {
+	reg := testregistry.New()
+	t.Cleanup(reg.Close)
+
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	payload := []byte("hello")
+	if err := tw.WriteHeader(&tar.Header{Name: "app.exe", Mode: 0o755, Size: int64(len(payload)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	layerDesc := oci.Descriptor{MediaType: oci.MediaTypeLayerTar, Digest: reg.PutBlob(archive.Bytes()), Size: int64(archive.Len())}
+	cfg := oci.AppConfig{ID: "fixture", Version: "1", Entrypoint: []string{"app.exe"}, Permissions: oci.Permissions{Sandbox: oci.SandboxSoft}}
+	cfgBytes, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDesc := oci.Descriptor{MediaType: oci.MediaTypeConfig, Digest: reg.PutBlob(cfgBytes), Size: int64(len(cfgBytes))}
+	mBytes, err := json.Marshal(oci.Manifest{SchemaVersion: 2, MediaType: oci.MediaTypeManifest, Config: cfgDesc, Layers: []oci.Descriptor{layerDesc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.PutManifest("quasidock/fixture", "1", mBytes)
+	reg.PutManifest("quasidock/ddev/fixture", "1", mBytes)
+
+	st, err := store.Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Env = map[string]string{}
+	var diag bytes.Buffer
+	st.Diagnostics = &diag
+	envReg := reg.Host() + "/quasidock"
+
+	for _, tc := range []struct {
+		input     string
+		wantAlias string
+	}{
+		{"docker.io/library/fixture:1", "docker.io/library/fixture:1"},
+		{"library/fixture:1", "docker.io/library/fixture:1"},
+		{"docker.io/fixture:1", "docker.io/library/fixture:1"},
+		{"index.docker.io/library/fixture:1", "docker.io/library/fixture:1"},
+		{"ddev/fixture:1", "docker.io/ddev/fixture:1"},
+	} {
+		diag.Reset()
+		img, err := Fetch(st, envReg, tc.input, false)
+		if err != nil {
+			t.Fatalf("Fetch(%q): %v", tc.input, err)
+		}
+		if len(img.ExtraTags) != 1 || img.ExtraTags[0] != tc.wantAlias {
+			t.Fatalf("Fetch(%q) ExtraTags = %v, want [%s]", tc.input, img.ExtraTags, tc.wantAlias)
+		}
+		if !strings.Contains(diag.String(), "redirecting "+tc.wantAlias+" -> "+envReg+"/") {
+			t.Fatalf("Fetch(%q) diagnostics = %q", tc.input, diag.String())
+		}
+	}
+
+	// Custom rule in mirrors.json remaps axllent/mailpit -> fixture.
+	if _, _, err := mirrors.AddRule(st.Root, "axllent/mailpit", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	img, err := Fetch(st, envReg, "axllent/mailpit:1", false)
+	if err != nil {
+		t.Fatalf("Fetch custom remap: %v", err)
+	}
+	if len(img.ExtraTags) != 1 || img.ExtraTags[0] != "docker.io/axllent/mailpit:1" {
+		t.Fatalf("custom remap ExtraTags = %v", img.ExtraTags)
+	}
+
+	// Disabling Docker Hub redirect targets docker.io directly.
+	st.Env[mirrors.DockerHubRedirectVar] = "false"
+	target, err := ResolveForStore(st, envReg, "docker.io/library/fixture:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Redirected || target.Ref.Host != "docker.io" {
+		t.Fatalf("expected direct docker.io target when disabled, got %+v", target)
 	}
 }

@@ -130,7 +130,7 @@ func runImageInspect(ctx *context.Context, format string, names []string) error 
 	}
 	items := make([]any, 0, len(names))
 	for _, name := range names {
-		ref, err := idx.Resolve(ctx.Env["QUASIDOCK_REGISTRY"], name)
+		ref, err := idx.ResolveForStore(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], name)
 		if err != nil {
 			return err
 		}
@@ -194,7 +194,7 @@ func newInspectCmd(ctx *context.Context) *cobra.Command {
 				if !errors.Is(cerr, store.ErrContainerNotFound) {
 					return cerr
 				}
-				ref, ierr := idx.Resolve(ctx.Env["QUASIDOCK_REGISTRY"], name)
+				ref, ierr := idx.ResolveForStore(ctx.Store, ctx.Env["QUASIDOCK_REGISTRY"], name)
 				if ierr != nil {
 					return fmt.Errorf("no such container or image %q", name)
 				}

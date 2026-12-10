@@ -78,6 +78,7 @@ func fixtureCLI(t *testing.T) (*context.Context, *bytes.Buffer) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Env = ctx.Env
 	ctx.Store = st
 	t.Cleanup(func() {
 		entries, err := os.ReadDir(st.Path("deploy"))
@@ -414,7 +415,7 @@ func TestImageListMetadataAndFormat(t *testing.T) {
 func TestImageListAmbiguousShortID(t *testing.T) {
 	first, second := historyDigest(1), historyDigest(2)
 	idx := &store.ImageIndex{Images: map[string]store.Ref{first: {Manifest: first}, second: {Manifest: second}}}
-	if _, err := resolveImageListTarget(idx, "", "000000000000"); err == nil || !strings.Contains(err.Error(), "ambiguous image ID") {
+	if _, err := resolveImageListTarget(nil, idx, "", "000000000000"); err == nil || !strings.Contains(err.Error(), "ambiguous image ID") {
 		t.Fatalf("unexpected ambiguous ID error: %v", err)
 	}
 }

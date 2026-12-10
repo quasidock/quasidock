@@ -69,7 +69,7 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 			if err != nil {
 				continue
 			}
-			target, err := remote.Resolve(reg, image)
+			target, err := remote.ResolveForStore(ctx.Store, reg, image)
 			if err != nil {
 				return Dependency{}, err
 			}
@@ -84,7 +84,7 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 	if text == "" {
 		text = image
 		if version != "" {
-			target, err := remote.Resolve(reg, image)
+			target, err := remote.ResolveForStore(ctx.Store, reg, image)
 			if err != nil {
 				return Dependency{}, err
 			}
@@ -120,7 +120,7 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 			if err != nil {
 				return Dependency{}, err
 			}
-			target, err := remote.Resolve(reg, text)
+			target, err := remote.ResolveForStore(ctx.Store, reg, text)
 			if err != nil {
 				return Dependency{}, err
 			}
@@ -139,7 +139,7 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 func (r ImageResolver) ResolveExact(ref string) (MSYS2Base, error) {
 	ctx := r.Context
 	reg := ctx.Env[remote.RegistryVar]
-	target, err := remote.Resolve(reg, ref)
+	target, err := remote.ResolveForStore(ctx.Store, reg, ref)
 	if err != nil {
 		return MSYS2Base{}, err
 	}
