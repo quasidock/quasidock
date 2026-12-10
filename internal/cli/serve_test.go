@@ -12,9 +12,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +59,184 @@ func TestServeConflictErrorWhenPipeInUse(t *testing.T) {
 	err = serveDockerPipe(stdcontext.Background(), ctx, pipeName, "npipe:////./pipe/busy", true, nil)
 	if err == nil || !strings.Contains(err.Error(), "already in use") {
 		t.Fatalf("expected conflict error, got %v", err)
+	}
+}
+
+func TestServeOutputModes(t *testing.T) {
+	reg := testregistry.New()
+	t.Cleanup(reg.Close)
+	_, layer := fixtureImage(t, reg, "1", make([]byte, 1<<20))
+
+	for _, tc := range []struct {
+		name   string
+		silent bool
+		file   bool
+		append bool
+	}{
+		{name: "default"},
+		{name: "silent", silent: true},
+		{name: "log-file", file: true},
+		{name: "both", silent: true, file: true, append: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var interrupted atomic.Bool
+			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/blobs/"+layer.Digest) && !interrupted.Swap(true) {
+					// Force the registry client to log a retry after a partial download.
+					w.Header().Set("Content-Length", fmt.Sprint(layer.Size))
+					_, _ = w.Write(make([]byte, 1024))
+					return
+				}
+				reg.Server.Config.Handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(registry.Close)
+			pullQuery := url.Values{"fromImage": {registry.Listener.Addr().String() + "/app"}, "tag": {"1"}}
+
+			ctx, stdout := fixtureCLI(t)
+			var stderr bytes.Buffer
+			ctx.Stderr = &stderr
+			pipeName := fmt.Sprintf(`\\.\pipe\quasidock-output-%d-%d`, os.Getpid(), time.Now().UnixNano())
+			_, endpoint, err := win32.NormalizePipeEndpoint(pipeName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--verbose", "serve", "--pipe", pipeName}
+			if tc.silent {
+				args = append(args, "--silent")
+			}
+			logDir := t.TempDir()
+			logPath := filepath.Join(logDir, "serve log.txt")
+			if tc.file {
+				flagPath := logPath
+				if !tc.append {
+					t.Chdir(logDir)
+					flagPath = filepath.Base(logPath)
+				}
+				args = append(args, "--log-file", flagPath)
+			}
+			const previous = "previous log entry\n"
+			if tc.append {
+				if err := os.WriteFile(logPath, []byte(previous), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			root := newRootCmd(ctx)
+			root.SetArgs(args)
+			serveCtx, cancel := stdcontext.WithCancel(stdcontext.Background())
+			done := make(chan struct{})
+			var serveErr error
+			go func() {
+				defer close(done)
+				serveErr = root.ExecuteContext(serveCtx)
+			}()
+			stop := func() {
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					t.Fatal("timed out stopping serve")
+				}
+			}
+			t.Cleanup(stop)
+
+			transport := &http.Transport{
+				DialContext: func(_ stdcontext.Context, _, _ string) (net.Conn, error) {
+					return win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+				},
+			}
+			t.Cleanup(transport.CloseIdleConnections)
+			client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+			request := func(method, path string) string {
+				t.Helper()
+				req, err := http.NewRequest(method, "http://docker"+path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != http.StatusOK {
+					t.Fatalf("%s %s: HTTP %d, %q, %v", method, path, resp.StatusCode, body, err)
+				}
+				return string(body)
+			}
+			if got := request(http.MethodGet, "/_ping"); got != "OK" {
+				t.Fatalf("ping = %q", got)
+			}
+			if got := request(http.MethodPost, "/images/create?"+pullQuery.Encode()); !strings.Contains(got, "Downloaded newer image") {
+				t.Fatalf("pull = %s", got)
+			}
+			transport.CloseIdleConnections()
+			stop()
+			if serveErr != nil {
+				t.Fatal(serveErr)
+			}
+
+			if tc.silent || tc.file {
+				if stdout.Len() != 0 || stderr.Len() != 0 {
+					t.Fatalf("console output: stdout %q, stderr %q", stdout, &stderr)
+				}
+			} else if stdout.String() != endpoint+"\n" || !strings.Contains(stderr.String(), "installed test.cli.fixture 1") {
+				t.Fatalf("default output: stdout %q, stderr %q", stdout, &stderr)
+			}
+			if tc.file {
+				renamed := logPath + ".closed"
+				if err := os.Rename(logPath, renamed); err != nil {
+					t.Fatalf("rename log after shutdown: %v", err)
+				}
+				data, err := os.ReadFile(renamed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prefix := endpoint + "\n"
+				if tc.append {
+					prefix = previous + prefix
+				}
+				log := string(data)
+				if !strings.HasPrefix(log, prefix) || !strings.Contains(log, "downloading "+layer.Digest) ||
+					!strings.Contains(log, "resuming "+oci.ShortDigest(layer.Digest)) || !strings.Contains(log, "installed test.cli.fixture 1") {
+					t.Fatalf("log = %q", log)
+				}
+			}
+		})
+	}
+}
+
+func TestServeLogFileErrors(t *testing.T) {
+	ctx, stdout := fixtureCLI(t)
+	logDir := t.TempDir()
+	pipeName := fmt.Sprintf(`\\.\pipe\quasidock-log-errors-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	for _, logPath := range []string{"", logDir, filepath.Join(logDir, "missing", "serve.log")} {
+		code, err := Dispatch(ctx, []string{"serve", "--pipe", pipeName, "--log-file", logPath})
+		if code != 1 || err == nil || !(strings.Contains(err.Error(), "--log-file") || strings.Contains(err.Error(), "opening serve log")) {
+			t.Fatalf("log file %q: code %d, error %v", logPath, code, err)
+		}
+	}
+
+	logPath := filepath.Join(logDir, "serve.log")
+	if code, err := Dispatch(ctx, []string{"serve", "--pipe", "invalid", "--log-file", logPath}); code != 1 || err == nil {
+		t.Fatalf("invalid endpoint: code %d, error %v", code, err)
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("log file stat after endpoint error: %v", err)
+	}
+
+	listener, err := win32.ListenPipe(pipeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	code, err := Dispatch(ctx, []string{"serve", "--pipe", pipeName, "--silent", "--log-file", logPath})
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("busy pipe: code %d, error %v", code, err)
+	}
+	data, readErr := os.ReadFile(logPath)
+	if readErr != nil || string(data) != fmt.Sprintf("error: %v\n", err) || stdout.Len() != 0 {
+		t.Fatalf("busy pipe output: stdout %q, log %q, error %v", stdout, data, readErr)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"maps"
 	"net"
 	"net/http"
@@ -107,10 +108,13 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	bk, _ := buildkitrpc.New(ctx)
+	output := &syncWriter{w: stderr}
+	buildkitCtx := *ctx
+	buildkitCtx.Stderr = output
+	bk, _ := buildkitrpc.New(&buildkitCtx)
 	s := &Server{
 		base:          ctx,
-		stderr:        &syncWriter{w: stderr},
+		stderr:        output,
 		network:       nb,
 		buildkit:      bk,
 		shutdownCtx:   stdcontext.Background(),
@@ -159,18 +163,23 @@ func (s *Server) Serve(ctx stdcontext.Context, ln net.Listener) error {
 
 	srv := &http.Server{
 		Handler:           s.handler,
+		ErrorLog:          log.New(s.stderr, "", log.LstdFlags),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		BaseContext:       func(net.Listener) stdcontext.Context { return ctx },
 	}
+	shutdownDone := make(chan struct{})
 	stop := stdcontext.AfterFunc(ctx, func() {
+		defer close(shutdownDone)
 		shutdownCtx, cancel := stdcontext.WithTimeout(stdcontext.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 		_ = srv.Close()
 	})
-	defer stop()
 	err := srv.Serve(ln)
+	if !stop() {
+		<-shutdownDone
+	}
 	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}

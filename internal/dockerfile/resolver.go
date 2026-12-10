@@ -88,7 +88,7 @@ func (r ImageResolver) Resolve(image, version, override string) (Dependency, err
 			if err != nil {
 				return Dependency{}, err
 			}
-			client, err := registry.New(target.Ref, "pull", ctx.Verbose)
+			client, err := registry.NewWithDiagnostics(target.Ref, "pull", ctx.Verbose, ctx.Store.DiagnosticWriter())
 			if err != nil {
 				return Dependency{}, err
 			}

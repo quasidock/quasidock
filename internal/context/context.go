@@ -84,7 +84,8 @@ func (c *Context) SetEnv(key, value string) {
 
 // Fail logs an error and returns ErrFailed.
 func (c *Context) Fail(format string, args ...any) error {
-	return Fail(format, args...)
+	c.Note("error: "+format, args...)
+	return ErrFailed
 }
 
 // Note logs a line to stderr.

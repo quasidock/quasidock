@@ -8,8 +8,9 @@ to Quasidock without elevation.
 
 ## Start the named pipe server
 
-Run `quasidock serve` in a PowerShell terminal and leave it running. Once the
-pipe is listening, it prints the `npipe://` endpoint URL to stdout.
+Run `quasidock serve` in a PowerShell terminal and leave it running. By default,
+it prints the `npipe://` endpoint URL to stdout once the pipe is listening and
+writes server diagnostics to stderr.
 
 ```powershell
 # Default endpoint: \\.\pipe\docker_engine
@@ -18,7 +19,19 @@ quasidock serve
 # Custom pipe (coexists with Docker Desktop)
 quasidock serve --pipe \\.\pipe\quasidock_engine
 quasidock serve -H npipe:////./pipe/quasidock_engine
+
+# Suppress routine console output
+quasidock serve --silent
+
+# Write the endpoint and diagnostics to a file
+quasidock serve --log-file .\quasidock-serve.log
 ```
+
+`--log-file` creates or appends to the specified file. Its parent directory must
+already exist, and relative paths are resolved from the current directory.
+`--log-file` suppresses routine console output on its own and can be combined
+with `--silent`. Add `--verbose` to include detailed diagnostics. Fatal command
+errors still appear on stderr and are also written to the log if it was opened.
 
 Press `Ctrl+C` to stop the server cleanly.
 

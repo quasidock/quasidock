@@ -115,7 +115,7 @@ func FetchSource(st *store.Store, envRegistry, image, hash string, verbose bool)
 	if err != nil {
 		return "", err
 	}
-	reg, err := registry.New(target.Ref, "pull", verbose)
+	reg, err := registry.NewWithDiagnostics(target.Ref, "pull", verbose, st.DiagnosticWriter())
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +161,7 @@ func FetchSource(st *store.Store, envRegistry, image, hash string, verbose bool)
 		if err := store.RenameRetrying(tmp, path, 5000); err != nil {
 			return "", err
 		}
-		context.Note("fetching sha256 %.12s from the sources next to %s", hash, target.Ref.String())
+		fmt.Fprintf(reg.DiagnosticWriter(), "fetching sha256 %.12s from the sources next to %s\n", hash, target.Ref.String())
 		return path, nil
 	}
 	return "", fmt.Errorf("the sources next to %s don't have %s", target.Ref.String(), hash)

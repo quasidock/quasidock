@@ -303,7 +303,7 @@ func ImportRegistryCache(ctx *context.Context, refStr, portableKey string) (*oci
 	if err != nil {
 		return nil, err
 	}
-	reg, err := registry.New(target.Ref, "pull", ctx.Verbose)
+	reg, err := registry.NewWithDiagnostics(target.Ref, "pull", ctx.Verbose, ctx.Store.DiagnosticWriter())
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +391,7 @@ func ExportRegistryCache(ctx *context.Context, refStr, portableKey string, img *
 	if ref.Digest != "" {
 		return fmt.Errorf("cache-to registry ref must be a tag, not a digest: %s", refStr)
 	}
-	reg, err := registry.New(ref, "pull,push", ctx.Verbose)
+	reg, err := registry.NewWithDiagnostics(ref, "pull,push", ctx.Verbose, ctx.Store.DiagnosticWriter())
 	if err != nil {
 		return err
 	}
