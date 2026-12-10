@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/quasidock/quasidock/internal/context"
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/registry"
 	"github.com/quasidock/quasidock/internal/store"
@@ -127,8 +128,8 @@ func imageListTime(ref store.Ref, manifest *oci.Manifest) (time.Time, bool) {
 	return cached, err == nil
 }
 
-func resolveImageListTarget(idx *store.ImageIndex, envRegistry, target string) (string, error) {
-	ref, err := idx.Resolve(envRegistry, target)
+func resolveImageListTarget(st *store.Store, idx *store.ImageIndex, envRegistry, target string) (string, error) {
+	ref, err := idx.ResolveForStore(st, envRegistry, target)
 	if err == nil {
 		return ref.Manifest, nil
 	}
@@ -163,17 +164,28 @@ func selectImageListAliases(names, patterns []string, registryPrefix string) ([]
 			tagged += ":" + ref.Tag
 		}
 		matches := len(patterns) == 0 || slices.ContainsFunc(patterns, func(pattern string) bool {
+			hasSlash := strings.ContainsRune(pattern, '/')
+			noHost := hasSlash && !mirrors.StartsWithHost(pattern)
 			for _, candidate := range []string{repository, tagged, name} {
-				if !strings.ContainsRune(pattern, '/') {
-					var withinRegistry bool
-					candidate, withinRegistry = strings.CutPrefix(candidate, registryPrefix)
-					if !withinRegistry {
-						return false
+				targets := []string{candidate}
+				if !hasSlash {
+					if trimmed, ok := strings.CutPrefix(candidate, registryPrefix); ok {
+						targets = []string{trimmed}
+					} else if trimmed, ok := strings.CutPrefix(candidate, "docker.io/library/"); ok {
+						targets = []string{trimmed}
+					} else {
+						continue
+					}
+				} else if noHost {
+					if trimmed, ok := strings.CutPrefix(candidate, "docker.io/"); ok {
+						targets = append(targets, trimmed)
 					}
 				}
-				globMatch, _ := path.Match(pattern, candidate)
-				if globMatch || pattern == candidate {
-					return true
+				for _, target := range targets {
+					globMatch, _ := path.Match(pattern, target)
+					if globMatch || pattern == target {
+						return true
+					}
 				}
 			}
 			return false
@@ -203,7 +215,7 @@ func collectImageList(ctx *context.Context, idx *store.ImageIndex, opts imageLis
 	resolveDates := func(key string, targets []string) ([]time.Time, error) {
 		var dates []time.Time
 		for _, target := range targets {
-			digest, err := resolveImageListTarget(idx, envRegistry, target)
+			digest, err := resolveImageListTarget(ctx.Store, idx, envRegistry, target)
 			if err != nil {
 				return nil, fmt.Errorf("images %s=%s: %w", key, target, err)
 			}

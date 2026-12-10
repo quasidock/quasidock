@@ -133,6 +133,16 @@ References are `registry/repository[:tag][@sha256:...]`, or
 `ghcr.io/quasidock/quasidock`; `QUASIDOCK_REGISTRY` changes it. An omitted remote tag is
 `latest`. Full `sha256:...` IDs select cached manifests locally.
 
+Pulls targeting Docker Hub (`docker.io/...`, `index.docker.io/...`,
+`registry-1.docker.io/...`, `library/...`, and `org/repo`) redirect automatically
+to the configured Quasidock registry (stripping `library/` for official images)
+and retain the original canonical Docker Hub reference as a local alias so
+subsequent `run`, `create`, `inspect`, `images`, `compose`, and `rmi` commands
+continue to resolve it. Custom remap rules and opt-out controls are available
+via `quasidock mirror` (`ls`, `add FROM TO`, `rm FROM`, `dockerhub on|off`,
+`resolve IMAGE`), `--mirror FROM=TO` / `--dockerhub-redirect=false`, and
+`QUASIDOCK_REGISTRY_MIRRORS` / `QUASIDOCK_DOCKERHUB_REDIRECT=false`.
+
 Multiple versions coexist. A bare cached app ID selects its last successful
 build or pull. Explicit references select their own image. Moving a tag retains
 the previous manifest and does not change the app's default.

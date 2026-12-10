@@ -111,7 +111,7 @@ func FetchSource(st *store.Store, envRegistry, image, hash string, verbose bool)
 	if !oci.IsSha256Hex(hash) {
 		return "", fmt.Errorf("invalid source hash %q", hash)
 	}
-	target, err := Resolve(envRegistry, image)
+	target, err := ResolveForStore(st, envRegistry, image)
 	if err != nil {
 		return "", err
 	}

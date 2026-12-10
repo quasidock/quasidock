@@ -49,6 +49,9 @@ func PrintInfo(st *store.Store, envRegistry, imageText string, verbose bool, w i
 	if cfg.License != nil {
 		WriteLine(w, "license", *cfg.License)
 	}
+	if app.Target.Redirected {
+		WriteLine(w, "from", app.Target.OriginalText)
+	}
 	WriteLine(w, "image", app.Target.Text)
 	WriteLine(w, "manifest", app.ManifestDigest)
 	WriteLine(w, "signature", sigText)

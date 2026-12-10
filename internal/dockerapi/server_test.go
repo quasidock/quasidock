@@ -22,6 +22,7 @@ import (
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/dockerapi"
+	"github.com/quasidock/quasidock/internal/mirrors"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/testregistry"
@@ -39,6 +40,10 @@ type testEnv struct {
 }
 
 func startTestServer(t *testing.T, netBackend *dockerapi.NetworkBackend) *testEnv {
+	return startTestServerWithEnv(t, netBackend, nil)
+}
+
+func startTestServerWithEnv(t *testing.T, netBackend *dockerapi.NetworkBackend, extraEnv map[string]string) *testEnv {
 	t.Helper()
 	st, err := store.Open(t.TempDir(), false, "")
 	if err != nil {
@@ -50,6 +55,9 @@ func startTestServer(t *testing.T, netBackend *dockerapi.NetworkBackend) *testEn
 	ctx := context.New()
 	ctx.Store = st
 	ctx.Env["QUASIDOCK_REGISTRY"] = reg.Host() + "/quasidock"
+	for k, v := range extraEnv {
+		ctx.Env[k] = v
+	}
 	ctx.Stdout = io.Discard
 	ctx.Stderr = io.Discard
 
@@ -781,6 +789,104 @@ func TestBuildPruneAndSystemDFBuildCache(t *testing.T) {
 	}
 	if env.store.HasBlob(mDesc.Digest) {
 		t.Fatal("expected unreferenced build-only manifest blob to be reclaimed")
+	}
+}
+
+func TestDockerAPIDockerHubRedirectAndMirrors(t *testing.T) {
+	env := startTestServer(t, nil)
+	publishDummyImage(t, env.reg, "quasidock/web", "1.0", "web", "1.0")
+	publishDummyImage(t, env.reg, "quasidock/ddev/web", "1.0", "ddev-web", "1.0")
+
+	// Missing image returns 404 before pull.
+	resp, data := env.doJSON(http.MethodPost, "/v1.47/containers/create?name=missing-hub", map[string]any{
+		"Image": "docker.io/library/web:1.0",
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("create missing = %d %s, want 404", resp.StatusCode, data)
+	}
+
+	// Pull docker.io/library/web:1.0 and ddev/web:1.0 through automatic redirection.
+	for _, tc := range []struct {
+		fromImage string
+		tag       string
+		ref       string
+		ctrName   string
+		filter    string
+	}{
+		{"docker.io/library/web", "1.0", "docker.io/library/web:1.0", "hub-lib", "web:1.0"},
+		{"ddev/web", "1.0", "ddev/web:1.0", "hub-org", "ddev/web:1.0"},
+	} {
+		q := url.Values{"fromImage": {tc.fromImage}, "tag": {tc.tag}}
+		resp, data = env.doJSON(http.MethodPost, "/v1.47/images/create?"+q.Encode(), nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "Redirecting to ") || !strings.Contains(string(data), "Downloaded newer image") {
+			t.Fatalf("pull %s:%s = %d %s", tc.fromImage, tc.tag, resp.StatusCode, data)
+		}
+
+		resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/create?name="+tc.ctrName, map[string]any{
+			"Image": tc.ref,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %s = %d %s", tc.ref, resp.StatusCode, data)
+		}
+		var created struct{ Id string }
+		if err := json.Unmarshal(data, &created); err != nil {
+			t.Fatal(err)
+		}
+		resp, _ = env.doJSON(http.MethodDelete, "/v1.47/containers/"+created.Id, nil)
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("delete container = %d", resp.StatusCode)
+		}
+
+		resp, data = env.doJSON(http.MethodGet, "/v1.47/images/"+tc.ref+"/json", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("inspect %s = %d %s", tc.ref, resp.StatusCode, data)
+		}
+
+		filters, _ := json.Marshal(map[string]map[string]bool{"reference": {tc.filter: true}})
+		resp, data = env.doJSON(http.MethodGet, "/v1.47/images/json?filters="+url.QueryEscape(string(filters)), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("images/json = %d %s", resp.StatusCode, data)
+		}
+		var list []map[string]any
+		if err := json.Unmarshal(data, &list); err != nil || len(list) != 1 {
+			t.Fatalf("images list for %s = %v %v", tc.filter, list, err)
+		}
+	}
+
+	resp, data = env.doJSON(http.MethodDelete, "/v1.47/images/ddev/web:1.0", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete ddev/web:1.0 = %d %s", resp.StatusCode, data)
+	}
+
+	// Custom mirror rules via mirrors.json and QUASIDOCK_REGISTRY_MIRRORS.
+	if _, _, err := mirrors.AddRule(env.store.Root, "axllent/mailpit", "web"); err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{"fromImage": {"axllent/mailpit"}, "tag": {"1.0"}}
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/images/create?"+q.Encode(), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "Redirecting to "+env.reg.Host()+"/quasidock/web:1.0") || !strings.Contains(string(data), "Downloaded newer image") {
+		t.Fatalf("custom mirrors.json pull = %d %s", resp.StatusCode, data)
+	}
+
+	envMirrors := startTestServerWithEnv(t, nil, map[string]string{
+		mirrors.RegistryMirrorsVar: "ghcr.io/upstream/app=web",
+	})
+	publishDummyImage(t, envMirrors.reg, "quasidock/web", "1.0", "web", "1.0")
+	q = url.Values{"fromImage": {"ghcr.io/upstream/app"}, "tag": {"1.0"}}
+	resp, data = envMirrors.doJSON(http.MethodPost, "/v1.47/images/create?"+q.Encode(), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "Redirecting to "+envMirrors.reg.Host()+"/quasidock/web:1.0") || !strings.Contains(string(data), "Downloaded newer image") {
+		t.Fatalf("env mirror pull = %d %s", resp.StatusCode, data)
+	}
+
+	// Disabling Docker Hub redirect prevents redirecting docker.io pulls to env.reg.
+	envOff := startTestServerWithEnv(t, nil, map[string]string{
+		mirrors.DockerHubRedirectVar: "false",
+	})
+	publishDummyImage(t, envOff.reg, "quasidock/web", "1.0", "web", "1.0")
+	q = url.Values{"fromImage": {"docker.io/library/quasidock-nonexistent-repo"}, "tag": {"1.0"}}
+	resp, data = envOff.doJSON(http.MethodPost, "/v1.47/images/create?"+q.Encode(), nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(data), "Redirecting to ") || !strings.Contains(string(data), `"error"`) {
+		t.Fatalf("disabled redirect pull = %d %s", resp.StatusCode, data)
 	}
 }
 

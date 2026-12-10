@@ -299,7 +299,7 @@ func ImportRegistryCache(ctx *context.Context, refStr, portableKey string) (*oci
 	if ctx.Env != nil {
 		envReg = ctx.Env[remote.RegistryVar]
 	}
-	target, err := remote.Resolve(envReg, refStr)
+	target, err := remote.ResolveForStore(ctx.Store, envReg, refStr)
 	if err != nil {
 		return nil, err
 	}

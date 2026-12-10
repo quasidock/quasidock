@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"syscall"
@@ -58,9 +59,11 @@ func newServeCmd(ctx *context.Context) *cobra.Command {
 			}
 
 			serveCtx := *ctx
+			serveCtx.Env = maps.Clone(ctx.Env)
 			serveCtx.Stdout = cmd.OutOrStdout()
 			if serveCtx.Store != nil {
 				storeCopy := *serveCtx.Store
+				storeCopy.Env = serveCtx.Env
 				serveCtx.Store = &storeCopy
 			}
 			var output io.Writer
@@ -91,6 +94,7 @@ func newServeCmd(ctx *context.Context) *cobra.Command {
 			if err := openCommandStore(&serveCtx); err != nil {
 				return err
 			}
+			serveCtx.Store.Env = serveCtx.Env
 			if output != nil {
 				serveCtx.Store.Diagnostics = output
 				serveCtx.Store.EventWarnings = output

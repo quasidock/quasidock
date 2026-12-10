@@ -47,7 +47,7 @@ func ResolveDependency(ctx *context.Context, recipePath string, kind DependencyK
 		envRegistry = ctx.Env["QUASIDOCK_REGISTRY"]
 	}
 
-	target, err := remote.Resolve(envRegistry, reference)
+	target, err := remote.ResolveForStore(ctx.Store, envRegistry, reference)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %s %s: %q isn't an app id or an image reference: %w", recipePath, kind, alias, reference, err)
 	}

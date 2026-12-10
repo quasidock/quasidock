@@ -56,6 +56,14 @@ docker -H npipe:////./pipe/docker_engine buildx du
 docker -H npipe:////./pipe/docker_engine buildx prune -f
 ```
 
+Docker Hub pulls through `quasidock serve` (`docker.io/...`, `index.docker.io/...`,
+`registry-1.docker.io/...`, `library/...`, and `org/repo`) redirect automatically
+to the configured Quasidock registry (`QUASIDOCK_REGISTRY` or
+`ghcr.io/quasidock/quasidock`), preserving the original Docker Hub name locally.
+Use `quasidock mirror`, `QUASIDOCK_REGISTRY_MIRRORS`, `QUASIDOCK_DOCKERHUB_REDIRECT=false`,
+or `quasidock serve --mirror FROM=TO` / `--dockerhub-redirect=false` to customize
+or disable redirection.
+
 ## Accessing the named pipe from containers
 
 ### Default `--sandbox=low` containers
