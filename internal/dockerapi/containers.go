@@ -232,20 +232,44 @@ func containerDockerNetworks(c store.ContainerRecord) (mode, primaryIP string, n
 				IPPrefixLen: att.IPPrefixLen,
 			}
 		}
+	}
+	if len(c.HostConfig.BridgeNetworks) > 0 {
+		ids := make([]string, 0, len(c.HostConfig.BridgeNetworks))
+		for id := range c.HostConfig.BridgeNetworks {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return c.HostConfig.BridgeNetworks[ids[i]] < c.HostConfig.BridgeNetworks[ids[j]] })
+		for _, id := range ids {
+			name := c.HostConfig.BridgeNetworks[id]
+			endpoint := loopbackDockerEndpoint(c, id)
+			nets[name] = endpoint
+			if mode == "" {
+				mode, primaryIP = name, endpoint.IPAddress
+			}
+		}
+	}
+	if mode != "" {
 		return mode, primaryIP, nets
 	}
 	if c.HostConfig.Network != nil && !*c.HostConfig.Network {
 		return "none", "", nets
 	}
-	ip := "127.0.0.1"
-	nets[defaultBridgeName] = dockerEndpointSettings{
-		NetworkID:   defaultBridgeID,
-		EndpointID:  "qd-" + c.ShortID(),
-		Gateway:     "127.0.0.1",
-		IPAddress:   ip,
-		IPPrefixLen: 8,
+	endpoint := loopbackDockerEndpoint(c, defaultBridgeID)
+	nets[defaultBridgeName] = endpoint
+	return defaultBridgeName, endpoint.IPAddress, nets
+}
+
+func loopbackDockerEndpoint(c store.ContainerRecord, id string) dockerEndpointSettings {
+	endpoint := dockerEndpointSettings{NetworkID: id, EndpointID: "qd-" + c.ShortID()}
+	if id != defaultBridgeID {
+		endpoint.EndpointID += "-" + id[:min(len(id), 12)]
 	}
-	return defaultBridgeName, ip, nets
+	if (c.HostConfig.Network == nil || *c.HostConfig.Network) && (id == defaultBridgeID || len(c.HostConfig.Networks) == 0) {
+		endpoint.Gateway = "127.0.0.1"
+		endpoint.IPAddress = "127.0.0.1"
+		endpoint.IPPrefixLen = 8
+	}
+	return endpoint
 }
 
 func containerDockerMounts(c store.ContainerRecord) []dockerMountPoint {
@@ -871,7 +895,7 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, netName := range requestedNetworks {
-		if err := run.ChangeContainerNetwork(reqCtx, rec.ID, netName, true, s.network.List, s.network.PrivateSubnet); err != nil {
+		if err := s.changeContainerNetwork(reqCtx, rec.ID, netName, true, false); err != nil {
 			_, _ = run.RemoveContainer(reqCtx, rec.ID, true, true)
 			writeMappedError(w, err)
 			return

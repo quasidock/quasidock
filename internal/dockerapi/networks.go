@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/run"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/win32"
@@ -53,6 +54,9 @@ func (s *Server) syntheticBridgeNetwork(containers []store.ContainerRecord) dock
 		if c.NetworkSettings != nil && len(c.NetworkSettings.Networks) > 0 {
 			continue
 		}
+		if len(c.HostConfig.BridgeNetworks) > 0 {
+			continue
+		}
 		attached[c.ID] = dockerNetworkEndpoint{
 			Name:        c.BareName(),
 			EndpointID:  "qd-" + c.ShortID(),
@@ -73,6 +77,41 @@ func (s *Server) syntheticBridgeNetwork(containers []store.ContainerRecord) dock
 		},
 		Options:    map[string]string{},
 		Labels:     map[string]string{},
+		Containers: attached,
+	}
+}
+
+func buildDockerBridgeNetwork(network store.BridgeNetwork, containers []store.ContainerRecord) dockerNetwork {
+	attached := make(map[string]dockerNetworkEndpoint)
+	for _, c := range containers {
+		if _, ok := c.HostConfig.BridgeNetworks[network.ID]; !ok || !c.State.Running {
+			continue
+		}
+		endpoint := loopbackDockerEndpoint(c, network.ID)
+		attachment := dockerNetworkEndpoint{Name: c.BareName(), EndpointID: endpoint.EndpointID}
+		if endpoint.IPAddress != "" {
+			attachment.IPv4Address = fmt.Sprintf("%s/%d", endpoint.IPAddress, endpoint.IPPrefixLen)
+		}
+		attached[c.ID] = attachment
+	}
+	labels := network.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	return dockerNetwork{
+		Name:       network.Name,
+		Id:         network.ID,
+		Created:    network.Created.Format(time.RFC3339Nano),
+		Scope:      "local",
+		Driver:     defaultBridgeName,
+		Attachable: true,
+		IPAM: map[string]any{
+			"Driver":  "default",
+			"Options": map[string]string{},
+			"Config":  []any{},
+		},
+		Options:    map[string]string{},
+		Labels:     labels,
 		Containers: attached,
 	}
 }
@@ -134,6 +173,11 @@ func (s *Server) handleNetworkList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	containers, _ := s.base.Store.ListContainers(false)
+	bridgeNets, err := s.base.Store.ListBridgeNetworks()
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	hcnNets, err := s.listHCNGraceful()
 	if err != nil {
 		writeMappedError(w, err)
@@ -141,8 +185,13 @@ func (s *Server) handleNetworkList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	all := []dockerNetwork{s.syntheticBridgeNetwork(containers)}
+	bridgeNames := map[string]bool{defaultBridgeName: true}
+	for _, network := range bridgeNets {
+		all = append(all, buildDockerBridgeNetwork(network, containers))
+		bridgeNames[strings.ToLower(network.Name)] = true
+	}
 	for _, n := range hcnNets {
-		if strings.EqualFold(n.Name, defaultBridgeName) {
+		if bridgeNames[strings.ToLower(n.Name)] {
 			continue
 		}
 		all = append(all, s.buildHCNDockerNetwork(n, containers))
@@ -180,6 +229,10 @@ func networkMatchesFilters(n dockerNetwork, filters map[string][]string) bool {
 				matched = matched || strings.EqualFold(n.Driver, val)
 			case "scope":
 				matched = matched || strings.EqualFold(n.Scope, val)
+			case "label", "label!":
+				k, v, has := strings.Cut(val, "=")
+				filter := store.LabelFilter{Key: k, Value: v, HasValue: has}
+				matched = matched || filter.Matches(n.Labels) == (key == "label")
 			case "type":
 				switch val {
 				case "builtin":
@@ -203,6 +256,20 @@ func (s *Server) handleNetworkInspect(w http.ResponseWriter, r *http.Request) {
 	containers, _ := s.base.Store.ListContainers(false)
 	if strings.EqualFold(target, defaultBridgeName) || strings.EqualFold(target, defaultBridgeID) {
 		writeJSON(w, http.StatusOK, s.syntheticBridgeNetwork(containers))
+		return
+	}
+	bridgeNets, err := s.base.Store.ListBridgeNetworks()
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	bridge, err := store.FindBridgeNetwork(bridgeNets, target)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	if bridge != nil {
+		writeJSON(w, http.StatusOK, buildDockerBridgeNetwork(*bridge, containers))
 		return
 	}
 	all, err := s.listHCNGraceful()
@@ -231,10 +298,17 @@ func (s *Server) handleNetworkInspect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNetworkCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name           string            `json:"Name"`
-		CheckDuplicate bool              `json:"CheckDuplicate"`
-		Driver         string            `json:"Driver"`
-		Labels         map[string]string `json:"Labels"`
+		Name       string            `json:"Name"`
+		Driver     string            `json:"Driver"`
+		Labels     map[string]string `json:"Labels"`
+		Internal   bool              `json:"Internal"`
+		EnableIPv6 bool              `json:"EnableIPv6"`
+		Options    map[string]string `json:"Options"`
+		IPAM       *struct {
+			Driver  string
+			Options map[string]string
+			Config  []json.RawMessage
+		} `json:"IPAM"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid network create payload: "+err.Error())
@@ -248,6 +322,32 @@ func (s *Server) handleNetworkCreate(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(name, defaultBridgeName) {
 		writeError(w, http.StatusConflict, fmt.Sprintf("network %q already exists", name))
 		return
+	}
+	driver := strings.ToLower(strings.TrimSpace(body.Driver))
+	if driver == "" || driver == defaultBridgeName {
+		customIPAM := body.IPAM != nil && ((body.IPAM.Driver != "" && body.IPAM.Driver != "default") || len(body.IPAM.Options) != 0 || len(body.IPAM.Config) != 0)
+		if body.Internal || body.EnableIPv6 || len(body.Options) != 0 || customIPAM {
+			writeError(w, http.StatusBadRequest, "loopback bridge networks do not support internal mode, IPv6, driver options, or custom IPAM")
+			return
+		}
+		network, err := s.base.Store.CreateBridgeNetwork(name, body.Labels)
+		if err != nil {
+			writeMappedError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"Id": network.ID, "Warning": ""})
+		return
+	}
+	bridgeNets, err := s.base.Store.ListBridgeNetworks()
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	for _, network := range bridgeNets {
+		if strings.EqualFold(network.Name, name) {
+			writeError(w, http.StatusConflict, fmt.Sprintf("network %q already exists", network.Name))
+			return
+		}
 	}
 	if s.network.List == nil || s.network.CreatePrivate == nil {
 		writeError(w, http.StatusNotImplemented, "Windows HCN network backend unavailable")
@@ -287,6 +387,15 @@ func (s *Server) handleNetworkDelete(w http.ResponseWriter, r *http.Request) {
 	target := r.PathValue("id")
 	if strings.EqualFold(target, defaultBridgeName) || strings.EqualFold(target, defaultBridgeID) {
 		writeError(w, http.StatusForbidden, "bridge is a pre-defined network and cannot be removed")
+		return
+	}
+	removed, err := s.base.Store.RemoveBridgeNetwork(target)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	if removed {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if s.network.LockMutation == nil || s.network.List == nil || s.network.DeleteNetwork == nil {
@@ -374,12 +483,22 @@ func (s *Server) handleNetworkMembership(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	reqCtx := s.requestContext()
-	if err := run.ChangeContainerNetwork(reqCtx, body.Container, targetNet, connect, s.network.List, s.network.PrivateSubnet); err != nil {
+	if err := s.changeContainerNetwork(s.requestContext(), body.Container, targetNet, connect, body.Force); err != nil {
 		writeMappedError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) changeContainerNetwork(ctx *context.Context, container, target string, connect, force bool) error {
+	handled, err := ctx.Store.ChangeContainerBridgeNetwork(container, target, connect, force)
+	if err != nil || handled {
+		return err
+	}
+	if connect && (s.network.List == nil || s.network.PrivateSubnet == nil) {
+		return fmt.Errorf("network %q: %w", target, win32.ErrHCNNetworkNotFound)
+	}
+	return run.ChangeContainerNetwork(ctx, container, target, connect, s.network.List, s.network.PrivateSubnet)
 }
 
 func (s *Server) handleNetworkPrune(w http.ResponseWriter, r *http.Request) {
@@ -397,40 +516,56 @@ func (s *Server) handleNetworkPrune(w http.ResponseWriter, r *http.Request) {
 		}
 		until = append(until, ts)
 	}
-	if s.network.LockMutation == nil || s.network.List == nil || s.network.DeleteNetwork == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"NetworksDeleted": []string{}})
+	labels := map[string][]string{"label": filters["label"], "label!": filters["label!"]}
+	hcnDeleted, err := s.pruneHCNNetworks(until, labels)
+	if err != nil {
+		writeMappedError(w, err)
 		return
+	}
+	bridgeDeleted, err := s.base.Store.PruneBridgeNetworks(func(network store.BridgeNetwork) bool {
+		return store.PruneBefore(network.Created, until) && networkMatchesFilters(dockerNetwork{Labels: network.Labels}, labels)
+	})
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	deleted := append([]string{}, hcnDeleted...)
+	writeJSON(w, http.StatusOK, map[string]any{"NetworksDeleted": append(deleted, bridgeDeleted...)})
+}
+
+func (s *Server) pruneHCNNetworks(until []time.Time, labels map[string][]string) ([]string, error) {
+	// HCN networks have no Docker labels.
+	if !networkMatchesFilters(dockerNetwork{}, labels) {
+		return nil, nil
+	}
+	if s.network.LockMutation == nil || s.network.List == nil || s.network.DeleteNetwork == nil {
+		return nil, nil
 	}
 	release, err := s.network.LockMutation()
 	if err != nil {
 		if errors.Is(err, win32.ErrHCNUnavailable) || errors.Is(err, fs.ErrPermission) {
-			writeJSON(w, http.StatusOK, map[string]any{"NetworksDeleted": []string{}})
-			return
+			return nil, nil
 		}
-		writeMappedError(w, err)
-		return
+		return nil, err
 	}
 	defer release()
 
 	all, err := s.network.List()
 	if err != nil {
 		if errors.Is(err, win32.ErrHCNUnavailable) || errors.Is(err, fs.ErrPermission) {
-			writeJSON(w, http.StatusOK, map[string]any{"NetworksDeleted": []string{}})
-			return
+			return nil, nil
 		}
-		writeMappedError(w, err)
-		return
+		return nil, err
 	}
 	tracked, err := s.base.Store.TrackedNetworkIDs()
 	if err != nil {
-		writeMappedError(w, err)
-		return
+		return nil, err
 	}
 	live := make(map[string]win32.HCNNetwork, len(all))
 	for _, n := range all {
 		live[n.ID] = n
 	}
-	deleted := []string{}
+	var deleted []string
 	stale := []string{}
 	var candidates []win32.HCNNetwork
 	for _, id := range tracked {
@@ -468,12 +603,11 @@ func (s *Server) handleNetworkPrune(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 		if err != nil {
-			writeMappedError(w, err)
-			return
+			return nil, err
 		}
 	}
 	for _, id := range stale {
 		_ = s.base.Store.ForgetNetwork(id)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"NetworksDeleted": deleted})
+	return deleted, nil
 }
