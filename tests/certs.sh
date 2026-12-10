@@ -229,6 +229,7 @@ acprobe_run "$quasidock" "$root" "$work"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 1 \
     -subj "/CN=quasidock tests certs.sh $RANDOM$RANDOM" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -addext "subjectKeyIdentifier=hash" \
     -addext "nameConstraints=critical,permitted;DNS:localhost,permitted;IP:127.0.0.0/255.0.0.0,permitted;IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" \
     >/dev/null 2>&1 || { echo "making the test CA failed"; exit 1; }
 # Its CRL, which the server's certificate names: curl over Schannel (CMake's)
@@ -239,12 +240,15 @@ printf '%s\n' '[ca]' 'default_ca = test' '[test]' 'database = index.txt' 'crlnum
 echo 01 >crlnumber
 openssl ca -config ca.cnf -gencrl -keyfile ca.key -cert ca.crt -out ca.crl.pem >/dev/null 2>&1 &&
     openssl crl -in ca.crl.pem -outform DER -out ca.crl || { echo "making the test CA's CRL failed"; exit 1; }
+# Python's strict verifier requires an authority key identifier on the leaf.
 printf '%s\n' "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" "basicConstraints=critical,CA:FALSE" \
+    "authorityKeyIdentifier=keyid:always" \
     "keyUsage=critical,digitalSignature,keyEncipherment" "extendedKeyUsage=serverAuth" \
     "crlDistributionPoints=URI:http://localhost:$crlport/ca.crl" >leaf.ext
 openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=localhost" >/dev/null 2>&1 &&
     openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile leaf.ext -out leaf.crt >/dev/null 2>&1 ||
     { echo "making the server's certificate failed"; exit 1; }
+openssl verify -x509_strict -purpose sslserver -verify_hostname localhost -CAfile ca.crt leaf.crt >/dev/null || exit 1
 serial=$(openssl x509 -noout -serial -in ca.crt | sed 's/^serial=//')
 echo "The test CA's serial: $serial"
 
