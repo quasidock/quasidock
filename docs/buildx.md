@@ -83,7 +83,7 @@ Targets run sequentially because Windows recipe builds exclusively mount `B:`.
 
 The following Buildx / BuildKit features are not implemented:
 
-- Multi-builder management commands (`buildx ls`, `create`, `use`, `inspect`, `rm`, `stop`, `du`, `prune`) and `buildx imagetools`
+- Multi-builder management commands (`buildx ls`, `create`, `use`, `inspect`, `rm`, `stop`, `du`, `prune`) and `buildx imagetools` in the standalone `quasidock buildx` CLI (external `docker buildx` CLI commands can talk to `quasidock serve` over `/grpc` and `/session`)
 - Non-secret `RUN --mount` types (`type=cache`, `type=bind`, `type=tmpfs`, `type=ssh`)
 - Non-`windows/amd64` target platforms and multi-platform OCI image index manifests
-- Docker Engine API `/grpc` and `/session` BuildKit RPC endpoints
+- Raw arbitrary LLB `Definition` execution, custom `# syntax=` frontends, attestations (`SBOM` / `provenance`), and BuildKit build history (`ListenBuildHistory` / `UpdateBuildHistory`) over `/grpc`

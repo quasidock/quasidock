@@ -412,6 +412,11 @@ func collectAllTags(tags []string, outputs []OutputSpec) []string {
 	return out
 }
 
+// DeriveImageID derives a valid Quasidock image ID from a target tag or context directory.
+func DeriveImageID(targetTag, contextDir string) string {
+	return deriveImageID(targetTag, contextDir)
+}
+
 func deriveImageID(targetTag, contextDir string) string {
 	candidate := strings.TrimSpace(targetTag)
 	if at := strings.IndexByte(candidate, '@'); at >= 0 {

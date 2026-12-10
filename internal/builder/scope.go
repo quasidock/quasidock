@@ -176,7 +176,7 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 	}
 
 	if building {
-		br, err := initBuildRoot(ctx, r, tools.list, opts.Secrets)
+		br, err := initBuildRoot(ctx, r, tools.list, opts.Secrets, opts.SecretLookup)
 		if err != nil {
 			return nil, err
 		}

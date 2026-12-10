@@ -37,6 +37,10 @@ docker -H npipe:////./pipe/docker_engine info
 docker -H npipe:////./pipe/docker_engine images
 docker -H npipe:////./pipe/docker_engine run --rm busybox echo hello
 docker -H npipe:////./pipe/docker_engine ps -a
+docker -H npipe:////./pipe/docker_engine build -t my-app:latest .
+docker -H npipe:////./pipe/docker_engine buildx build -t my-app:latest .
+docker -H npipe:////./pipe/docker_engine buildx du
+docker -H npipe:////./pipe/docker_engine buildx prune -f
 ```
 
 ## Accessing the named pipe from containers
@@ -103,6 +107,13 @@ paths and reject `:ro`.
   `DELETE /volumes/{name}`, `POST /volumes/prune`
 - **Networks**: `GET /networks`, `GET /networks/{id}`, `POST /networks/create`,
   `DELETE /networks/{id}`, `POST /networks/{id}/connect`, `disconnect`, `prune`
+- **BuildKit RPC & Build Cache**: `POST /grpc` (`h2c` upgrade for BuildKit
+  `Control` and `LLBBridge` gRPC services: `Info`, `ListWorkers`, `Solve`,
+  `Status`, `Session`, `DiskUsage`, `Prune`), `POST /session` (`h2c` reverse-gRPC
+  session for `FileSync`, `FileSend`, `Secrets`, `Upload`, and `Content`),
+  `POST /build/prune` (and `BuildCache` reporting in `GET /system/df`).
+  Builds over `/grpc` use the `dockerfile.v0` (or standard `docker/dockerfile`
+  `gateway.v0`) frontend targeting `windows/amd64` with host Docker credentials.
 
 Unelevated containers without a Windows HCN private network are presented under
 a synthetic `"bridge"` network (`127.0.0.1`) with IPv4 loopback port bindings

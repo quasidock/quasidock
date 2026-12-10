@@ -318,12 +318,59 @@ func compileNativeDockerfileForBuild(ctx *context.Context, contextDir, dockerfil
 	if err != nil {
 		rel = filepath.Base(dockerfilePath)
 	}
-	var paths []string
+	dfForInspect := filepath.ToSlash(rel)
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		dfForInspect = dockerfilePath
+	}
+	baseDir := filepath.Dir(dockerfilePath)
+	if baseDir == "" {
+		baseDir = "."
+	}
+	absContextDir, _ := filepath.Abs(contextDir)
+	resolveContextSpec := func(c *recipe.ContextSource) (key, root, df, exclude string) {
+		root = filepath.FromSlash(c.Root)
+		if !filepath.IsAbs(root) {
+			root = filepath.Join(baseDir, root)
+		}
+		root, _ = filepath.Abs(root)
+		df = c.Dockerfile
+		if strings.EqualFold(root, absContextDir) {
+			exclude = dockerfilePath
+			if df == "" {
+				df = dfForInspect
+			}
+		} else if df != "" {
+			exclude = dockerfilePath
+		}
+		key = strings.ToLower(root + "\x00" + filepath.Clean(filepath.FromSlash(df)) + "\x00" + exclude)
+		return key, root, df, exclude
+	}
+	type contextInspectGroup struct {
+		key     string
+		root    string
+		df      string
+		exclude string
+		paths   []string
+	}
+	groupsByKey := map[string]*contextInspectGroup{}
+	var groupOrder []*contextInspectGroup
 	collectPaths := func(stages []recipe.Stage) {
 		for _, stage := range stages {
 			for _, src := range stage.Sources {
-				if src.Context != nil {
-					paths = append(paths, src.Context.Paths...)
+				if src.Context != nil && len(src.Context.Paths) > 0 {
+					key, root, df, exclude := resolveContextSpec(src.Context)
+					g := groupsByKey[key]
+					if g == nil {
+						g = &contextInspectGroup{
+							key:     key,
+							root:    root,
+							df:      df,
+							exclude: exclude,
+						}
+						groupsByKey[key] = g
+						groupOrder = append(groupOrder, g)
+					}
+					g.paths = append(g.paths, src.Context.Paths...)
 				}
 			}
 		}
@@ -332,22 +379,23 @@ func compileNativeDockerfileForBuild(ctx *context.Context, contextDir, dockerfil
 		collectPaths(unit.Stages)
 	}
 	collectPaths(result.Recipe.Stages)
-	if len(paths) > 0 {
-		dfForInspect := filepath.ToSlash(rel)
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			dfForInspect = dockerfilePath
-		}
-		captured, err := buildcontext.Inspect(contextDir, dfForInspect, dockerfilePath, paths)
-		if err != nil {
-			return nil, fmt.Errorf("%s:1: context: %w", dockerfilePath, err)
+	if len(groupOrder) > 0 {
+		capturedByKey := make(map[string]*buildcontext.Snapshot, len(groupOrder))
+		for _, g := range groupOrder {
+			captured, err := buildcontext.Inspect(g.root, g.df, g.exclude, g.paths)
+			if err != nil {
+				return nil, fmt.Errorf("%s:1: context: %w", dockerfilePath, err)
+			}
+			capturedByKey[g.key] = captured
 		}
 		validateContext := func(stages []recipe.Stage, prefix string, executables []string) error {
 			for _, stage := range stages {
 				for _, src := range stage.Sources {
-					if src.Context == nil {
+					if src.Context == nil || len(src.Context.Paths) == 0 {
 						continue
 					}
-					copied, err := captured.Copy(src.Context.Paths, *src.Dest, false)
+					key, _, _, _ := resolveContextSpec(src.Context)
+					copied, err := capturedByKey[key].Copy(src.Context.Paths, *src.Dest, false)
 					if err == nil {
 						err = copied.CheckExecutableCollisions(executables, nil)
 					}
@@ -548,7 +596,7 @@ func (b *BuildRoot) runMSYS2Commands(ctx *context.Context, m recipe.Stage, step 
 	escape := func(p string) string {
 		return strings.ReplaceAll(filepath.ToSlash(filepath.Clean(p)), " ", `\040`)
 	}
-	stageSecrets, err := resolveStageSecrets(m, b.secrets)
+	stageSecrets, err := resolveStageSecrets(m, b.secrets, b.secretLookup)
 	if err != nil {
 		return fmt.Errorf("stage %s: %w", m.Name, err)
 	}

@@ -652,6 +652,72 @@ func TestDockerAPIMSYS2UserConfig(t *testing.T) {
 	}
 }
 
+func TestBuildPruneAndSystemDFBuildCache(t *testing.T) {
+	env := startTestServer(t, nil)
+
+	// Seed a build-only image + build cache marker + download file.
+	layerDesc, err := env.store.PutBlob([]byte("cache-layer"), oci.MediaTypeLayerTar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := oci.AppConfig{ID: "dfcache", Version: "1.0", Entrypoint: []string{"app.cmd"}, Path: []string{"."}}
+	cfgBytes, err := oci.ToJSON(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDesc, err := env.store.PutBlob(cfgBytes, oci.MediaTypeConfigV4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := oci.Manifest{SchemaVersion: 2, MediaType: oci.MediaTypeManifest, Config: cfgDesc, Layers: []oci.Descriptor{layerDesc}}
+	mBytes, err := oci.ToJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mDesc, err := env.store.PutBlob(mBytes, oci.MediaTypeManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.MarkBuildImage(mDesc.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.WriteBuildCache("df-key", mDesc.Digest); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, data := env.doJSON(http.MethodGet, "/v1.47/system/df", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /system/df = %d %s", resp.StatusCode, data)
+	}
+	var df struct {
+		BuildCache []map[string]any `json:"BuildCache"`
+	}
+	if err := json.Unmarshal(data, &df); err != nil {
+		t.Fatal(err)
+	}
+	if len(df.BuildCache) == 0 {
+		t.Fatalf("expected non-empty BuildCache in /system/df, got %s", data)
+	}
+
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/build/prune", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /build/prune = %d %s", resp.StatusCode, data)
+	}
+	var pruned struct {
+		CachesDeleted  []string `json:"CachesDeleted"`
+		SpaceReclaimed uint64   `json:"SpaceReclaimed"`
+	}
+	if err := json.Unmarshal(data, &pruned); err != nil {
+		t.Fatal(err)
+	}
+	if len(pruned.CachesDeleted) == 0 || pruned.SpaceReclaimed == 0 {
+		t.Fatalf("expected build cache entries deleted, got %s", data)
+	}
+	if env.store.HasBlob(mDesc.Digest) {
+		t.Fatal("expected unreferenced build-only manifest blob to be reclaimed")
+	}
+}
+
 // Keep unused imports check clean if helper builds are added later.
 var (
 	_ = exec.Command

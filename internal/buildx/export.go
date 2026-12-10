@@ -162,6 +162,12 @@ func hasPushOutput(list []OutputSpec) bool {
 	return false
 }
 
+// MaterializeExportTree returns the artifact/filesystem tree for a build result,
+// along with a cleanup callback.
+func MaterializeExportTree(st *store.Store, res *builder.BuildResult) (*tree.Tree, func(), error) {
+	return materializeExportTree(st, res)
+}
+
 func materializeExportTree(st *store.Store, res *builder.BuildResult) (*tree.Tree, func(), error) {
 	if res.AppTree != nil {
 		return res.AppTree, func() {}, nil
@@ -238,70 +244,78 @@ func exportTar(ctx *context.Context, res *builder.BuildResult, dest string) erro
 	}
 	defer cleanup()
 
-	writeTar := func(w io.Writer) error {
-		tw := tar.NewWriter(w)
-		for _, node := range t.Sorted() {
-			if node.Content.Kind == tree.ContentDir {
-				if err := tw.WriteHeader(&tar.Header{
-					Name:     node.Path + "/",
-					Typeflag: tar.TypeDir,
-					Mode:     0o755,
-					Format:   tar.FormatPAX,
-				}); err != nil {
-					return err
-				}
-				continue
-			}
-			if node.Content.Kind == tree.ContentBytes {
-				if err := tw.WriteHeader(&tar.Header{
-					Name:     node.Path,
-					Typeflag: tar.TypeReg,
-					Mode:     0o644,
-					Size:     int64(len(node.Content.Data)),
-					Format:   tar.FormatPAX,
-				}); err != nil {
-					return err
-				}
-				if _, err := tw.Write(node.Content.Data); err != nil {
-					return err
-				}
-				continue
-			}
-			if node.Content.Kind == tree.ContentFile {
-				f, openErr := os.Open(node.Content.FilePath)
-				if openErr != nil {
-					return openErr
-				}
-				err := func() error {
-					defer func() { _ = f.Close() }()
-					if err := tw.WriteHeader(&tar.Header{
-						Name:     node.Path,
-						Typeflag: tar.TypeReg,
-						Mode:     0o644,
-						Size:     node.Content.FileSize,
-						Format:   tar.FormatPAX,
-					}); err != nil {
-						return err
-					}
-					_, copyErr := io.Copy(tw, f)
-					return copyErr
-				}()
-				if err != nil {
-					return err
-				}
-			}
-		}
-		return tw.Close()
-	}
-
 	if dest == "-" {
 		stdout := ctx.Stdout
 		if stdout == nil {
 			stdout = os.Stdout
 		}
-		return writeTar(stdout)
+		return WriteTar(t, stdout)
 	}
-	return writeAtomicFileFunc(dest, writeTar)
+	return writeAtomicFileFunc(dest, func(w io.Writer) error {
+		return WriteTar(t, w)
+	})
+}
+
+// WriteTar writes the files and directories in t as a PAX tar archive to w.
+func WriteTar(t *tree.Tree, w io.Writer) error {
+	tw := tar.NewWriter(w)
+	for _, node := range t.Sorted() {
+		if node.Content.Kind == tree.ContentDir {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:     node.Path + "/",
+				Typeflag: tar.TypeDir,
+				Mode:     0o755,
+				Format:   tar.FormatPAX,
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		if node.Content.Kind == tree.ContentBytes {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:     node.Path,
+				Typeflag: tar.TypeReg,
+				Mode:     0o644,
+				Size:     int64(len(node.Content.Data)),
+				Format:   tar.FormatPAX,
+			}); err != nil {
+				return err
+			}
+			if _, err := tw.Write(node.Content.Data); err != nil {
+				return err
+			}
+			continue
+		}
+		if node.Content.Kind == tree.ContentFile {
+			f, openErr := os.Open(node.Content.FilePath)
+			if openErr != nil {
+				return openErr
+			}
+			err := func() error {
+				defer func() { _ = f.Close() }()
+				if err := tw.WriteHeader(&tar.Header{
+					Name:     node.Path,
+					Typeflag: tar.TypeReg,
+					Mode:     0o644,
+					Size:     node.Content.FileSize,
+					Format:   tar.FormatPAX,
+				}); err != nil {
+					return err
+				}
+				_, copyErr := io.Copy(tw, f)
+				return copyErr
+			}()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return tw.Close()
+}
+
+// WriteOCIArchive writes an OCI image archive tar stream for img to w.
+func WriteOCIArchive(st *store.Store, img *oci.Image, names []string, w io.Writer) error {
+	return imagearchive.WriteImage(st, img, names, w)
 }
 
 func exportOCIArchive(ctx *context.Context, img *oci.Image, names []string, dest string) error {
@@ -310,10 +324,10 @@ func exportOCIArchive(ctx *context.Context, img *oci.Image, names []string, dest
 		if stdout == nil {
 			stdout = os.Stdout
 		}
-		return imagearchive.WriteImage(ctx.Store, img, names, stdout)
+		return WriteOCIArchive(ctx.Store, img, names, stdout)
 	}
 	return writeAtomicFileFunc(dest, func(w io.Writer) error {
-		return imagearchive.WriteImage(ctx.Store, img, names, w)
+		return WriteOCIArchive(ctx.Store, img, names, w)
 	})
 }
 
