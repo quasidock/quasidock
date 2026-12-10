@@ -1,0 +1,56 @@
+{
+  "id": "ddev-dbserver-mariadb-11.8",
+  "version": "1.25.5",
+  "rootfs": "msys2",
+  "name": "DDEV MariaDB 11.8 for QuasiDock",
+  "entrypoint": ["/opt/ddev/db-start"],
+  "path": ["opt/ddev/bin", "usr/bin", "opt/mariadb/bin"],
+  "env": {"MYSQL_TCP_PORT": "${listen:mysql}"},
+  "cleanup": ["/opt/mariadb/include", "/opt/mariadb/mysql-test", "/opt/mariadb/sql-bench", "*.pdb"],
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "services": [{"name": "mysql", "port": 3306}]
+  },
+  "builds": [
+    {
+      "name": "launcher",
+      "sdk": {
+        "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",
+        "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50"
+      },
+      "stages": [
+        {
+          "name": "launcher",
+          "sources": [{"path": "../mariadb/mariadb-server.c"}],
+          "build": ["cc -O2 -municode -s -Wl,--no-insert-timestamp '-DSERIES=\"11.8\\n\"' mariadb-server.c -o \"$PREFIX/mariadb-server.exe\" -lbcrypt"]
+        }
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "msys2:base@sha256:b19e6c51ffb6b237dbfe04fcef21b6752b51e604be550b9d3da58376245ef091"}]
+    },
+    {
+      "name": "mariadb",
+      "sources": [
+        {
+          "url": "https://archive.mariadb.org/mariadb-11.8.10/winx64-packages/mariadb-11.8.10-winx64.zip",
+          "sha256": "05d04b46763ea3dc9111bfc82dc061e0a158c682a73d31ba34b13f2653c88d17",
+          "dest": "opt/mariadb",
+          "strip": 1
+        },
+        {"build": {"name": "launcher", "paths": ["mariadb-server.exe"]}, "dest": "opt/mariadb/bin/"},
+        {"path": "db-start", "dest": "opt/ddev/db-start"},
+        {"path": "db-health", "dest": "opt/ddev/db-health"},
+        {"path": "db-client", "dest": "opt/ddev/bin/mariadb"},
+        {"path": "db-client", "dest": "opt/ddev/bin/mysql"},
+        {"path": "db-init.sql", "dest": "opt/ddev/db-init.sql"}
+      ],
+      "shell": "msys2",
+      "build": ["mkdir -p /var/lib/mysql /home"]
+    }
+  ]
+}

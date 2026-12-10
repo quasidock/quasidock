@@ -1,0 +1,2 @@
+#!/usr/bin/sh
+exec curl.exe --noproxy '*' --fail --silent --show-error "http://127.0.0.1:$DDEV_HTTP_PORT/__quasidock_health"

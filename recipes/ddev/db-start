@@ -1,0 +1,16 @@
+#!/usr/bin/sh
+set -eu
+
+marker=/var/lib/mysql/db_mariadb_version.txt
+if test -e "$marker" && test "$(cat "$marker")" != mariadb_11.8; then
+    echo 'This volume belongs to a different DDEV database version' >&2
+    exit 1
+fi
+if test -d /var/lib/mysql/mysql; then
+    echo 'This volume contains a foreign MariaDB data directory. Import a SQL dump into a fresh volume.' >&2
+    exit 1
+fi
+export MARIADB_HOME="$(cygpath -aw /var/lib/mysql)"
+export MARIADB_DATADIR="$(cygpath -aw /var/lib/mysql/data)"
+exec /opt/mariadb/bin/mariadb-server.exe --transaction-isolation=READ-COMMITTED \
+    --init-file="$(cygpath -aw /opt/ddev/db-init.sql)"

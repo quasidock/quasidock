@@ -79,6 +79,8 @@ quasidock buildx bake --set app.tags=ghcr.io/example/app:v2 --push
 
 Targets run sequentially because Windows recipe builds exclusively mount `B:`.
 
+The [DDEV image group](ddev.md) uses Bake to build the web, database, and utility images with pinned Windows dependencies.
+
 ## Out of Scope
 
 The following Buildx / BuildKit features are not implemented:

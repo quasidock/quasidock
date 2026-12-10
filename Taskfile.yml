@@ -34,6 +34,12 @@ tasks:
     cmds:
       - go test -count=1 {{.CLI_ARGS}} ./...
 
+  ddev:images:
+    desc: Build the native Windows DDEV images
+    deps: [build]
+    cmds:
+      - ./out/bin/quasidock.exe buildx bake -f recipes/ddev/docker-bake.hcl {{.CLI_ARGS}}
+
   # Requires gcc with mingw-w64 toolchain installed
   test:race:
     desc: Run all Go tests with race detection enabled

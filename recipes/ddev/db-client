@@ -1,0 +1,2 @@
+#!/usr/bin/sh
+exec /opt/mariadb/bin/mariadb.exe --protocol=tcp --host=127.0.0.1 --port="$MYSQL_TCP_PORT" "$@"

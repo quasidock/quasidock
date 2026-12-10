@@ -1,0 +1,30 @@
+services:
+  web:
+    build: !reset null
+    command: !reset null
+    cap_add: !reset []
+    group_add: !reset []
+    image: ddev/ddev-webserver:v1.25.5
+    platform: windows/amd64
+    ports: !override
+      - "127.0.0.1:${DDEV_HOST_HTTP_PORT}:80"
+    volumes: !override
+      - ../:/var/www/html
+      - ./:/mnt/ddev_config
+      - ddev-global-cache:/mnt/ddev-global-cache
+    environment:
+      QUASIDOCK_DDEV_DB_PORT: "${DDEV_HOST_DB_PORT}"
+    healthcheck:
+      test: [CMD, /opt/ddev/web-health]
+  db:
+    build: !reset null
+    command: !reset null
+    cap_add: !reset []
+    image: ddev/ddev-dbserver-mariadb-11.8:v1.25.5
+    platform: windows/amd64
+    working_dir: /home
+    volumes: !override
+      - database:/var/lib/mysql
+      - ddev-global-cache:/mnt/ddev-global-cache
+    healthcheck:
+      test: [CMD, /opt/ddev/db-health]
