@@ -1,0 +1,13 @@
+#!/usr/bin/sh
+set -eu
+
+/opt/mariadb/bin/mariadb.exe --no-defaults --protocol=tcp --host=127.0.0.1 \
+    --port="$MYSQL_TCP_PORT" --user=db --password=db --database=db --batch --execute='SELECT 1'
+
+marker=/var/lib/mysql/db_mariadb_version.txt
+if test ! -e "$marker"; then
+    temp=$(mktemp "$marker.XXXXXXXX")
+    trap 'rm -f -- "$temp"' EXIT
+    printf '%s\n' mariadb_11.8 > "$temp"
+    mv -n -- "$temp" "$marker"
+fi

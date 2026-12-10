@@ -1,0 +1,20 @@
+{
+  "id": "ddev-utilities",
+  "version": "1.25.5",
+  "rootfs": "msys2",
+  "name": "DDEV utilities for QuasiDock",
+  "entrypoint": ["/usr/bin/env"],
+  "cmd": ["bash"],
+  "path": ["opt/ddev/bin", "usr/bin"],
+  "permissions": {"sandbox": "low"},
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "msys2:base@sha256:b19e6c51ffb6b237dbfe04fcef21b6752b51e604be550b9d3da58376245ef091"}]
+    },
+    {
+      "name": "ddev",
+      "sources": [{"path": "volume-chown", "dest": "opt/ddev/bin/chown"}]
+    }
+  ]
+}

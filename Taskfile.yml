@@ -2,7 +2,7 @@ version: '3'
 
 env:
   # Different Go versions can produce different gzip digests. Since Quasidock uses the Go toolchain to build several images, we pin the version here to ensure reproducible builds.
-  GOTOOLCHAIN: 'go1.26.8'
+  GOTOOLCHAIN: 'go1.26.11'
 
 tasks:
   default:
@@ -33,6 +33,12 @@ tasks:
     desc: Run all Go tests without cached results
     cmds:
       - go test -count=1 {{.CLI_ARGS}} ./...
+
+  ddev:images:
+    desc: Build the native Windows DDEV images
+    deps: [build]
+    cmds:
+      - ./out/bin/quasidock.exe buildx bake -f recipes/ddev/docker-bake.hcl {{.CLI_ARGS}}
 
   # Requires gcc with mingw-w64 toolchain installed
   test:race:

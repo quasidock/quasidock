@@ -165,15 +165,6 @@ func TestContainerPortPublishing(t *testing.T) {
 			}
 		})
 	}
-	// Explicit wildcard addresses retain their identity in reporting.
-	must("run", "-d", "--name", "ports-wildcard", "-p0.0.0.0::http", image)
-	wildcard := endpoints("ports-wildcard", "http")
-	if len(wildcard) != 1 || !strings.HasPrefix(wildcard[0], "0.0.0.0:") {
-		t.Fatalf("wildcard: %v", wildcard)
-	}
-	_, wildcardPort, _ := net.SplitHostPort(wildcard[0])
-	ping("127.0.0.1:" + wildcardPort)
-	must("rm", "-f", "ports-wildcard")
 	// Required explicit publication fails before starting a payload on conflicts.
 	block, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

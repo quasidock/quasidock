@@ -40,7 +40,7 @@
           "name": "base",
           "sources": [
             {
-              "image": "composer:2@sha256:b9c4a2b1f6e10bece6bdb63f9cf88760966e946fb0fc3fe650375f35cfdc7597"
+              "image": "composer:2@sha256:0fc0b99af12dda759aa74ddbe4196f6fa389979ca3aa3bb3a990839fc31420db"
             }
           ]
         },
@@ -88,7 +88,7 @@
       "name": "base",
       "sources": [
         {
-          "image": "php:8.5-cli@sha256:c183ab9beef301a13bc4751455f77843871a45fc03c690ee87318826f8d6f69c"
+          "image": "php:8.5-cli@sha256:29d7f7bbfce0865e98ee8014a14ccb2f5cc5542ad9eb967bbbae8dc819954b4d"
         }
       ]
     },

@@ -11,7 +11,9 @@
 #include <wchar.h>
 
 #define CAP 32768
+#ifndef SERIES
 #define SERIES "12.3\n"
+#endif
 
 static wchar_t command[CAP];
 static size_t used;

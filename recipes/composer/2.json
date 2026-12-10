@@ -40,7 +40,7 @@
       "name": "base",
       "sources": [
         {
-          "image": "php:8.5-cli@sha256:c183ab9beef301a13bc4751455f77843871a45fc03c690ee87318826f8d6f69c"
+          "image": "php:8.5-cli@sha256:29d7f7bbfce0865e98ee8014a14ccb2f5cc5542ad9eb967bbbae8dc819954b4d"
         }
       ]
     },

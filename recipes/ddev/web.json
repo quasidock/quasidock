@@ -1,0 +1,61 @@
+{
+  "id": "ddev-webserver",
+  "version": "1.25.5",
+  "rootfs": "msys2",
+  "name": "DDEV PHP 8.4 and NGINX for QuasiDock",
+  "entrypoint": ["/opt/ddev/web-start"],
+  "workdir": "/var/www/html",
+  "path": ["opt/ddev/bin", "usr/local/sbin", "usr/local/bin", "usr/bin"],
+  "env": {
+    "PHP_VERSION": "8.4.28",
+    "PHP_INI_DIR": "/usr/local/etc/php",
+    "PHP_FPM_LISTEN": "127.0.0.1:19000",
+    "DDEV_HTTP_PORT": "${listen:http}",
+    "SSL_CERT_FILE": "${roots}"
+  },
+  "labels": {"com.ddev.image-tag": "v1.25.5"},
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "services": [{"name": "http", "port": 80}]
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "php:8.4-fpm@sha256:0f19ba5cf9f38f66c335d6c65cc4a7a27359f8759531d37be015ca8270e2bd32"}]
+    },
+    {
+      "name": "ddev",
+      "sources": [
+        {
+          "image": "nginx:1.31.10@sha256:de4c52363b3e11049b2f5bd904ab5228df0ee531403cfb08505fad4594e74054",
+          "dest": "opt/nginx"
+        },
+        {
+          "url": "https://getcomposer.org/download/2.11.3/composer.phar",
+          "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
+          "type": "file",
+          "dest": "usr/local/bin/composer"
+        },
+        {
+          "url": "https://www.php.net/distributions/php-8.4.28.tar.xz",
+          "sha256": "0c8ec360e5dd8154f270b2fd50cd44ecc824e6ee39c85f911312b80d4daecd72",
+          "type": "file",
+          "dest": "usr/src/php.tar.xz"
+        },
+        {"path": "web-start", "dest": "opt/ddev/web-start"},
+        {"path": "web-bash", "dest": "opt/ddev/bin/bash"},
+        {"path": "web-health", "dest": "opt/ddev/web-health"},
+        {"path": "health.php", "dest": "opt/ddev/health.php"}
+      ],
+      "shell": "msys2",
+      "env": {
+        "PHP_INI_DIR": "/usr/local/etc/php",
+        "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_LDFLAGS": "-Wl,-O1"
+      },
+      "build": ["docker-php-ext-install -j\"$(nproc)\" pdo_mysql mysqli && php --ri pdo_mysql && php --ri mysqli"]
+    }
+  ]
+}
