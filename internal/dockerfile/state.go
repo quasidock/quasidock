@@ -19,7 +19,7 @@ type stageConfig struct {
 	args, env, outputs              map[string]string
 	directories                     map[string]bool
 	tools                           map[string]toolRequest
-	apt                             bool
+	apt, apk                        bool
 	workdir, family, requested      string
 	entryLine, cmdLine, startupLine int
 	entry, cmd                      *instructions.ShellDependantCmdLine

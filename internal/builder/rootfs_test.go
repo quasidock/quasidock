@@ -374,6 +374,7 @@ func TestResolveDockerfileMSYS2BaseMultiTagRepo(t *testing.T) {
 		"msys2-base":                             {"msys2", "20261120"},
 		"msys2-minimal":                          {"msys2", "3.6.12-1-minimal"},
 		"ubuntu:24.04":                           {"msys2", "20261120"},
+		"alpine:3.22":                            {"msys2", "20261120"},
 	}
 	for from, want := range cases {
 		got, err := resolveDockerfileMSYS2Base(ctx, from)
@@ -390,4 +391,23 @@ func TestResolveDockerfileMSYS2BaseMultiTagRepo(t *testing.T) {
 		}
 	}
 
+	t.Run("route APK for the selected Alpine build", func(t *testing.T) {
+		var notes strings.Builder
+		ctx.Stderr = &notes
+		file := filepath.Join(work, "Dockerfile")
+		src := []byte(`FROM alpine:3.22 AS base
+RUN echo apk update
+FROM base AS uses-apk
+RUN /sbin/apk upgrade
+CMD ["/app.exe"]`)
+		compiled, err := compileDockerfileForBuild(ctx, file, src, Options{ImageID: "alpine-test", Target: "base"})
+		if err != nil || compiled.Rootfs != oci.RootfsMSYS2 || !strings.Contains(notes.String(), "mapping FROM alpine:3.22") {
+			t.Fatalf("APK-free target should use the local MSYS2 base: %v, %s", err, &notes)
+		}
+		notes.Reset()
+		compiled, err = compileDockerfileForBuild(ctx, file, src, Options{ImageID: "alpine-test"})
+		if err == nil || compiled != nil || !strings.Contains(notes.String(), "stage uses-apk (1): apk operation \"upgrade\" is unsupported") {
+			t.Fatalf("the inherited APK call should reach the native converter: %v, %s", err, &notes)
+		}
+	})
 }

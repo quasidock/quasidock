@@ -280,7 +280,7 @@ func TestConvertTargetAndStageBaseFlags(t *testing.T) {
 	ctx.Env[remote.RegistryVar] = reg.Host() + "/images"
 	root := t.TempDir()
 	for name, value := range map[string]string{
-		"Dockerfile": "FROM node:custom AS build\nCOPY app.js /app.js\nFROM build AS preview\nENV MODE=preview\nCMD [\"node\",\"app.js\"]\nFROM alpine AS production\nRUN apt-get update\nCOPY missing.txt /missing.txt",
+		"Dockerfile": "FROM node:custom AS build\nCOPY app.js /app.js\nFROM build AS preview\nENV MODE=preview\nCMD [\"node\",\"app.js\"]\nFROM fedora AS production\nRUN apt-get update\nCOPY missing.txt /missing.txt",
 		"app.js":     "console.log('preview')",
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {

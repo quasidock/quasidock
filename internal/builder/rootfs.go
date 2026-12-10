@@ -281,7 +281,7 @@ func compileDockerfileForBuild(ctx *context.Context, dockerfilePath string, data
 		}
 		return res.Recipe, nil
 	}
-	if !errors.Is(err, errNonMSYS2Base) {
+	if !errors.Is(err, errNonMSYS2Base) && !errors.Is(err, dockerfile.ErrNativeAPK) {
 		return nil, err
 	}
 	converted, convErr := compileNativeDockerfileForBuild(ctx, contextDir, absPath, data, opts)
@@ -540,7 +540,9 @@ func resolveDockerfileMSYS2BasePull(ctx *context.Context, base string, pull bool
 				return resolved, nil
 			}
 		}
-		if lowerShort == "ubuntu" || lowerShort == "debian" {
+		officialName := strings.TrimPrefix(strings.TrimPrefix(base, "docker.io/"), "library/")
+		officialName, _, _ = strings.Cut(officialName, ":")
+		if lowerShort == "ubuntu" || lowerShort == "debian" || officialName == "alpine" {
 			return dockerfile.MSYS2Base{}, fmt.Errorf("%w: base image %q not found in local store", errNonMSYS2Base, base)
 		}
 	case "node", "golang", "go", "python":

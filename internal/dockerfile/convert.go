@@ -276,7 +276,7 @@ func (s *state) instruction(command any, node *parser.Node) error {
 			s.family = "python"
 		case "php", "composer":
 			s.family = parts[0]
-		case "ubuntu", "debian":
+		case "ubuntu", "debian", "alpine":
 			if len(parts) == 2 && !distroTag.MatchString(parts[1]) {
 				return errors.New("distro base requires a valid nonempty image tag")
 			}
@@ -286,8 +286,13 @@ func (s *state) instruction(command any, node *parser.Node) error {
 			if s.opts.Base != "" {
 				return errors.New("distro bases use --tool or --stage-tool to select native tools, rather than --base or --stage-base")
 			}
-			s.family, s.apt = parts[0], true
-			s.diagnostic(node.StartLine, "FROM", fmt.Sprintf("%s supplies source distro metadata only; apt packages select independent native Windows tool versions", expandedBase), true)
+			s.family = parts[0]
+			s.apk, s.apt = s.family == "alpine", s.family != "alpine"
+			manager := "apt"
+			if s.apk {
+				manager = "apk"
+			}
+			s.diagnostic(node.StartLine, "FROM", fmt.Sprintf("%s supplies source distro metadata only; %s packages select independent native Windows tool versions", expandedBase, manager), true)
 			return nil
 		case "scratch":
 			if expandedBase != "scratch" {
@@ -311,13 +316,14 @@ func (s *state) instruction(command any, node *parser.Node) error {
 				}
 				return nil
 			}
-			return fmt.Errorf("base %q is unsupported; use an official node, golang, python, php, composer, ubuntu or debian base, or scratch", c.BaseName)
+			return fmt.Errorf("base %q is unsupported; use an official node, golang, python, php, composer, ubuntu, debian or alpine base, or scratch", c.BaseName)
 		}
 		hasOverride := s.opts.Base != "" || s.toolOverride(s.family) != ""
 		if strings.Contains(expandedBase, "@") && !hasOverride {
 			return errors.New("Linux image digests cannot be reused; select a native image with --base, --stage-base, --tool or --stage-tool")
 		}
-		if len(parts) == 2 && parts[1] != "latest" {
+		s.apk = alpineBase(expandedBase)
+		if len(parts) == 2 && parts[1] != "latest" && !(s.apk && alpineVersionTag(parts[1])) {
 			pattern := numericTag
 			if s.family == "php" {
 				if phpServerTag.MatchString(parts[1]) {
@@ -334,7 +340,7 @@ func (s *state) instruction(command any, node *parser.Node) error {
 			}
 		}
 		if s.family != "scratch" {
-			s.apt = s.family != "composer" && !strings.Contains(base, "alpine")
+			s.apt = s.family != "composer" && !s.apk
 			if err := s.addTool(s.family, s.requested, s.opts.Base, true); err != nil {
 				return err
 			}
@@ -538,7 +544,7 @@ func (s *state) startup() error {
 				cmd = &instructions.ShellDependantCmdLine{CmdLine: []string{s.family}}
 			case "scratch":
 				return errors.New("scratch stages require CMD or ENTRYPOINT naming a native executable")
-			case "ubuntu", "debian":
+			case "ubuntu", "debian", "alpine":
 				return errors.New("distro stages require an explicit supported CMD or ENTRYPOINT")
 			default:
 				return errors.New("provide CMD or ENTRYPOINT for the Go application")
@@ -618,12 +624,19 @@ func (s *state) translatedEnv(withArgs bool) map[string]string {
 }
 
 func (s *state) executableAt(command, wd string) (string, error) {
+	if apkCommand(command) {
+		return "", errors.New(apkBuildOnly)
+	}
 	if cmd, ok := nativeCommands[canonicalCommand(command)]; ok {
 		if s.hasTool(cmd.tool) {
 			return "${" + cmd.tool + "}/" + cmd.path, nil
 		}
 		if ext := path.Ext(command); ext != ".exe" && ext != ".cmd" && ext != ".bat" {
-			return "", fmt.Errorf("native tool %s is not installed; install a supported apt package first", cmd.tool)
+			manager := "apt"
+			if s.apk {
+				manager = "apk"
+			}
+			return "", fmt.Errorf("native tool %s is not installed; install a supported %s package first", cmd.tool, manager)
 		}
 	}
 	if wd == "" && !strings.HasPrefix(command, "/") {

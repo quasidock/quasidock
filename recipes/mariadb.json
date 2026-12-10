@@ -48,7 +48,7 @@
       "name": "mariadb",
       "sources": [
         {
-          "image": "mariadb-sdk:12.3.4@sha256:168a7a86b623a9480fb6bb3724cba906ae93d55db5bc69c79c2b999a5942a979"
+          "image": "mariadb-sdk:12.3.4@sha256:6ef399526d2fd85348e83bfb77921850e8f002407debad00137c16bf336fcdc8"
         }
       ]
     }

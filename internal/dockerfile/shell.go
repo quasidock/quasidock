@@ -137,6 +137,9 @@ func (s *state) compileShell(text string, runtime bool) (string, error) {
 	if runtime && len(f.Stmts) != 1 {
 		return "", errors.New("startup supports only a simple command or && chain")
 	}
+	if err := visitAPK(f, runtime, nil); err != nil {
+		return "", err
+	}
 	wd := s.workdir
 	var out []string
 	for _, stmt := range f.Stmts {

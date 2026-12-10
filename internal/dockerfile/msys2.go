@@ -48,6 +48,9 @@ type MSYS2Result struct {
 	Notes  []string
 }
 
+// ErrNativeAPK asks the direct build loader to translate a reachable Alpine stage.
+var ErrNativeAPK = errors.New("Alpine apk requires native Dockerfile conversion")
+
 // CompileMSYS2 compiles a Dockerfile directly into a runnable Quasidock recipe
 // executing verbatim POSIX RUN commands inside an MSYS2 rootfs build prefix.
 func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
@@ -92,6 +95,9 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 	if err != nil {
 		return MSYS2Result{}, fmt.Errorf("%s: %w", opts.Dockerfile, err)
 	}
+	if graph.usesNativeAPK(selection) {
+		return MSYS2Result{}, ErrNativeAPK
+	}
 
 	var notes []string
 	var tools []recipe.BuildUnit
@@ -102,7 +108,7 @@ func CompileMSYS2(data []byte, opts MSYS2Options) (MSYS2Result, error) {
 			return MSYS2Result{}, err
 		}
 		if s == nil {
-			s, err = compileMSYS2Stage(graph, st, compiled, opts, &notes)
+			s, err = compileMSYS2Stage(graph, st, compiled, opts, &notes, false)
 			if err != nil {
 				return MSYS2Result{}, err
 			}
@@ -169,6 +175,9 @@ func SanitizeImageID(name string) string {
 }
 
 type msys2StageState struct {
+	phpConversion  bool
+	apkComposerAt  int
+	apkDiagnostics []Diagnostic
 	phpTools       map[string]int // Stage index that introduced each PHP-family tool.
 	rootfs         oci.Rootfs
 	user           string
@@ -192,21 +201,31 @@ type msys2StageState struct {
 	opts           MSYS2Options
 }
 
+type msys2InstructionError struct {
+	Diagnostic
+	cause error
+}
+
+func (e msys2InstructionError) Error() string { return e.String() }
+func (e msys2InstructionError) Unwrap() error { return e.cause }
+
 func compileMSYS2Stage(
 	graph *stageGraph,
 	st *dockerStage,
 	compiled map[int]*msys2StageState,
 	opts MSYS2Options,
 	notes *[]string,
+	phpConversion bool,
 ) (*msys2StageState, error) {
 	s := &msys2StageState{
-		workdir:   "/",
-		args:      map[string]string{},
-		env:       map[string]string{},
-		labels:    map[string]string{},
-		copyLines: map[string]int{},
-		lex:       shell.NewLex(graph.escape),
-		opts:      opts,
+		workdir:       "/",
+		args:          map[string]string{},
+		env:           map[string]string{},
+		labels:        map[string]string{},
+		copyLines:     map[string]int{},
+		lex:           shell.NewLex(graph.escape),
+		opts:          opts,
+		phpConversion: phpConversion,
 	}
 
 	if fromCmd, ok := st.from.command.(*instructions.Stage); ok && fromCmd.Platform != "" {
@@ -227,6 +246,9 @@ func compileMSYS2Stage(
 		s.user = parent.user
 		s.workdir = parent.workdir
 		s.env = maps.Clone(parent.env)
+		if s.phpConversion && graph.alpineStageBase(st) != "" {
+			s.args = maps.Clone(parent.args)
+		}
 		s.labels = maps.Clone(parent.labels)
 		if s.labels == nil {
 			s.labels = map[string]string{}
@@ -306,7 +328,10 @@ func compileMSYS2Stage(
 
 	for _, inst := range st.commands {
 		if err := s.applyInstruction(graph, st, inst, notes); err != nil {
-			return nil, fmt.Errorf("%s:%d: %s: %w", opts.Dockerfile, inst.node.StartLine, strings.ToUpper(inst.node.Value), err)
+			return nil, msys2InstructionError{
+				Diagnostic: graph.diagnostic(Options{Dockerfile: opts.Dockerfile}, st, inst.node, err.Error()),
+				cause:      err,
+			}
 		}
 	}
 
@@ -454,6 +479,12 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		if err != nil {
 			return err
 		}
+		if s.phpConversion {
+			script, err = s.phpAPKRun(graph, st, inst, script)
+			if err != nil {
+				return err
+			}
+		}
 		stageEnv := maps.Clone(s.args)
 		maps.Copy(stageEnv, s.env)
 		// RUN uses the image's default ports. Runtime allocations are resolved
@@ -493,6 +524,9 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		return nil
 
 	case *instructions.EntrypointCommand:
+		if s.phpConversion && apkStartup(c.CmdLine, c.PrependShell) {
+			return errors.New(apkBuildOnly)
+		}
 		ep, err := s.compileCommandSlice(c.CmdLine, c.PrependShell)
 		if err != nil {
 			return err
@@ -505,6 +539,9 @@ func (s *msys2StageState) applyInstruction(graph *stageGraph, st *dockerStage, i
 		return nil
 
 	case *instructions.CmdCommand:
+		if s.phpConversion && apkStartup(c.CmdLine, c.PrependShell) {
+			return errors.New(apkBuildOnly)
+		}
 		cmd, err := s.compileCommandSlice(c.CmdLine, c.PrependShell)
 		if err != nil {
 			return err
