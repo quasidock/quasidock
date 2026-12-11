@@ -1,7 +1,8 @@
 # Traefik on Quasidock
 
-The [Traefik recipe](../recipes/traefik.json) builds the native Windows x64
-executable from the pinned v3.8.0 release sources. The image declares `http`
+The [Traefik 3.8 recipe](../recipes/traefik/3.8.json) builds the native Windows x64
+executable from the pinned v3.8.0 release sources. The `3.8`, `3`, and `latest` tags
+currently select this stream. The image declares `http`
 and `https` services on ports 8080 and 8443 and binds Traefik's `web` and
 `websecure` entry points to the loopback ports assigned by Quasidock. The
 discovery setup runs Traefik in the default `low` sandbox.
@@ -13,7 +14,7 @@ Run discovery in its own PowerShell terminal and leave it running. It prints
 the endpoint URL. Both terminals must use the same Quasidock store.
 
 ```powershell
-quasidock build recipes/traefik.json
+quasidock build recipes/traefik/3.8.json
 quasidock traefik serve
 ```
 

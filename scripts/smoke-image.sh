@@ -61,6 +61,14 @@ msys2 | msys2:*)
     entrypoint=/usr/bin/bash
     args=(--version)
     ;;
+mariadb:*-sdk)
+    entrypoint=bin/mariadb.exe
+    args=(--version)
+    ;;
+mariadb:*)
+    entrypoint=bin/mariadb-server.exe
+    args=(--version)
+    ;;
 *)
     case $id in
     nginx) args=(-v) ;;

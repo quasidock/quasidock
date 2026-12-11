@@ -1573,21 +1573,25 @@ its own long path under AppContainers on Windows builds with `self-long-name`
 
 ### MariaDB
 
-`recipes/mariadb-sdk.json` builds MariaDB 12.3.4 and its bundled Connector/C
-3.4.12 from the complete upstream source archive with LLVM-MinGW. It uses
-pinned OpenSSL, zlib, PCRE2 and fmt sources, plus ICU headers for Windows'
-system `icu.dll`. All stages run without network access. The compatibility
+[The MariaDB matrix](../recipes/mariadb/matrix.json) pins MariaDB 12.3.4 and
+11.8.10. Render both SDK and runtime recipes with
+`go run ./cmd/quasidock-publish render mariadb`. Both SDKs build the complete
+upstream source archive and bundled Connector/C 3.4.12 with LLVM-MinGW. They
+use pinned OpenSSL, zlib, PCRE2 and fmt sources, plus ICU headers for Windows'
+system `icu.dll`. All build stages run without network access. The compatibility
 patches and startup helper live under `recipes/mariadb/`.
 Galera, RocksDB, ColumnStore, Spider, and the embedded server are excluded.
 CONNECT is also disabled, following upstream's Windows Clang restriction.
 
-`recipes/mariadb.json` takes its files from the digest-pinned SDK image and
-removes development files and test programs. Both images are included in the
-published recipes.
+Each runtime takes its files from the matching digest-pinned SDK and removes
+development files and test programs. `mariadb:latest` follows `mariadb:12.3`.
+Use `mariadb:12.3-sdk` in place of the legacy `mariadb-sdk` image. The 11.8
+stream uses `mariadb:11.8` and `mariadb:11.8-sdk`. For local builds, build each
+SDK before its runtime.
 
 ```powershell
-quasidock build recipes/mariadb-sdk.json
-quasidock build recipes/mariadb.json
+quasidock build recipes/mariadb/12.3/sdk.json
+quasidock build recipes/mariadb/12.3/runtime.json
 quasidock run -d --name database -v 'mariadb-data:${data}' mariadb
 quasidock exec database mariadb.exe --execute 'SELECT VERSION()'
 quasidock stop -t 30 database
@@ -1614,8 +1618,9 @@ Data, initialization metadata, and credentials belong on the same persistent
 volume. The helper locks the database for the lifetime of the server, preserves
 existing credentials, and refuses to initialize a nonempty directory without
 completed initialization. Failed bootstrap files are retained for inspection.
-An incompatible database requires an explicit upgrade procedure. No Windows
-service is registered. `--help` and `--version` do not initialize a database.
+Use separate volumes for 11.8 and 12.3. Moving between series requires an
+explicit upgrade procedure. No Windows service is registered.
+`--help` and `--version` do not initialize a database.
 
 Pass server options through the configured entrypoint. For example, put a PEM
 certificate and private key in the mounted data directory, then append
@@ -1630,12 +1635,13 @@ C clients and `find_package(mariadb-plugin CONFIG REQUIRED)` for plugins.
 Use the matching SDK and runtime version for server plugins. The SDK itself
 defaults to `mariadb.exe --version`; it does not start a server.
 
-`MARIADB_HOME=path/to/store bash tests/mariadb.sh` builds dynamic and static C
-clients and a server plugin using only installed SDK files, then exercises SQL,
-TLS, dump/restore, storage, ports and lifecycle behavior in all three sandboxes.
-It needs Git Bash and its OpenSSL command for temporary test certificates.
-Reproduce CI compares fresh SDK and runtime builds with the published images
-in the `mariadb` group and runs the suite in the seeded store.
+With both runtimes and the selected SDK in the store,
+`MARIADB_HOME=path/to/store MARIADB_SERIES=11.8 bash tests/mariadb.sh` exercises
+dynamic and static C clients, a server plugin, SQL, TLS, dump/restore, storage,
+ports and lifecycle behavior in all three sandboxes. It also verifies that a
+different series rejects the initialized volume. The default is 12.3. The
+suite uses Git Bash's OpenSSL for temporary certificates. Reproduce CI verifies
+both SDK and runtime pairs and runs the suite for each series.
 
 ### Redis and Valkey
 

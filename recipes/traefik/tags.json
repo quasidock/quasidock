@@ -1,0 +1,15 @@
+{
+  "id": "traefik",
+  "streams": [
+    {
+      "name": "3.8",
+      "recipe": "3.8.json",
+      "tags": [
+        "3.8",
+        "3",
+        "latest"
+      ],
+      "default": true
+    }
+  ]
+}

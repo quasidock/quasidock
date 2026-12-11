@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
-# MARIADB_HOME=path/to/store bash tests/mariadb.sh [path/to/quasidock.exe]
-# Build mariadb-sdk and mariadb first. Git Bash's OpenSSL makes test credentials.
+# MARIADB_HOME=path/to/store MARIADB_SERIES=11.8 bash tests/mariadb.sh [path/to/quasidock.exe]
+# Defaults to 12.3. Build both runtimes and the selected SDK first.
+# Git Bash's OpenSSL makes test credentials.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/scripts/images.sh"
+source "$root/scripts/recipes-lib.sh"
 cli=${1:-${QUASIDOCK:-$root/out/bin/quasidock.exe}}
 export QUASIDOCK_HOME=${MARIADB_HOME:-${BUILD_HOME:-${QUASIDOCK_HOME:-}}}
-for image in mariadb-sdk mariadb; do
+series=${MARIADB_SERIES:-12.3}
+case $series in
+    11.8) other_series=12.3 ;;
+    12.3) other_series=11.8 ;;
+    *) echo "Unknown MariaDB series: $series" >&2; exit 2 ;;
+esac
+runtime="mariadb:$series"
+sdk="mariadb:$series-sdk"
+other_runtime="mariadb:$other_series"
+recipe_dir="$root/recipes/mariadb/$series"
+version=$(qd_recipe_field version "$recipe_dir/runtime.json")
+for image in "$runtime" "$sdk" "$other_runtime"; do
     if [ -z "$QUASIDOCK_HOME" ] || ! qd_cached "$cli" "$image"; then
-        echo 'Build recipes/mariadb-sdk.json and recipes/mariadb.json in MARIADB_HOME first.' >&2
+        echo "Build or seed $image in MARIADB_HOME first." >&2
         exit 2
     fi
 done
@@ -69,20 +82,20 @@ must_fail() {
     fi
     [ "$status" != 124 ] || { cat "$log" >&2; echo 'MariaDB operation timed out' >&2; return 1; }
 }
-ref() { printf '%s:%s@%s' "$1" "$(qd_version "$cli" "$1")" "$(qd_manifest "$cli" "$1")"; }
+ref() { printf '%s@%s' "$1" "$(qd_manifest "$cli" "$1")"; }
 
 mkdir -p "$work/version data"
 version_bind=$(cygpath -w "$work/version data")
-qd_run "$cli" --rm -v "$version_bind:\${data}" mariadb --version | grep -F '12.3.4-MariaDB'
-qd_run "$cli" --rm -v "$version_bind:\${data}" mariadb --help >/dev/null
+qd_run "$cli" --rm -v "$version_bind:\${data}" "$runtime" --version | grep -F "$version-MariaDB"
+qd_run "$cli" --rm -v "$version_bind:\${data}" "$runtime" --help >/dev/null
 [ ! -e "$work/version data/my.ini" ] && [ ! -e "$work/version data/data" ]
-qd_run "$cli" --rm mariadb-sdk | grep -F '12.3.4-MariaDB'
+qd_run "$cli" --rm "$sdk" | grep -F "$version-MariaDB"
 ok 'version and help do not initialize a database'
 
-# Build from installed headers/libraries, without the MariaDB source tree.
+# Compile the probe against the installed SDK and package it with the matching runtime.
 cp -R "$root/tests/mariadb/sdk" "$work/sdk"
-recipe=$root/recipes/mariadb-sdk.json
-sed -e "s|@SDK@|$(ref mariadb-sdk)|g" -e "s|@RUNTIME@|$(ref mariadb)|g" \
+recipe=$recipe_dir/sdk.json
+sed -e "s|@SDK@|$(ref "$sdk")|g" -e "s|@RUNTIME@|$(ref "$runtime")|g" \
     -e "s|@CMAKE@|$(sed -n 's/.*"cmake": "\([^"]*\)".*/\1/p' "$recipe")|g" \
     -e "s|@LLVM@|$(sed -n 's/.*"llvm": "\([^"]*\)".*/\1/p' "$recipe")|g" \
     -e "s|@MESON@|$(sed -n 's/.*"meson": "\([^"]*\)".*/\1/p' "$recipe")|g" \
@@ -95,7 +108,7 @@ qd_run "$cli" --rm --sandbox=soft --filesystem="$(cygpath -w "$work")" \
 
 # Snapshot the runtime deployment, including directories, across every test.
 store=$(cygpath -u "$QUASIDOCK_HOME")
-manifest=$(qd_manifest "$cli" mariadb)
+manifest=$(qd_manifest "$cli" "$runtime")
 layer=$(tr -d ' \r\n' <"$store/blobs/sha256/${manifest#sha256:}" | grep -o '"layers":.*' | grep -o 'sha256:[0-9a-f]*' | tail -1 | cut -d: -f2)
 deployment=$store/deploy/$layer
 snapshot() {
@@ -121,10 +134,10 @@ for sandbox in soft low appcontainer; do
     port=$(free_port)
     options=(--sandbox="$sandbox" --port=mariadb="$port" -v "$volume:\${data}")
     server_args=(--plugin-dir="$data_win\plugins" --ssl-cert="$data_win\server.crt" --ssl-key="$data_win\server.key")
-    cid=$(qd_run "$cli" -d "${options[@]}" mariadb "${server_args[@]}" | tr -d '\r')
+    cid=$(qd_run "$cli" -d "${options[@]}" "$runtime" "${server_args[@]}" | tr -d '\r')
     containers+=("$cid")
     ready
-    sql 'SELECT VERSION()' | grep -E '^12[.]3[.]4-MariaDB'
+    sql 'SELECT VERSION()' | grep -F "$version-MariaDB"
     grep -Eq '^password=[A-Za-z0-9]{24}$' "$data/my.ini"
     credentials=$(sha256sum "$data/my.ini")
     sql "CREATE DATABASE qd_test CHARACTER SET utf8mb4; CREATE TABLE qd_test.items (id INT PRIMARY KEY, value VARCHAR(100)) ENGINE=InnoDB; INSERT INTO qd_test.items VALUES (1, 'hello 世界'); START TRANSACTION; INSERT INTO qd_test.items VALUES (2, 'rollback'); ROLLBACK"
@@ -139,7 +152,7 @@ for sandbox in soft low appcontainer; do
     # A separate soft container reaches the published host port, even when the
     # server is an AppContainer with a different internal listening port.
     [ "$(qd_run "$cli" --rm --sandbox=soft --port=mariadb="$port" -v "$volume:\${data}" \
-        --entrypoint=mariadb.exe mariadb --batch --skip-column-names --execute 'SELECT 42' | tr -d '\r')" = 42 ]
+        --entrypoint=mariadb.exe "$runtime" --batch --skip-column-names --execute 'SELECT 42' | tr -d '\r')" = 42 ]
     qd_run "$cli" --rm --sandbox="$sandbox" --port=mariadb="$port" -v "$volume:\${data}" mariadb-sdk-probe | grep -F ': 42'
     qd_run "$cli" --rm --sandbox="$sandbox" --port=mariadb="$port" -v "$volume:\${data}" \
         --entrypoint=bin/qd-client-static.exe mariadb-sdk-probe | grep -F ': 42'
@@ -157,7 +170,7 @@ for sandbox in soft low appcontainer; do
     sql 'DROP DATABASE qd_test'
     "$cli" exec -i "$cid" mariadb.exe <"$work/dump.sql"
     [ "$(sql 'SELECT value FROM qd_test.items WHERE id=1')" = 'hello 世界' ]
-    must_fail "$work/locked.log" bash "$QD_IMAGES_HELPER" run "$cli" --rm "${options[@]}" mariadb
+    must_fail "$work/locked.log" bash "$QD_IMAGES_HELPER" run "$cli" --rm "${options[@]}" "$runtime"
     grep -q 'already in use' "$work/locked.log"
     "$cli" restart -t 30 "$cid"
     ready
@@ -173,29 +186,35 @@ done
 
 # Reuse an initialized volume with a different published port.
 port=$(free_port)
-cid=$(qd_run "$cli" -d --sandbox=appcontainer --port=mariadb="$port" -v "$volume:\${data}" mariadb | tr -d '\r')
+cid=$(qd_run "$cli" -d --sandbox=appcontainer --port=mariadb="$port" -v "$volume:\${data}" "$runtime" | tr -d '\r')
 containers+=("$cid")
 ready
 [ "$(sql 'SELECT value FROM qd_test.items WHERE id=1')" = 'hello 世界' ]
 [ "$(qd_run "$cli" --rm --sandbox=soft --port=mariadb="$port" -v "$volume:\${data}" \
-    --entrypoint=mariadb.exe mariadb --batch --skip-column-names --execute 'SELECT 42' | tr -d '\r')" = 42 ]
+    --entrypoint=mariadb.exe "$runtime" --batch --skip-column-names --execute 'SELECT 42' | tr -d '\r')" = 42 ]
 "$cli" stop -t 30 "$cid"
 [ "$(sha256sum "$data/my.ini")" = "$credentials" ]
-printf '99.0\n' >"$data/mariadb.initialized"
-must_fail "$work/upgrade.log" bash "$QD_IMAGES_HELPER" run "$cli" --rm -v "$volume:\${data}" mariadb
+[ "$(cat "$data/mariadb.initialized")" = "$series" ]
+state=$(sha256sum "$data/mariadb.initialized")
+must_fail "$work/upgrade.log" bash "$QD_IMAGES_HELPER" run "$cli" --rm --port=mariadb="$(free_port)" -v "$volume:\${data}" "$other_runtime"
 grep -q 'explicit upgrade is required' "$work/upgrade.log"
 [ "$(sha256sum "$data/my.ini")" = "$credentials" ]
-ok 'an existing volume can change ports, and incompatible data is not automatically upgraded'
+[ "$(sha256sum "$data/mariadb.initialized")" = "$state" ]
+"$cli" start "$cid" >/dev/null
+ready
+[ "$(sql 'SELECT value FROM qd_test.items WHERE id=1')" = 'hello 世界' ]
+"$cli" stop -t 30 "$cid"
+ok "an existing volume can change ports, and MariaDB $other_series rejects $series data"
 port=$(free_port)
 
 mkdir -p "$work/data with spaces/data"
 printf 'preserve me\n' >"$work/data with spaces/data/partial"
 bind=$(cygpath -w "$work/data with spaces")
-must_fail "$work/partial.log" bash "$QD_IMAGES_HELPER" run "$cli" --rm -v "$bind:\${data}" mariadb
+must_fail "$work/partial.log" bash "$QD_IMAGES_HELPER" run "$cli" --rm --port=mariadb="$port" -v "$bind:\${data}" "$runtime"
 grep -q 'refusing to overwrite' "$work/partial.log"
 [ "$(cat "$work/data with spaces/data/partial")" = 'preserve me' ]
 rm "$work/data with spaces/data/partial"
-cid=$(qd_run "$cli" -d --port=mariadb="$port" -v "$bind:\${data}" mariadb | tr -d '\r')
+cid=$(qd_run "$cli" -d --port=mariadb="$port" -v "$bind:\${data}" "$runtime" | tr -d '\r')
 containers+=("$cid")
 ready
 "$cli" stop -t 30 "$cid"

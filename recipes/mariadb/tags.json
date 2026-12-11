@@ -1,0 +1,35 @@
+{
+  "id": "mariadb",
+  "streams": [
+    {
+      "name": "12.3",
+      "recipe": "12.3/runtime.json",
+      "tags": [
+        "12.3",
+        "latest"
+      ],
+      "default": true
+    },
+    {
+      "name": "12.3-sdk",
+      "recipe": "12.3/sdk.json",
+      "tags": [
+        "12.3-sdk"
+      ]
+    },
+    {
+      "name": "11.8",
+      "recipe": "11.8/runtime.json",
+      "tags": [
+        "11.8"
+      ]
+    },
+    {
+      "name": "11.8-sdk",
+      "recipe": "11.8/sdk.json",
+      "tags": [
+        "11.8-sdk"
+      ]
+    }
+  ]
+}

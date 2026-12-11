@@ -1,6 +1,8 @@
+{{- $release := index .Shared.releases .Params.series -}}
+{{- $windowsPatch := index $release "windows_patch" -}}
 {
-  "id": "mariadb-sdk",
-  "version": "12.3.4",
+  "id": {{ json .ID }},
+  "version": "{{ $release.version }}-sdk",
   "name": "MariaDB SDK",
   "summary": "MariaDB server and Connector/C built with LLVM-MinGW, with headers and libraries for C clients and server plugins",
   "homepage": "https://mariadb.org/",
@@ -16,13 +18,7 @@
     "MARIADB_PLUGIN_DIR": "${app}\\lib\\plugin",
     "SSL_CERT_FILE": "${roots}"
   },
-  "sdk": {
-    "cmake": "cmake:4.4.4@sha256:dbaa88e42a5efea6ccb235c2ccfb12d6d31d4fa7dc9d266cf81d24a2e3975831",
-    "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",
-    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
-    "perl": "perl:5.42.3.1@sha256:2854c34722b812ef3173f5d4ab6fb091ac45dc16d6079865a5024d6a6527dfd6",
-    "meson": "meson:1.12.1@sha256:9b656a460928dbde77dc31f5827e9b99ad4b53e007de87b19b6fbec26785bbc3"
-  },
+  "sdk": {{ json .Shared.sdk }},
   "cleanup": [
     "/mysql-test",
     "/sql-bench",
@@ -101,7 +97,7 @@
           "strip": 1
         },
         {
-          "path": "gtk4-sdk/openssl-unixspec.pm",
+          "path": "../../gtk4-sdk/openssl-unixspec.pm",
           "dest": "quasidock/unixspec.pm"
         }
       ],
@@ -150,26 +146,31 @@
       "name": "mariadb",
       "sources": [
         {
-          "url": "https://archive.mariadb.org/mariadb-12.3.4/source/mariadb-12.3.4.tar.gz",
-          "sha256": "75aae4d48df905734e24a85b955bbcdc43f4b122b450bc4ad2bc92f5d1ac578d",
+          "url": "https://archive.mariadb.org/mariadb-{{ $release.version }}/source/mariadb-{{ $release.version }}.tar.gz",
+          "sha256": {{ json $release.sha256 }},
           "strip": 1
         },
         {
-          "path": "mariadb/build-mariadb.sh",
+          "path": {{ json (rel "build-mariadb.sh") }},
           "dest": "quasidock/build-mariadb.sh"
         },
         {
-          "path": "mariadb/mingw.patch",
+          "path": {{ json (rel "mingw.patch") }},
           "dest": "quasidock/mingw.patch"
         },
         {
-          "path": "mariadb/bootstrap.patch",
+          "path": {{ json (rel "bootstrap.patch") }},
           "dest": "quasidock/bootstrap.patch"
-        }
+        }{{ with $windowsPatch }},
+        {
+          "path": {{ json (rel .) }},
+          "dest": "quasidock/windows.patch"
+        }{{ end }}
       ],
       "build": [
         "patch -p1 < quasidock/mingw.patch",
         "patch -p1 < quasidock/bootstrap.patch",
+        {{ if $windowsPatch }}"patch -p1 < quasidock/windows.patch",{{ end }}
         "sh quasidock/build-mariadb.sh"
       ]
     },
@@ -177,12 +178,12 @@
       "name": "server-helper",
       "sources": [
         {
-          "path": "mariadb/mariadb-server.c"
+          "path": {{ json (rel "mariadb-server.c") }}
         }
       ],
       "build": [
         "windres B:/src/mariadb/out/win_compatibility.rc -O coff -o manifest.o",
-        "cc -O2 -Wall -Wextra -Werror -municode -s -Wl,--no-insert-timestamp mariadb-server.c manifest.o -o \"$PREFIX/bin/mariadb-server.exe\" -lbcrypt",
+        "cc -O2 -Wall -Wextra -Werror -municode -s -Wl,--no-insert-timestamp '-DSERIES=\"{{ .Params.series }}\\n\"' mariadb-server.c manifest.o -o \"$PREFIX/bin/mariadb-server.exe\" -lbcrypt",
         "\"$PREFIX/bin/mariadb-server.exe\" --version"
       ]
     },
@@ -190,10 +191,10 @@
       "name": "sdk",
       "sources": [
         {
-          "path": "mariadb/sdk.sh"
+          "path": {{ json (rel "sdk.sh") }}
         },
         {
-          "path": "mariadb/libmariadb.pc"
+          "path": {{ json (rel "libmariadb.pc") }}
         }
       ],
       "build": [
