@@ -4,13 +4,14 @@ set -eu
 # DDEV's two POSIX account numbers are synthetic on Windows. QuasiDock
 # grants the actual launcher SID access when it mounts the volumes.
 case "${1:-}:${2:-}" in
-    -R:1000:1000) shift 2 ;;
+    -R:1000|-R:1000:1000) shift 2 ;;
     *) exec /usr/bin/chown "$@" ;;
 esac
 
 for dir do
     case "$dir" in
-        /mnt/ddev-global-cache|/var/lib/mysql) ;;
+        /mnt/ddev-global-cache|/var/lib/mysql|/mnt/v/global-commands|/mnt/v/mkcert|\
+        /mnt/v/traefik|/mnt/ddev-global-cache/traefik) ;;
         *) echo "Unexpected DDEV volume path: $dir" >&2; exit 1 ;;
     esac
     test -d "$dir"

@@ -9,15 +9,16 @@
   "env": {
     "PHP_VERSION": "8.4.28",
     "PHP_INI_DIR": "/usr/local/etc/php",
-    "PHP_FPM_LISTEN": "127.0.0.1:19000",
+    "PHP_FPM_LISTEN": "127.0.0.1:${listen:fastcgi}",
     "DDEV_HTTP_PORT": "${listen:http}",
     "SSL_CERT_FILE": "${roots}"
   },
-  "labels": {"com.ddev.image-tag": "v1.25.5"},
+  "labels": {"com.ddev.image-tag": "v1.25.5", "io.quasidock.private-listener.fastcgi": "true"},
+  "cleanup": ["openssh.tar.zst", "heimdal-libs.tar.zst"],
   "permissions": {
     "sandbox": "low",
     "network": true,
-    "services": [{"name": "http", "port": 80}]
+    "services": [{"name": "http", "port": 80}, {"name": "fastcgi", "port": 19000}]
   },
   "stages": [
     {
@@ -30,6 +31,18 @@
         {
           "image": "nginx:1.31.10@sha256:de4c52363b3e11049b2f5bd904ab5228df0ee531403cfb08505fad4594e74054",
           "dest": "opt/nginx"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/openssh-10.6p2-3-x86_64.pkg.tar.zst",
+          "sha256": "e985cb85e42bf11d41bc5d1eb1ceced07e2d4f34214a31d94770107735769566",
+          "type": "file",
+          "dest": "openssh.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/heimdal-libs-7.8.0-10-x86_64.pkg.tar.zst",
+          "sha256": "bee45d2c33382d421a952e57198a46280c404aa8578cdd7a989ffa50db63128b",
+          "type": "file",
+          "dest": "heimdal-libs.tar.zst"
         },
         {
           "url": "https://getcomposer.org/download/2.11.3/composer.phar",
@@ -55,7 +68,11 @@
         "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
         "PHP_LDFLAGS": "-Wl,-O1"
       },
-      "build": ["docker-php-ext-install -j\"$(nproc)\" pdo_mysql mysqli && php --ri pdo_mysql && php --ri mysqli"]
+      "build": [
+        "tar -xf /openssh.tar.zst -C / usr/bin/ssh.exe usr/bin/ssh-add.exe usr/bin/ssh-keygen.exe usr/share/licenses/openssh",
+        "tar -xf /heimdal-libs.tar.zst -C / --wildcards 'usr/bin/*.dll'",
+        "docker-php-ext-install -j\"$(nproc)\" pdo_mysql mysqli && php --ri pdo_mysql && php --ri mysqli"
+      ]
     }
   ]
 }

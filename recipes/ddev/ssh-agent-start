@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+set -eu
+
+if (( $# )); then
+    exec "$@"
+fi
+
+mkdir -p -- "${SSH_AUTH_SOCK%/*}"
+if /healthcheck.sh; then
+    echo 'An SSH agent is already listening on the shared socket' >&2
+    exit 1
+fi
+rm -f -- "$SSH_AUTH_SOCK"
+exec /usr/bin/ssh-agent -D -a "$SSH_AUTH_SOCK"

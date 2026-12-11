@@ -1,0 +1,4 @@
+services:
+  web:
+    volumes:
+      - ddev-ssh-agent_socket_dir:/home/.ssh-agent

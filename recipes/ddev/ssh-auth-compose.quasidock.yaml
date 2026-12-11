@@ -1,0 +1,3 @@
+services:
+  ddev-ssh-agent:
+    platform: windows/amd64

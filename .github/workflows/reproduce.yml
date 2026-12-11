@@ -63,7 +63,10 @@ jobs:
           "$client" >> $env:GITHUB_PATH
       - name: Reproduce the images and start the DDEV project
         shell: pwsh
-        run: ./tests/ddev/smoke.ps1
+        run: |
+          go -C recipes/ddev/router test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/ddev/smoke.ps1
 
   redis-valkey:
     runs-on: windows-2025

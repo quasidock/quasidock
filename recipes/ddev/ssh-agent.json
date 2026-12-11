@@ -1,0 +1,33 @@
+{
+  "id": "ddev-ssh-agent",
+  "version": "1.25.5",
+  "name": "DDEV SSH agent for QuasiDock",
+  "rootfs": "msys2",
+  "entrypoint": ["/opt/ddev/ssh-agent-start"],
+  "path": ["opt/ddev/bin", "usr/bin"],
+  "env": {"SSH_AUTH_SOCK": "/tmp/.ssh-agent/socket"},
+  "permissions": {"sandbox": "low", "network": true},
+  "cleanup": ["openssh.tar.zst"],
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "msys2:base@sha256:b19e6c51ffb6b237dbfe04fcef21b6752b51e604be550b9d3da58376245ef091"}]
+    },
+    {
+      "name": "ddev",
+      "sources": [
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/openssh-10.6p2-3-x86_64.pkg.tar.zst",
+          "sha256": "e985cb85e42bf11d41bc5d1eb1ceced07e2d4f34214a31d94770107735769566",
+          "type": "file",
+          "dest": "openssh.tar.zst"
+        },
+        {"path": "ssh-agent-start", "dest": "opt/ddev/ssh-agent-start"},
+        {"path": "ssh-health", "dest": "healthcheck.sh"},
+        {"path": "ssh-auth-bash", "dest": "opt/ddev/bin/bash"}
+      ],
+      "shell": "msys2",
+      "build": ["tar -xf /openssh.tar.zst -C / usr/bin/ssh-agent.exe usr/bin/ssh-add.exe usr/share/licenses/openssh"]
+    }
+  ]
+}
