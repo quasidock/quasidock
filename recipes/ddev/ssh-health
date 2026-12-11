@@ -1,0 +1,7 @@
+#!/usr/bin/sh
+output=$(LC_ALL=C /usr/bin/ssh-add -l 2>&1)
+case $? in
+    0) exit 0 ;;
+    1) test "$output" = 'The agent has no identities.' ;;
+    *) exit 1 ;;
+esac

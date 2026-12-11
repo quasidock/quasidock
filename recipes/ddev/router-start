@@ -1,0 +1,5 @@
+#!/usr/bin/bash
+set -eu
+
+mkdir -p /tmp/ddev-router
+exec /opt/traefik/ddev-router.exe "$(cygpath -aw /mnt/ddev-global-cache/traefik)" "$(cygpath -aw /tmp/ddev-router)"

@@ -1,0 +1,49 @@
+{
+  "id": "ddev-traefik-router",
+  "version": "1.25.5",
+  "name": "DDEV Traefik router for QuasiDock",
+  "rootfs": "msys2",
+  "entrypoint": ["/opt/ddev/router-start"],
+  "path": ["opt/ddev/bin", "usr/bin"],
+  "permissions": {"sandbox": "low", "network": true},
+  "labels": {"io.quasidock.dynamic-listeners": "true"},
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "msys2:base@sha256:b19e6c51ffb6b237dbfe04fcef21b6752b51e604be550b9d3da58376245ef091"}]
+    },
+    {
+      "name": "traefik",
+      "sources": [
+        {
+          "url": "https://github.com/traefik/traefik/releases/download/v3.8.0/traefik_v3.8.0_windows_amd64.zip",
+          "sha256": "bcbd077402cf4a1fbc638c594252a8881e6839fc37e11240d691d61c458025af",
+          "dest": "opt/traefik/"
+        },
+        {"path": "router-start", "dest": "opt/ddev/router-start"},
+        {"path": "router-health", "dest": "healthcheck.sh"},
+        {"path": "volume-chown", "dest": "opt/ddev/bin/chown"}
+      ]
+    },
+    {
+      "name": "router",
+      "sources": [
+        {"path": "router"},
+        {
+          "url": "https://go.dev/dl/go1.27.3.windows-amd64.zip",
+          "sha256": "f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff",
+          "strip": 1,
+          "dest": ".toolchain"
+        }
+      ],
+      "shell": "cmd",
+      "env": {"CGO_ENABLED": "0", "GOWORK": "off", "GOTOOLCHAIN": "local"},
+      "vendor": {
+        "commands": [".toolchain\\bin\\go.exe mod vendor"],
+        "dir": "vendor",
+        "sha256": "2517229de771b47318039b13e770cae73603f3067d52aef0da56ed5b404172cd"
+      },
+      "build": [".toolchain\\bin\\go.exe build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w\" -o \"%PREFIX%\\opt\\traefik\\ddev-router.exe\" ."]
+    }
+  ]
+}

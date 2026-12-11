@@ -1,0 +1,11 @@
+#!/usr/bin/bash
+set -eu
+
+IFS=, read -ra listeners <<< "${QUASIDOCK_TCP_LISTEN_PORTS:-}"
+for listener in "${listeners[@]}"; do
+    if [[ "${listener%=*}" == "${TRAEFIK_MONITOR_PORT:-10999}" ]]; then
+        exec curl --noproxy '*' --fail --silent --show-error --max-time 2 "http://127.0.0.1:${listener#*=}/ping"
+    fi
+done
+echo 'The Traefik monitor port is not published' >&2
+exit 1

@@ -1,0 +1,37 @@
+#!/usr/bin/bash
+set -eu
+
+if [[ $# == 2 && $1 == -c && $2 == *'cp -r /tmp/sshtmp $HOME/.ssh'* && -d /tmp/sshtmp ]]; then
+    # Use the stock helper's input files, with fresh ACLs for the Windows copy.
+    # Copying POSIX permissions from the read-only source would fail under MSYS2.
+    mkdir -p /tmp/ssh-home
+    mount -o binary,posix=0,acl "$(cygpath -aw /tmp/ssh-home)" /tmp/ssh-home
+    cleanup() {
+        rm -rf -- /tmp/ssh-home/.ssh
+        umount /tmp/ssh-home
+        rmdir /tmp/ssh-home
+    }
+    trap cleanup EXIT
+    umask 077
+    mkdir -p /tmp/ssh-home/.ssh
+    found=false
+    for key in /tmp/sshtmp/*; do
+        if ! grep -q '^-----BEGIN .*PRIVATE KEY-----' "$key"; then
+            continue
+        fi
+        found=true
+        local_key="/tmp/ssh-home/.ssh/${key##*/}"
+        cat -- "$key" > "$local_key"
+        if [[ -f "$key-cert.pub" ]]; then
+            cat -- "$key-cert.pub" > "$local_key-cert.pub"
+        fi
+        /usr/bin/ssh-add "$local_key"
+    done
+    if ! $found; then
+        echo 'No SSH private keys found.' >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+exec /usr/bin/bash "$@"
