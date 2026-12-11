@@ -19,6 +19,14 @@ type PublishSpec struct {
 	store.PortBinding
 }
 
+// DynamicListenerLabel opts an image into receiving internal listener ports
+// for numeric TCP publications that it discovers at startup.
+const DynamicListenerLabel = "io.quasidock.dynamic-listeners"
+
+func IsPrivateListener(cfg oci.AppConfig, service oci.Service) bool {
+	return cfg.Labels["io.quasidock.private-listener."+service.Name] == "true"
+}
+
 func PortKey(port uint16) string { return strconv.Itoa(int(port)) + "/tcp" }
 
 // ParseSelector accepts a port number or service name, optionally suffixed /tcp.
@@ -108,7 +116,7 @@ func NormalizePublishing(cfg oci.AppConfig, specs []PublishSpec, moved []string)
 					return nil, fmt.Errorf("cannot combine --publish and --port for service %q", service.Name)
 				}
 			}
-		} else if spec.HostPort == strconv.Itoa(int(n)) && overlapsBackend(spec.HostIP) {
+		} else if cfg.Labels[DynamicListenerLabel] != "true" && spec.HostPort == strconv.Itoa(int(n)) && overlapsBackend(spec.HostIP) {
 			return nil, fmt.Errorf("--publish: host endpoint overlaps raw backend port %d; choose a different host port or declare a service using ${listen:SERVICE}", n)
 		}
 		key := PortKey(uint16(n))
@@ -178,7 +186,7 @@ func PreparePublish(cfg oci.AppConfig, ports []Ports, requests map[string][]stor
 	}
 	for _, s := range ports {
 		key := PortKey(s.Service.Port)
-		if _, explicit := requests[key]; explicit || !Serves(cfg, s.Service, command) {
+		if _, explicit := requests[key]; explicit || IsPrivateListener(cfg, s.Service) || !Serves(cfg, s.Service, command) {
 			continue
 		}
 		if sandbox != oci.SandboxAppContainer {

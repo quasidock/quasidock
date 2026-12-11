@@ -146,12 +146,24 @@ func NormalizeCreateMounts(specs []mounts.Spec) ([]mounts.Spec, error) {
 
 	entries := FixedMountCount
 	seenPOSIX := map[string]bool{}
+	fileParents := map[string]bool{}
 	for i := range out {
 		s := &out[i]
 		if s.Type == "npipe" {
 			continue
 		}
-		if strings.HasPrefix(s.Target, "/") {
+		if s.ReadOnly && strings.HasPrefix(s.Target, "/") {
+			parent, name := path.Split(s.Target)
+			if err := mounts.ValidateComponent(name); err != nil {
+				return nil, err
+			}
+			posixParent, dataParent, err := NormalizePOSIXTarget(parent)
+			if err != nil {
+				return nil, err
+			}
+			s.POSIXTarget = path.Join(posixParent, name)
+			s.Target = dataParent + "/" + name
+		} else if strings.HasPrefix(s.Target, "/") {
 			posixPath, dataTarget, err := NormalizePOSIXTarget(s.Target)
 			if err != nil {
 				return nil, err
@@ -191,7 +203,13 @@ func NormalizeCreateMounts(specs []mounts.Spec) ([]mounts.Spec, error) {
 				return nil, fmt.Errorf("duplicate mount target %q", posixTarget)
 			}
 			seenPOSIX[lower] = true
-			if !replaceableFixedTargets[lower] {
+			if s.ReadOnly {
+				parent := path.Dir(lower)
+				if !fileParents[parent] {
+					entries++
+					fileParents[parent] = true
+				}
+			} else if !replaceableFixedTargets[lower] {
 				entries++
 			}
 		}

@@ -387,6 +387,25 @@ func TestVolumesAndContainerCreateInspectMountsAndEvents(t *testing.T) {
 	if err := json.Unmarshal(data, &created); err != nil || created.Id == "" {
 		t.Fatalf("create response = %s %v", data, err)
 	}
+	filters := url.QueryEscape(`{"label":["traefik.enable=true","com.test.key=other"]}`)
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/containers/json?all=1&filters="+filters, nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(data), created.Id) {
+		t.Fatalf("mismatched label filter accepted the container: %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodPost, "/v1.47/containers/create?name=volume-consumer", map[string]any{
+		"Image": imgRef, "HostConfig": map[string]any{"VolumesFrom": []string{"web1:rw"}},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("inherit volume = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodGet, "/v1.47/containers/volume-consumer/json", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"Name":"appdata"`) || strings.Contains(string(data), `"Type":"npipe"`) {
+		t.Fatalf("inspect inherited mounts = %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.doJSON(http.MethodDelete, "/v1.47/containers/volume-consumer", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove volume consumer = %d %s", resp.StatusCode, data)
+	}
 
 	// Volume cannot be deleted while referenced by container (409 Conflict).
 	resp, data = env.doJSON(http.MethodDelete, "/v1.47/volumes/appdata", nil)
@@ -603,12 +622,12 @@ func TestBridgeNetworksWithoutHCNPermission(t *testing.T) {
 	request(http.MethodPost, "/containers/create?name=bridge-app", map[string]any{
 		"Image":            image,
 		"HostConfig":       map[string]string{"NetworkMode": "ddev_default"},
-		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{"ddev_default": map[string]any{}}},
+		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{"ddev_default": map[string]any{"Aliases": []string{"app.ddev.site"}}}},
 	}, http.StatusCreated)
 	member := map[string]string{"Container": "bridge-app"}
 	request(http.MethodPost, "/networks/project_default/connect", member, http.StatusOK)
 	data = request(http.MethodGet, "/containers/bridge-app/json", nil, http.StatusOK)
-	if !strings.Contains(string(data), `"ddev_default":{"NetworkID":"`+network.Id+`"`) || !strings.Contains(string(data), `"project_default":{"NetworkID":`) {
+	if !strings.Contains(string(data), `"ddev_default":{"NetworkID":"`+network.Id+`"`) || !strings.Contains(string(data), `"project_default":{"NetworkID":`) || !strings.Contains(string(data), `"Aliases":["app.ddev.site"]`) {
 		t.Fatalf("missing bridge memberships: %s", data)
 	}
 	request(http.MethodDelete, "/networks/ddev_default", nil, http.StatusConflict)

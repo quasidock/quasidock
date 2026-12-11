@@ -21,6 +21,7 @@ type Spec struct {
 	Target      string `json:"Target"`
 	POSIXTarget string `json:"POSIXTarget,omitempty"`
 	Anonymous   bool   `json:"Anonymous,omitempty"`
+	ReadOnly    bool   `json:"ReadOnly,omitempty"`
 }
 
 type Mount struct {
@@ -388,6 +389,21 @@ func CanonicalDir(path string) (string, error) {
 		return "", err
 	}
 	return filepath.Clean(p), nil
+}
+
+func CanonicalFile(path string) (string, error) {
+	p, err := CanonicalPath(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("mount source %q must be a regular file", path)
+	}
+	return p, nil
 }
 
 // CanonicalPath resolves the opened object, including junctions in ancestors.

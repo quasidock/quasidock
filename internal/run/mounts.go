@@ -61,6 +61,14 @@ func validateMountSources(ctx *context.Context, specs []mounts.Spec, cwd string)
 		if !filepath.IsAbs(source) {
 			source = filepath.Join(cwd, source)
 		}
+		if s.ReadOnly {
+			p, err := mounts.CanonicalFile(source)
+			if err != nil {
+				return err
+			}
+			specs[i].Source = p
+			continue
+		}
 		p, err := mounts.CanonicalDir(source)
 		if err != nil {
 			return err
@@ -76,7 +84,7 @@ func validateMountSources(ctx *context.Context, specs []mounts.Spec, cwd string)
 func prepareContainerMounts(ctx *context.Context, c *store.ContainerRecord, sandbox oci.Sandbox, host []HostGrant, cwd string) (*grants.MountSession, error) {
 	var fsMounts []mounts.Mount
 	for _, m := range c.Mounts {
-		if m.Type == "npipe" {
+		if m.Type == "npipe" || !m.RW {
 			continue
 		}
 		fsMounts = append(fsMounts, m)

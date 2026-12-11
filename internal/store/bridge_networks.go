@@ -176,7 +176,7 @@ func (s *Store) bridgeNetworkUsersNoLock() (map[string]*ContainerRecord, error) 
 
 // ChangeContainerBridgeNetwork updates a saved loopback membership if target
 // names a bridge network. A missing target can be resolved by the HCN backend.
-func (s *Store) ChangeContainerBridgeNetwork(container, target string, connect, force bool) (bool, error) {
+func (s *Store) ChangeContainerBridgeNetwork(container, target string, connect, force bool, aliases []string) (bool, error) {
 	lock, err := s.containersLock(true)
 	if err != nil {
 		return false, err
@@ -207,8 +207,15 @@ func (s *Store) ChangeContainerBridgeNetwork(container, target string, connect, 
 			rec.HostConfig.BridgeNetworks = make(map[string]string)
 		}
 		rec.HostConfig.BridgeNetworks[network.ID] = network.Name
+		if len(aliases) > 0 {
+			if rec.HostConfig.BridgeAliases == nil {
+				rec.HostConfig.BridgeAliases = make(map[string][]string)
+			}
+			rec.HostConfig.BridgeAliases[network.ID] = aliases
+		}
 	case attached:
 		delete(rec.HostConfig.BridgeNetworks, network.ID)
+		delete(rec.HostConfig.BridgeAliases, network.ID)
 	case force:
 		return true, nil
 	default:

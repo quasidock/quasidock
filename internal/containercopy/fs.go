@@ -95,6 +95,9 @@ func containerFilesystem(st *store.Store, c *store.ContainerRecord) (*filesystem
 	fs := &filesystem{}
 	data := st.ContainerDataDir(c.ID)
 	for _, spec := range c.HostConfig.Mounts {
+		if spec.ReadOnly {
+			continue
+		}
 		if spec.Type == "npipe" {
 			var found bool
 			for _, m := range c.Mounts {

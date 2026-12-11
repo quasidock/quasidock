@@ -435,7 +435,7 @@ func (s *Store) resolveContainerMountsNoLock(rec *ContainerRecord, created *[]st
 			})
 			continue
 		}
-		m := mounts.Mount{Type: spec.Type, Destination: mounts.Destination(rec.DataDir, spec.Target), POSIXTarget: spec.POSIXTarget, RW: true}
+		m := mounts.Mount{Type: spec.Type, Destination: mounts.Destination(rec.DataDir, spec.Target), POSIXTarget: spec.POSIXTarget, RW: !spec.ReadOnly}
 		switch spec.Type {
 		case "volume":
 			if spec.Anonymous {
@@ -474,7 +474,11 @@ func (s *Store) resolveContainerMountsNoLock(rec *ContainerRecord, created *[]st
 				return fmt.Errorf("volume data directory cannot be a reparse point: %s", m.Source)
 			}
 		case "bind":
-			p, err := mounts.CanonicalDir(spec.Source)
+			canonical := mounts.CanonicalDir
+			if spec.ReadOnly {
+				canonical = mounts.CanonicalFile
+			}
+			p, err := canonical(spec.Source)
 			if err != nil {
 				return err
 			}
