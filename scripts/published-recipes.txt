@@ -16,7 +16,7 @@ go.json
 golangci-lint.json
 fzf.json
 mailpit.json
-traefik.json
+traefik/3.8.json
 zot.json
 oras.json
 skopeo.json
@@ -78,8 +78,10 @@ osm2pgsql.json
 vscodium.json
 nginx.json
 apache.json
-mariadb-sdk.json
-mariadb.json
+mariadb/12.3/sdk.json
+mariadb/12.3/runtime.json
+mariadb/11.8/sdk.json
+mariadb/11.8/runtime.json
 erlang.json
 rabbitmq.json
 elasticsearch.json

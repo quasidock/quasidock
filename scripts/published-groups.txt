@@ -22,7 +22,7 @@ c: busybox.json zig.json sqlite.json cmake.json zstd.json meson.json zls.json
 # Rust 1.1, ripgrep 1.4, bat 5.5, Go 0.4, fzf 0.3, zot 4.1; ORAS, skopeo and
 # cosign (0.3, 0.4 and 1.5 here, with their vendor steps cached)
 rust-go: rust.json ripgrep.json bat.json go.json golangci-lint.json fzf.json mailpit.json zot.json oras.json skopeo.json cosign.json
-traefik: traefik.json
+traefik: traefik/3.8.json
 # Prebuilt apps and runtimes. Each PHP source build runs in its own group.
 apps: mingit.json node.json prettier.json python.json python-sdk.json
 apps: 7zip.json notepad-plus-plus.json sumatrapdf.json
@@ -87,8 +87,9 @@ postgresql: make.json postgresql-sdk.json postgresql.json osm2pgsql.json
 # Native HTTP servers, each built with LLVM-MinGW and pinned dependencies.
 nginx: nginx.json
 apache: apache.json
-# MariaDB's SDK, followed by the runtime stripped from it.
-mariadb: mariadb-sdk.json mariadb.json
+# Each MariaDB SDK, followed by the runtime stripped from it.
+mariadb: mariadb/12.3/sdk.json mariadb/12.3/runtime.json
+mariadb-11.8: mariadb/11.8/sdk.json mariadb/11.8/runtime.json
 # Erlang/OTP and the RabbitMQ broker built on it.
 rabbitmq: erlang.json rabbitmq.json
 # Source-built Windows search engines and bundled JDKs.

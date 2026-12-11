@@ -1,0 +1,57 @@
+{{- $release := index .Shared.releases .Params.series -}}
+{
+  "id": {{ json .ID }},
+  "version": {{ json $release.version }},
+  "name": "MariaDB",
+  "summary": "MariaDB server and clients built with LLVM-MinGW, with private persistent initialization and TLS",
+  "homepage": "https://mariadb.org/",
+  "license": "GPL-2.0-only AND LGPL-2.1-or-later",
+  "entrypoint": "bin/mariadb-server.exe",
+  "path": [
+    "bin"
+  ],
+  "env": {
+    "MARIADB_HOME": "${data}",
+    "MARIADB_DATADIR": "${data}\\data",
+    "MYSQL_TCP_PORT": "${listen:mariadb}",
+    "MARIADB_PLUGIN_DIR": "${app}\\lib\\plugin",
+    "SSL_CERT_FILE": "${roots}"
+  },
+  "permissions": {
+    "network": true,
+    "services": [
+      {
+        "name": "mariadb",
+        "port": 3306,
+        "command": "bin/mariadb-server.exe"
+      }
+    ]
+  },
+  "cleanup": [
+    "/include",
+    "/lib/cmake",
+    "/lib/pkgconfig",
+    "/share/cmake",
+    "/share/aclocal",
+    "/share/doc",
+    "/docs",
+    "/man",
+    "/mariadb-test",
+    "*.a",
+    "*.pdb",
+    "/bin/mariadb-test.exe",
+    "/bin/mariadb-client-test.exe",
+    "/bin/pcre2-config",
+    "/bin/mysql_config.pl"
+  ],
+  "stages": [
+    {
+      "name": "mariadb",
+      "sources": [
+        {
+          "image": {{ json .Params.sdk_image }}
+        }
+      ]
+    }
+  ]
+}

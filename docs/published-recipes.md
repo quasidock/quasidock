@@ -27,7 +27,7 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`golangci-lint`](../recipes/golangci-lint.json) | `2.15.0` | `golangci-lint.exe` | Go linters built from source (`from: go`, persistent caches, `soft` sandbox); registered for publication |
 | [`fzf`](../recipes/fzf.json) | `0.74.5` | `fzf.exe` | Command-line fuzzy finder |
 | [`mailpit`](../recipes/mailpit.json) | `1.34.0` | `mailpit.exe` | SMTP capture server with a web inbox and API (`smtp` on `1025`, `http` on `8025`) |
-| [`traefik`](../recipes/traefik.json) | `3.8.0` | `traefik.exe` | [Reverse proxy with container discovery](traefik.md) (`http` on `8080`, `https` on `8443`) |
+| [`traefik:3.8`](../recipes/traefik/3.8.json) | `3.8.0` | `traefik.exe` | [Reverse proxy with container discovery](traefik.md) (`http` on `8080`, `https` on `8443`), also tagged `3` and `latest` |
 | [`zot`](../recipes/zot.json) | `2.1.23` | `zot.exe` | OCI image registry server (minimal build) |
 | [`oras`](../recipes/oras.json) | `1.3.6` | `oras.exe` | Push and pull files in OCI registries |
 | [`skopeo`](../recipes/skopeo.json) | `1.24.1` | `skopeo.exe` | Inspect and copy OCI images |
@@ -84,8 +84,10 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`vscodium`](../recipes/vscodium.json) | `1.143.17232` | `VSCodium.exe` (`codium` in `bin/`, `git` from `mingit`, `host: true`) | VSCodium editor (`from: mingit`, `estargz`, `soft` sandbox; `low`/`appcontainer` unsupported) |
 | [`nginx`](../recipes/nginx.json) | `1.31.10` | `bin/nginx.exe` | NGINX HTTP server and reverse proxy with TLS and HTTP/2 (`http` on `8080`, `https` on `8443`) |
 | [`apache`](../recipes/apache.json) | `2.4.71` | `bin/httpd.exe -d ${app} -f ${app}\\conf\\httpd.conf` | Apache HTTP Server with TLS and proxy modules (`http` on `8080`, `https` on `8443`) |
-| [`mariadb-sdk`](../recipes/mariadb-sdk.json) | `12.3.4` | `bin/mariadb.exe --version` | MariaDB server and Connector/C SDK with client and plugin development files |
-| [`mariadb`](../recipes/mariadb.json) | `12.3.4` | `bin/mariadb-server.exe` (`mariadb`, `mariadb-dump` in `bin/`) | MariaDB server and clients with persistent initialization and TLS (`mariadb` on `3306`) |
+| [`mariadb:12.3`](../recipes/mariadb/12.3/runtime.json) | `12.3.4` | `bin/mariadb-server.exe` | MariaDB server and clients with persistent initialization and TLS (`mariadb` on `3306`), also tagged `latest` |
+| [`mariadb:12.3-sdk`](../recipes/mariadb/12.3/sdk.json) | `12.3.4-sdk` | `bin/mariadb.exe --version` | MariaDB server and Connector/C SDK with client and plugin development files |
+| [`mariadb:11.8`](../recipes/mariadb/11.8/runtime.json) | `11.8.10` | `bin/mariadb-server.exe` | MariaDB server and clients with persistent initialization and TLS (`mariadb` on `3306`) |
+| [`mariadb:11.8-sdk`](../recipes/mariadb/11.8/sdk.json) | `11.8.10-sdk` | `bin/mariadb.exe --version` | MariaDB server and Connector/C SDK with client and plugin development files |
 | [`erlang`](../recipes/erlang.json) | `29.1.3` | `bin/erl.exe` (`erlc`, `escript` in `bin/`) | Erlang/OTP runtime, compiler, and development tools |
 | [`rabbitmq`](../recipes/rabbitmq.json) | `4.4.1` | `bin/rabbitmq-server.exe` (`rabbitmqctl`, `rabbitmq-diagnostics` in `bin/`) | RabbitMQ broker and management UI (`from: erlang`, `amqp` on `5672`, `management` on `15672`) |
 | [`elasticsearch`](../recipes/elasticsearch.json) | `9.5.7` | `bin/elasticsearch.exe` | Source-built Elasticsearch for local development (`http` on `9200`, Elastic License 2.0) |

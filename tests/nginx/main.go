@@ -88,7 +88,7 @@ func run() error {
 			_, _ = fmt.Fprintf(w, "fastcgi %s %s", r.Method, r.URL.Path)
 		}))
 	}()
-	fmt.Println("ready")
+	fmt.Printf("ready %s %s\n", httpListener.Addr(), fcgiListener.Addr())
 	return <-errors
 }
 

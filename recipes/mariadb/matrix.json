@@ -1,0 +1,41 @@
+{
+  "template": "sdk.json.tmpl",
+  "shared": {
+    "sdk": {
+      "cmake": "cmake:4.4.4@sha256:dbaa88e42a5efea6ccb235c2ccfb12d6d31d4fa7dc9d266cf81d24a2e3975831",
+      "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",
+      "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
+      "perl": "perl:5.42.3.1@sha256:2854c34722b812ef3173f5d4ab6fb091ac45dc16d6079865a5024d6a6527dfd6",
+      "meson": "meson:1.12.1@sha256:9b656a460928dbde77dc31f5827e9b99ad4b53e007de87b19b6fbec26785bbc3"
+    },
+    "releases": {
+      "12.3": {
+        "version": "12.3.4",
+        "sha256": "75aae4d48df905734e24a85b955bbcdc43f4b122b450bc4ad2bc92f5d1ac578d"
+      },
+      "11.8": {
+        "version": "11.8.10",
+        "sha256": "77d62a86477d5b836da960f5228eb4e13458692ab775f2ad95d55fd4a4d3b117",
+        "windows_patch": "11.8/threadpool-win.patch"
+      }
+    }
+  },
+  "streams": {
+    "12.3-sdk": {
+      "series": "12.3"
+    },
+    "12.3": {
+      "template": "runtime.json.tmpl",
+      "series": "12.3",
+      "sdk_image": "mariadb:12.3-sdk@sha256:940d500552d6e78c28a8f63963c92cad237f328abdba670e2c9d196ad411967c"
+    },
+    "11.8-sdk": {
+      "series": "11.8"
+    },
+    "11.8": {
+      "template": "runtime.json.tmpl",
+      "series": "11.8",
+      "sdk_image": "mariadb:11.8-sdk@sha256:abb0bbced25d2e43553360489fb99ae706dfe8d5844fff61c5db36643bd3f636"
+    }
+  }
+}

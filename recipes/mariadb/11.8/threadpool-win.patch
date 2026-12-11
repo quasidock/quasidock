@@ -1,0 +1,8 @@
+--- a/sql/threadpool_win.cc
++++ b/sql/threadpool_win.cc
+@@ -21,4 +21,5 @@
+ #include "mariadb.h"
++#include <algorithm>
+ #include <violite.h>
+ #include <sql_priv.h>
+ #include <sql_class.h>
