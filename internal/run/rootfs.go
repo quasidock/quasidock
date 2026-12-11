@@ -20,11 +20,21 @@ func buildRootfsMountTable(containerDir, deployDir, dataDir string, containerMou
 
 func buildRootfsMountTableWithRoot(rootDir, deployDir, dataDir string, containerMounts []mounts.Mount) (*rootfs.MountTable, error) {
 	var volMounts []rootfs.VolumeMount
+	fileParents := make(map[string]bool)
 	for _, m := range containerMounts {
 		if m.Type == "npipe" {
 			continue
 		}
 		pt := m.POSIXTarget
+		if m.Type == "bind" && !m.RW {
+			parent := path.Dir(pt)
+			key := strings.ToLower(parent)
+			if !fileParents[key] {
+				volMounts = append(volMounts, rootfs.VolumeMount{Source: fileMountDir(filepath.Dir(dataDir), pt), POSIXTarget: parent})
+				fileParents[key] = true
+			}
+			continue
+		}
 		if pt == "" {
 			if rel, err := filepath.Rel(dataDir, m.Destination); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 				if derived, ok := rootfs.POSIXTargetForDataTarget("${data}/" + filepath.ToSlash(rel)); ok {
@@ -174,7 +184,9 @@ func removeExecUserRoots(containerDir string) {
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
-			_ = acl.Unprotect(filepath.Join(dir, entry.Name(), "usr", "bin"))
+			bin := filepath.Join(dir, entry.Name(), "usr", "bin")
+			_ = acl.Unprotect(bin)
+			_ = acl.AllowDeleteChildren(bin)
 		}
 	}
 	_ = mounts.RemoveTree(dir)

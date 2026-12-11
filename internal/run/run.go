@@ -614,6 +614,11 @@ func launchContainer(
 
 	dataDir := created.DataDir
 	containerDir := ctx.Store.ContainerDir(created.ID)
+	cleanFileMounts, err := stageFileMounts(containerDir, created.Mounts)
+	defer cleanFileMounts()
+	if err != nil {
+		return 1, false, err
+	}
 	var rootfsTable *rootfs.MountTable
 	if cfg.Rootfs == oci.RootfsMSYS2 {
 		removeExecUserRoots(containerDir)
@@ -715,6 +720,7 @@ func launchContainer(
 		systemRoot = `C:\Windows`
 	}
 
+	cfg = services.WithDynamicListeners(cfg, created.HostConfig.PortBindings)
 	used := services.UsedBy(cfg)
 	targets := services.Targets(used, settings.Ports)
 	publicationSandbox := sandbox
@@ -857,6 +863,13 @@ func launchContainer(
 	})
 	if err != nil {
 		return 1, false, err
+	}
+	if cfg.Labels[services.DynamicListenerLabel] == "true" {
+		listeners := make([]string, 0, len(servicePorts))
+		for _, port := range servicePorts {
+			listeners = append(listeners, fmt.Sprintf("%d=%d", port.Service.Port, port.Listen))
+		}
+		environment.Set(&envVars, "QUASIDOCK_TCP_LISTEN_PORTS", strings.Join(listeners, ","))
 	}
 
 	if ctx.Verbose {

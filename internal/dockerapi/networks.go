@@ -463,8 +463,9 @@ func (s *Server) handleNetworkDisconnect(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleNetworkMembership(w http.ResponseWriter, r *http.Request, connect bool) {
 	targetNet := r.PathValue("id")
 	var body struct {
-		Container string `json:"Container"`
-		Force     bool   `json:"Force"`
+		Container      string                 `json:"Container"`
+		Force          bool                   `json:"Force"`
+		EndpointConfig dockerEndpointSettings `json:"EndpointConfig"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid network membership payload: "+err.Error())
@@ -483,15 +484,15 @@ func (s *Server) handleNetworkMembership(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if err := s.changeContainerNetwork(s.requestContext(), body.Container, targetNet, connect, body.Force); err != nil {
+	if err := s.changeContainerNetwork(s.requestContext(), body.Container, targetNet, connect, body.Force, body.EndpointConfig.Aliases); err != nil {
 		writeMappedError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) changeContainerNetwork(ctx *context.Context, container, target string, connect, force bool) error {
-	handled, err := ctx.Store.ChangeContainerBridgeNetwork(container, target, connect, force)
+func (s *Server) changeContainerNetwork(ctx *context.Context, container, target string, connect, force bool, aliases []string) error {
+	handled, err := ctx.Store.ChangeContainerBridgeNetwork(container, target, connect, force, aliases)
 	if err != nil || handled {
 		return err
 	}

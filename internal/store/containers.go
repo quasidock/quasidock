@@ -87,6 +87,7 @@ type ContainerHostConfig struct {
 	Network         *bool                    `json:"Network,omitempty"`
 	Networks        map[string]string        `json:"Networks,omitempty"`
 	BridgeNetworks  map[string]string        `json:"BridgeNetworks,omitempty"`
+	BridgeAliases   map[string][]string      `json:"BridgeAliases,omitempty"`
 	Links           []ContainerLink          `json:"Links,omitempty"`
 	Host            *bool                    `json:"Host,omitempty"`
 	HighEntropyASLR *bool                    `json:"HighEntropyASLR,omitempty"`
@@ -364,6 +365,7 @@ func (s *Store) deleteContainerDirNoLock(id string) error {
 	rootUsrBin := filepath.Join(dir, "root", "usr", "bin")
 	if Exists(rootUsrBin) {
 		_ = acl.Unprotect(rootUsrBin)
+		_ = acl.AllowDeleteChildren(rootUsrBin)
 	}
 	if entries, rdErr := os.ReadDir(filepath.Join(dir, "root-u")); rdErr == nil {
 		for _, entry := range entries {
@@ -371,6 +373,7 @@ func (s *Store) deleteContainerDirNoLock(id string) error {
 				subUsrBin := filepath.Join(dir, "root-u", entry.Name(), "usr", "bin")
 				if Exists(subUsrBin) {
 					_ = acl.Unprotect(subUsrBin)
+					_ = acl.AllowDeleteChildren(subUsrBin)
 				}
 			}
 		}

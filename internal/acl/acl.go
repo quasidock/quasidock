@@ -377,6 +377,27 @@ func Unprotect(path string) error {
 	return dacl.write(dacl.acl)
 }
 
+// AllowDeleteChildren permits the launcher to unlink pinned files under a
+// private container directory without changing their shared file ACLs.
+func AllowDeleteChildren(path string) error {
+	const deleteChild win32.DWORD = 0x0040
+	user, err := CurrentUserSid()
+	if err != nil {
+		return err
+	}
+	dacl, err := readDacl(path)
+	if err != nil {
+		return err
+	}
+	defer dacl.Close()
+	return dacl.addEntries([]win32.EXPLICIT_ACCESS_W{{
+		GrfAccessPermissions: deleteChild,
+		GrfAccessMode:        win32.GRANT_ACCESS,
+		GrfInheritance:       win32.DWORD(win32.CONTAINER_INHERIT_ACE),
+		Trustee:              win32.TRUSTEE_W{TrusteeForm: win32.TRUSTEE_IS_SID, PtstrName: user},
+	}})
+}
+
 func buildPinnedAcl() (*win32.ACL, error) {
 	user, err := CurrentUserSid()
 	if err != nil {

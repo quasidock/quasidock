@@ -64,6 +64,24 @@ func TestNormalizePublishing(t *testing.T) {
 	}
 }
 
+func TestDynamicAndPrivateListeners(t *testing.T) {
+	cfg := oci.AppConfig{ID: "router", Labels: map[string]string{
+		DynamicListenerLabel: "true", "io.quasidock.private-listener.fastcgi": "true",
+	}, Permissions: oci.Permissions{Services: []oci.Service{{Name: "fastcgi", Port: 19000}}}}
+	request, err := ParsePublish("127.0.0.1:8088:8088")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings, err := NormalizePublishing(cfg, []PublishSpec{request}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = WithDynamicListeners(cfg, bindings)
+	if len(cfg.Permissions.Services) != 2 || cfg.Permissions.Services[1].Port != 8088 || !IsPrivateListener(cfg, cfg.Permissions.Services[0]) {
+		t.Fatalf("unexpected services: %+v", cfg.Permissions.Services)
+	}
+}
+
 func TestPreparePublishingAndCleanup(t *testing.T) {
 	cfg := oci.AppConfig{ID: "server", Entrypoint: []string{"server"}}
 	requests := map[string][]store.PortBinding{"80/tcp": {{}, {HostIP: "127.0.0.1"}}}

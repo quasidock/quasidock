@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -28,6 +30,28 @@ func ParsePort(value string) (string, uint16, bool) {
 		return "", 0, false
 	}
 	return value[:eq], uint16(portNum), true
+}
+
+func WithDynamicListeners(cfg oci.AppConfig, bindings map[string][]store.PortBinding) oci.AppConfig {
+	if cfg.Labels[DynamicListenerLabel] != "true" {
+		return cfg
+	}
+	cfg.Permissions.Services = slices.Clone(cfg.Permissions.Services)
+	keys := make([]string, 0, len(bindings))
+	for key := range bindings {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		port, err := strconv.ParseUint(strings.TrimSuffix(key, "/tcp"), 10, 16)
+		if err != nil || port == 0 || key != PortKey(uint16(port)) {
+			continue
+		}
+		if !slices.ContainsFunc(cfg.Permissions.Services, func(s oci.Service) bool { return s.Port == uint16(port) }) {
+			cfg.Permissions.Services = append(cfg.Permissions.Services, oci.Service{Name: fmt.Sprintf("tcp-%d", port), Port: uint16(port)})
+		}
+	}
+	return cfg
 }
 
 type Ports struct {
@@ -102,7 +126,7 @@ func ResolvePublishing(st *store.Store, containerID string, cfg oci.AppConfig, u
 	}
 	for i, port := range out {
 		excluded = append(excluded, port.Port)
-		if sandbox == oci.SandboxAppContainer || len(requests[PortKey(port.Service.Port)]) > 0 {
+		if sandbox == oci.SandboxAppContainer || IsPrivateListener(cfg, port.Service) || len(requests[PortKey(port.Service.Port)]) > 0 {
 			allocate = append(allocate, port)
 			indices = append(indices, i)
 		}

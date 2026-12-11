@@ -193,6 +193,7 @@ func buildRootDir(
 	defer func() {
 		if cleanup {
 			_ = acl.Unprotect(tmpUsrBin)
+			_ = acl.AllowDeleteChildren(tmpUsrBin)
 			_ = mounts.RemoveTree(tmpRoot)
 		}
 	}()
@@ -229,7 +230,9 @@ func buildRootDir(
 	cleanup = false
 
 	if staleRoot != "" {
-		_ = acl.Unprotect(filepath.Join(staleRoot, "usr", "bin"))
+		bin := filepath.Join(staleRoot, "usr", "bin")
+		_ = acl.Unprotect(bin)
+		_ = acl.AllowDeleteChildren(bin)
 		_ = mounts.RemoveTree(staleRoot)
 	}
 	return nil

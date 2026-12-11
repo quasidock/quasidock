@@ -245,6 +245,7 @@ func containerDockerNetworks(c store.ContainerRecord) (mode, primaryIP string, n
 		for _, id := range ids {
 			name := c.HostConfig.BridgeNetworks[id]
 			endpoint := loopbackDockerEndpoint(c, id)
+			endpoint.Aliases = c.HostConfig.BridgeAliases[id]
 			nets[name] = endpoint
 			if mode == "" {
 				mode, primaryIP = name, endpoint.IPAddress
@@ -283,6 +284,10 @@ func containerDockerMounts(c store.ContainerRecord) []dockerMountPoint {
 			driver = "local"
 		}
 		destination := m.Destination
+		mode := "rw"
+		if !m.RW {
+			mode = "ro"
+		}
 		if m.POSIXTarget != "" {
 			destination = m.POSIXTarget
 		}
@@ -292,7 +297,7 @@ func containerDockerMounts(c store.ContainerRecord) []dockerMountPoint {
 			Source:      m.Source,
 			Destination: destination,
 			Driver:      driver,
-			Mode:        "rw",
+			Mode:        mode,
 			RW:          m.RW,
 		})
 	}
@@ -386,6 +391,15 @@ func containerMatchesFilters(c store.ContainerRecord, filters map[string][]strin
 		if len(values) == 0 {
 			continue
 		}
+		if key == "label" {
+			for _, val := range values {
+				k, v, hasVal := strings.Cut(val, "=")
+				if !(store.LabelFilter{Key: k, Value: v, HasValue: hasVal}).Matches(c.Config.Labels) {
+					return false
+				}
+			}
+			continue
+		}
 		matched := false
 		for _, val := range values {
 			switch key {
@@ -403,10 +417,6 @@ func containerMatchesFilters(c store.ContainerRecord, filters map[string][]strin
 				if code, err := strconv.Atoi(val); err == nil {
 					matched = matched || (status == "exited" && c.State.StartedAt != "" && c.State.ExitCode == code)
 				}
-			case "label":
-				k, v, hasVal := strings.Cut(val, "=")
-				actual, ok := c.Config.Labels[k]
-				matched = matched || (ok && (!hasVal || actual == v))
 			case "ancestor":
 				matched = matched || c.Image == val || c.ImageRef == val || strings.EqualFold(c.AppID, val) ||
 					strings.HasPrefix(strings.ToLower(oci.DigestHex(c.Image)), strings.ToLower(strings.TrimPrefix(val, "sha256:")))
@@ -605,6 +615,7 @@ type dockerCreateRequest struct {
 
 type dockerHostConfigReq struct {
 	Binds           []string                       `json:"Binds"`
+	VolumesFrom     []string                       `json:"VolumesFrom"`
 	Mounts          []dockerMountReq               `json:"Mounts"`
 	PortBindings    map[string][]store.PortBinding `json:"PortBindings"`
 	PublishAllPorts bool                           `json:"PublishAllPorts"`
@@ -626,7 +637,7 @@ type dockerMountReq struct {
 }
 
 type dockerNetConfigReq struct {
-	EndpointsConfig map[string]any `json:"EndpointsConfig"`
+	EndpointsConfig map[string]dockerEndpointSettings `json:"EndpointsConfig"`
 }
 
 func parseDockerSignal(raw string) (run.KillSignal, error) {
@@ -782,14 +793,15 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 			opts.Mounts = append(opts.Mounts, m)
 		}
 		for _, mr := range hc.Mounts {
-			if mr.ReadOnly {
-				writeError(w, http.StatusBadRequest, "read-only mounts are not supported yet")
-				return
-			}
 			spec := mounts.Spec{
-				Type:   strings.ToLower(strings.TrimSpace(mr.Type)),
-				Source: mr.Source,
-				Target: mr.Target,
+				Type:     strings.ToLower(strings.TrimSpace(mr.Type)),
+				Source:   mr.Source,
+				Target:   mr.Target,
+				ReadOnly: mr.ReadOnly,
+			}
+			if mr.ReadOnly && (spec.Type != "bind" || imgCfg.Rootfs != oci.RootfsMSYS2 || !oci.IsSafePOSIXPath(spec.Target)) {
+				writeError(w, http.StatusBadRequest, "read-only mounts require a regular file and a POSIX target on an MSYS2 image")
+				return
 			}
 			if spec.Type == "" {
 				spec.Type = "volume"
@@ -831,6 +843,11 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 			}
 			opts.Mounts = append(opts.Mounts, spec)
 		}
+		opts.Mounts, err = inheritNamedVolumes(reqCtx.Store, hc.VolumesFrom, opts.Mounts)
+		if err != nil {
+			writeMappedError(w, err)
+			return
+		}
 
 		// Map PortBindings -> services.PublishSpec
 		publishedKeys := map[string]bool{}
@@ -864,6 +881,9 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if hc.PublishAllPorts {
 			for _, svc := range imgCfg.Permissions.Services {
+				if services.IsPrivateListener(imgCfg, svc) {
+					continue
+				}
 				p := strconv.Itoa(int(svc.Port))
 				if !publishedKeys[p] {
 					opts.Publish = append(opts.Publish, services.PublishSpec{Target: p})
@@ -921,7 +941,11 @@ func (s *Server) handleContainerCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, netName := range requestedNetworks {
-		if err := s.changeContainerNetwork(reqCtx, rec.ID, netName, true, false); err != nil {
+		var aliases []string
+		if body.Networking != nil {
+			aliases = body.Networking.EndpointsConfig[netName].Aliases
+		}
+		if err := s.changeContainerNetwork(reqCtx, rec.ID, netName, true, false, aliases); err != nil {
 			_, _ = run.RemoveContainer(reqCtx, rec.ID, true, true)
 			writeMappedError(w, err)
 			return

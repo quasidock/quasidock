@@ -139,6 +139,10 @@ paths and reject `:ro`.
 Container creation accepts Docker `Healthcheck` probes and reports their current
 result and recent output through `State.Health` on inspection. MSYS2 images accept
 POSIX filesystem mount destinations in short binds and structured mounts.
+Structured read-only regular-file binds on low-integrity MSYS2 images are
+snapshotted at start under a dedicated subdirectory of `/tmp`, such as
+`/tmp/sshtmp/key`. `HostConfig.VolumesFrom` inherits named volumes using the
+source container name or ID with an optional `:rw` suffix.
 
 Unelevated containers without a Windows HCN private network are presented under
 a synthetic `"bridge"` network (`127.0.0.1`) with IPv4 loopback port bindings
@@ -147,7 +151,8 @@ and Testcontainers without requiring host elevation.
 
 Network creation through the Engine API defaults to the `bridge` driver. Named
 bridge networks use Quasidock's loopback networking and persist with their labels
-and container memberships in the selected store. They share the default network's
+and container memberships in the selected store. Inspection also reports aliases
+supplied when a container joins a named bridge network. These networks share the default network's
 loopback connectivity and use the same port publishing behavior. Use
 `--driver private` to provision an HCN virtual network from an elevated Windows
 process.

@@ -110,6 +110,9 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 		}
 		opts.Mounts = normalized
 	}
+	if err := validateFileMounts(cfg, opts); err != nil {
+		return nil, err
+	}
 	if err := validateMountSources(ctx, opts.Mounts, hostCwd); err != nil {
 		return nil, err
 	}
