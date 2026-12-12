@@ -161,7 +161,16 @@ func TestResolveServiceLinks(t *testing.T) {
 		t.Fatalf("unexpected link requests: %+v", reqs)
 	}
 
-	// Non-AppContainer skips relay links with a note.
+	low := oci.SandboxLow
+	reqsLow, err := ResolveServiceLinks(qdCtx, proj, proj.Services["web"], oci.AppConfig{ID: "web"}, QuasidockExtension{Sandbox: &low, Share: []string{"network"}}, targets, targetCfgs, NetworkPlan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reqsLow) != 1 || reqsLow[0] != reqs[0] {
+		t.Fatalf("expected only the explicit link under low integrity, got %+v", reqsLow)
+	}
+
+	// Soft sandbox skips relay links with a note.
 	soft := oci.SandboxSoft
 	reqsSoft, err := ResolveServiceLinks(qdCtx, proj, proj.Services["web"], oci.AppConfig{ID: "web"}, QuasidockExtension{Sandbox: &soft}, targets, targetCfgs, NetworkPlan{})
 	if err != nil {

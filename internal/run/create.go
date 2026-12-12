@@ -62,11 +62,12 @@ func createContainer(ctx *context.Context, opts Options, selected *store.Ref, cf
 			return nil, err
 		}
 	}
-	if cfg.Rootfs == oci.RootfsMSYS2 && SandboxOf(opts.Settings, cfg.Permissions) == oci.SandboxAppContainer {
+	sandbox := SandboxOf(opts.Settings, cfg.Permissions)
+	if cfg.Rootfs == oci.RootfsMSYS2 && sandbox == oci.SandboxAppContainer {
 		return nil, errors.New("AppContainer sandbox is not supported for MSYS2 rootfs images (Cygwin/MSYS2 runtime fails to initialize inside AppContainer); use --sandbox=low or --sandbox=soft")
 	}
-	if len(opts.Links) != 0 && (SandboxOf(opts.Settings, cfg.Permissions) != oci.SandboxAppContainer || !effectiveNetworkGrant(opts.Settings, cfg.Permissions)) {
-		return nil, errors.New("--link requires an AppContainer source with image network permission or --share=network")
+	if len(opts.Links) != 0 && (!supportsLinks(sandbox) || !effectiveNetworkGrant(opts.Settings, cfg.Permissions)) {
+		return nil, errors.New("--link requires a low or AppContainer source with image network permission or --share=network")
 	}
 	var userSID string
 	effectiveUser := opts.User

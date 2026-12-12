@@ -17,10 +17,15 @@ import (
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/environment"
 	"github.com/quasidock/quasidock/internal/linkrelay"
+	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/services"
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/win32"
 )
+
+func supportsLinks(sandbox oci.Sandbox) bool {
+	return sandbox == oci.SandboxLow || sandbox == oci.SandboxAppContainer
+}
 
 type linkRuntime struct {
 	store                      *store.Store

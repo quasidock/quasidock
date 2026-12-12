@@ -201,7 +201,7 @@ prompts for network setup, each supervisor, and cleanup.
 ### Container links
 
 Use `create` or `run --link TARGET[:ALIAS]` to reach a target container's
-declared TCP services. The source must use AppContainer with image network
+declared TCP services. The source must use `low` or AppContainer with image network
 permission or `--share=network`. Both containers use Quasidock's default
 network. A source or target with a saved link must remove that link before
 joining a private network.

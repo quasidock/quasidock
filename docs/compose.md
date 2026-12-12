@@ -43,7 +43,7 @@ Quasidock separates unprivileged local workflows from elevated virtual networkin
 
 1. **Default logical networks (unelevated)**: Top-level networks omitted or configured with `driver: bridge` / `default` use Windows host loopback without requiring administrator privileges or HCN calls.
    - Under `soft` and `low` sandboxes, services communicate directly over `127.0.0.1` (`localhost`) on their configured/published ports.
-   - Under the `appcontainer` sandbox, explicit `links:` and `depends_on` targets on the default network whose images declare `permissions.services` are automatically wired with Quasidock `--link` relays, injecting `<ALIAS>_PORT_<PORT>_TCP_PORT` loopback relay ports.
+   - Under `low` and `appcontainer`, explicit `links:` to targets with `permissions.services` use Quasidock relays. The source receives `<ALIAS>_PORT_<PORT>_TCP_PORT` loopback endpoints. Under `appcontainer`, eligible `depends_on` targets also get relays.
    - Setting `network_mode: none` disables container networking (`--unshare=network`).
 2. **Opt-in Windows HCN private networks (elevated)**: Declaring `driver: private` (or referencing an existing `external: true` HCN network) provisions and tracks private Windows HCN networks, attaches containers to them on startup, and removes non-external project networks on `compose down`.
 
