@@ -210,6 +210,14 @@ func TestRunBakeSequentialTargetContextExecution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(appDir, "Dockerfile"), []byte("FROM scratch\nCOPY --from=shared /payload.txt /copied.txt\nCOPY app.exe /app.exe\nCMD [\"app.exe\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(appDir, "native.json"), []byte(`{
+		"id": "recipe-app", "version": "1", "entrypoint": ["base.exe"],
+		"stages": [{"name": "base", "sources": [{
+			"image": "base-img@sha256:`+strings.Repeat("0", 64)+`", "image_context": "shared"
+		}]}]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	exportDir := filepath.Join(t.TempDir(), "app-local")
 	metaPath := filepath.Join(t.TempDir(), "bake-meta.json")
@@ -227,6 +235,11 @@ target "app" {
   }
   tags = ["final-img:v1"]
   output = ["type=docker", "type=local,dest=`+filepath.ToSlash(exportDir)+`"]
+}
+
+target "recipe-app" {
+  x-quasidock-recipe = "./app/native.json"
+  contexts = { shared = "target:base" }
 }
 `), 0o644); err != nil {
 		t.Fatal(err)
@@ -246,14 +259,14 @@ target "app" {
 
 	outcomes, err := RunBake(ctx, BakeOptions{
 		Files:        []string{bakeHCL},
-		Targets:      []string{"app"},
+		Targets:      []string{"app", "recipe-app"},
 		MetadataFile: metaPath,
 	})
 	if err != nil {
 		t.Fatalf("RunBake execution failed: %v", err)
 	}
-	if outcomes["base"] == nil || outcomes["app"] == nil {
-		t.Fatalf("expected both base and app outcomes, got %+v", outcomes)
+	if outcomes["base"] == nil || outcomes["app"] == nil || outcomes["recipe-app"] == nil {
+		t.Fatalf("expected base, Dockerfile app and recipe app outcomes, got %+v", outcomes)
 	}
 	copied, err := os.ReadFile(filepath.Join(exportDir, "copied.txt"))
 	if err != nil || string(copied) != "from-base-target\n" {
@@ -269,5 +282,16 @@ target "app" {
 	}
 	if allMeta["base"].Digest == "" || allMeta["app"].Digest == "" {
 		t.Fatalf("expected aggregated metadata for base and app, got %+v", allMeta)
+	}
+
+	if err := os.WriteFile(filepath.Join(baseDir, "payload.txt"), []byte("updated base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := RunBake(ctx, BakeOptions{Files: []string{bakeHCL}, Targets: []string{"recipe-app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated["recipe-app"].Image.ManifestDigest == outcomes["recipe-app"].Image.ManifestDigest {
+		t.Fatal("native recipe reused its cached image after the source target changed")
 	}
 }

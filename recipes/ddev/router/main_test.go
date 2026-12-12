@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -43,6 +44,29 @@ tls:
 	cert := object(object(config["tls"])["certificates"].([]any)[0])
 	if got := cert["certFile"]; got != filepath.ToSlash(filepath.Join(cache, "certs", "first.crt")) {
 		t.Fatalf("unexpected certificate path: %v", got)
+	}
+}
+
+func TestEngineFailureKeepsBackends(t *testing.T) {
+	running := map[string]string{"ddev-first-web:80": "127.0.0.1:45000"}
+	var discovered map[string]string
+	var discoverErr error
+	var applied map[string]string
+	refresh := retainBackends(func() (map[string]string, error) { return discovered, discoverErr }, func(backends map[string]string) error {
+		applied = backends
+		return nil
+	})
+	discovered = running
+	if err := refresh(); err != nil || applied["ddev-first-web:80"] == "" {
+		t.Fatalf("initial refresh = %v, %v", err, applied)
+	}
+	discovered, discoverErr = nil, errors.New("engine timeout")
+	if err := refresh(); err == nil || applied["ddev-first-web:80"] != "127.0.0.1:45000" {
+		t.Fatalf("refresh during engine failure = %v, %v", err, applied)
+	}
+	discovered, discoverErr = map[string]string{}, nil
+	if err := refresh(); err != nil || len(applied) != 0 {
+		t.Fatalf("refresh after project stop = %v, %v", err, applied)
 	}
 }
 

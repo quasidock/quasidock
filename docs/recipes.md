@@ -605,6 +605,9 @@ Each entry in `sources` must set **exactly one** of `url`, `path`, `image`, `con
   filename globs without `/` or `\`).
 - `image`: image reference (`@sha256:...` pinned); `sha256`, `type`, `strip`, and
   `skip` are not allowed.
+  Optional `image_context` names a Bake context or `--build-context` that supplies
+  a replacement image reference. The recipe uses its pinned `image` when that
+  context is absent. A Bake `target:` context supplies the target's manifest digest.
 - `context`: `{ "root": ".", "dockerfile": "Dockerfile", "paths": ["package*.json"] }`
   selects live files with Docker COPY semantics. `root` is relative to the recipe;
   `dockerfile` and `paths` are relative to that root. `.dockerignore` and a

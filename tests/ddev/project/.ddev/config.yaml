@@ -11,5 +11,3 @@ performance_mode: none
 xdebug_enabled: false
 xhprof_mode: prepend
 use_dns_when_possible: false
-host_webserver_port: "18080"
-host_db_port: "13306"

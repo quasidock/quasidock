@@ -150,6 +150,9 @@ func BuildDetailed(ctx *context.Context, recipePath string, opts Options) (*Buil
 		if err != nil {
 			return nil, err
 		}
+		if err := applyRecipeImageContexts(r, opts.BuildContexts); err != nil {
+			return nil, fmt.Errorf("%s: %w", recipePath, err)
+		}
 	}
 	var streamLookup recipe.StreamLookup
 	if !isDockerfile {
@@ -357,6 +360,9 @@ func inputHashWithMetadata(ctx *context.Context, r *recipe.Recipe, bytesRead []b
 		}
 		for _, m := range scope.r.Stages {
 			for i, src := range m.Sources {
+				if src.ImageContext != "" {
+					fmt.Fprintf(h, "\nimage context %q: %q", src.ImageContext, *src.Image)
+				}
 				if src.Context != nil {
 					snap := scope.projects.Get(m.Name, i)
 					if snap == nil {

@@ -27,17 +27,18 @@ func (k Kind) IsArchive() bool {
 }
 
 type Source struct {
-	Context    *ContextSource `json:"context,omitempty"`
-	Build      *BuildSource   `json:"build,omitempty"`
-	URL        *string        `json:"url,omitempty"`
-	Path       *string        `json:"path,omitempty"`
-	Image      *string        `json:"image,omitempty"`
-	ImagePaths []string       `json:"image_paths,omitempty"`
-	Sha256     *string        `json:"sha256,omitempty"`
-	Type       *Kind          `json:"type,omitempty"`
-	Dest       *string        `json:"dest,omitempty"`
-	Strip      uint32         `json:"strip,omitempty"`
-	Skip       []string       `json:"skip,omitempty"`
+	Context      *ContextSource `json:"context,omitempty"`
+	Build        *BuildSource   `json:"build,omitempty"`
+	URL          *string        `json:"url,omitempty"`
+	Path         *string        `json:"path,omitempty"`
+	Image        *string        `json:"image,omitempty"`
+	ImageContext string         `json:"image_context,omitempty"`
+	ImagePaths   []string       `json:"image_paths,omitempty"`
+	Sha256       *string        `json:"sha256,omitempty"`
+	Type         *Kind          `json:"type,omitempty"`
+	Dest         *string        `json:"dest,omitempty"`
+	Strip        uint32         `json:"strip,omitempty"`
+	Skip         []string       `json:"skip,omitempty"`
 }
 
 // ContextSource selects files using Docker COPY and .dockerignore semantics.
@@ -529,6 +530,9 @@ func validateSource(fileName, stage string, n int, s Source) error {
 	}
 	if given != 1 {
 		return fmt.Errorf("%s: stage %s source %d needs exactly one of \"url\", \"path\", \"image\", \"context\" or \"build\"", fileName, stage, n)
+	}
+	if s.ImageContext != "" && s.Image == nil {
+		return fmt.Errorf("%s: stage %s source %d: \"image_context\" requires an \"image\" source", fileName, stage, n)
 	}
 	if s.Build != nil {
 		return validateBuildSource(fileName, stage, n, s)

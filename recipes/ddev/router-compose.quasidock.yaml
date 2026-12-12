@@ -2,4 +2,4 @@ services:
   ddev-router:
     platform: windows/amd64
     environment:
-      QUASIDOCK_DDEV_ENGINE_PIPE: "${DOCKER_HOST}"
+      QUASIDOCK_DDEV_ENGINE_PIPE: "${DOCKER_HOST:-npipe:////./pipe/docker_engine}"

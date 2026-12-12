@@ -11,6 +11,7 @@ import (
 	"github.com/ulikunitz/xz"
 
 	"github.com/quasidock/quasidock/internal/context"
+	"github.com/quasidock/quasidock/internal/dockerfile"
 	"github.com/quasidock/quasidock/internal/format"
 	"github.com/quasidock/quasidock/internal/oci"
 	"github.com/quasidock/quasidock/internal/recipe"
@@ -18,6 +19,36 @@ import (
 	"github.com/quasidock/quasidock/internal/tree"
 	"github.com/quasidock/quasidock/internal/zipfile"
 )
+
+func applyRecipeImageContexts(r *recipe.Recipe, contexts map[string]dockerfile.NamedContext) error {
+	if len(contexts) == 0 {
+		return nil
+	}
+	units, err := r.ReachableBuilds()
+	if err != nil {
+		return err
+	}
+	scopes := [][]recipe.Stage{r.Stages}
+	for _, unit := range units {
+		scopes = append(scopes, unit.Stages)
+	}
+	for _, stages := range scopes {
+		for _, stage := range stages {
+			for i := range stage.Sources {
+				source := &stage.Sources[i]
+				ctx, ok := contexts[source.ImageContext]
+				if source.ImageContext == "" || !ok {
+					continue
+				}
+				if ctx.Kind != dockerfile.ContextKindImage {
+					return fmt.Errorf("stage %s: image context %q requires an image reference", stage.Name, source.ImageContext)
+				}
+				source.Image = &ctx.Value
+			}
+		}
+	}
+	return nil
+}
 
 type Sources struct {
 	prefix               string

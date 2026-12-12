@@ -40,7 +40,7 @@
           "name": "base",
           "sources": [
             {
-              "image": "composer:2@sha256:0fc0b99af12dda759aa74ddbe4196f6fa389979ca3aa3bb3a990839fc31420db"
+              "image": "composer:2@sha256:a36e099a303650a9591847a1609758e19fad001a438a4765649834156a6f0031"
             }
           ]
         },

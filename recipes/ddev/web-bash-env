@@ -1,0 +1,8 @@
+# DDEV runs its web commands in Bash. Make Composer's project binaries
+# available there, including when composer_root points to a subdirectory.
+composer_bin="${DDEV_COMPOSER_ROOT:-/var/www/html}/vendor/bin"
+case ":$PATH:" in
+    *":$composer_bin:"*) ;;
+    *) export PATH="$PATH:$composer_bin" ;;
+esac
+unset composer_bin

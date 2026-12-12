@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+set -eu
+
+case ${0##*/} in
+    mysqldump|mariadb-dump) client=mariadb-dump ;;
+    *) client=mariadb ;;
+esac
+
+# Match the mysqlnd extension's db:3306 mapping. Keep Drush's --defaults-file
+# first, and leave explicit external hosts and nonstandard ports alone.
+args=("$@")
+host=
+port=3306
+for ((i=0; i<${#args[@]}; i++)); do
+    case ${args[i]} in
+        --host=*) host=${args[i]#*=} ;;
+        -h?*) host=${args[i]#-h} ;;
+        --host|-h) host=${args[++i]-} ;;
+        --port=*) port=${args[i]#*=} ;;
+        -P?*) port=${args[i]#-P} ;;
+        --port|-P) port=${args[++i]-} ;;
+        --execute|-e|--user|-u|--database|-D) ((++i)) ;;
+        --) break ;;
+    esac
+done
+
+linked_port=${DB_PORT_3306_TCP_PORT:-}
+if [[ $host == db && $port == 3306 && $linked_port =~ ^[1-9][0-9]{0,4}$ && $linked_port -le 65535 ]]; then
+    args=("${args[@]:0:i}" --host=127.0.0.1 --port="$linked_port" "${args[@]:i}")
+fi
+exec "/opt/mariadb/bin/$client.exe" "${args[@]}"

@@ -245,6 +245,8 @@ libpng git https://github.com/pnggroup/libpng v{version}
   https://github.com/pnggroup/libpng/archive/v{version}.tar.gz
 libjpeg-turbo git https://github.com/libjpeg-turbo/libjpeg-turbo {version} exclude=\.9[0-9]$
   https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-*.tar.gz
+libwebp git https://github.com/webmproject/libwebp v{version}
+  https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-{version}.tar.gz
 libtiff page https://download.osgeo.org/libtiff/ tiff-{version}.tar.xz osv=https://gitlab.com/libtiff/libtiff,v{version}
   https://download.osgeo.org/libtiff/tiff-{version}.tar.xz
 libpsl git https://github.com/rockdaboot/libpsl {version}

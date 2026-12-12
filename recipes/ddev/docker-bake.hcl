@@ -12,8 +12,14 @@ target "db" {
   tags = ["ddev/ddev-dbserver-mariadb-11.8:v1.25.5"]
 }
 
+target "php-fpm" {
+  x-quasidock-recipe = "../php/8.4/fpm.json"
+}
+
 target "web" {
   x-quasidock-recipe = "web.json"
+  # Use the PHP base and MariaDB clients produced by this bake.
+  contexts = { php = "target:php-fpm", db = "target:db" }
   tags = ["ddev/ddev-webserver:v1.25.5"]
 }
 

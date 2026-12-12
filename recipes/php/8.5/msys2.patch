@@ -334,3 +334,64 @@
  PHP_SUBST([PHP_MODULES])
  PHP_SUBST([PHP_ZEND_EX])
  PHP_SUBST([all_targets])
+--- a/sapi/fpm/fpm/events/poll.c
++++ b/sapi/fpm/fpm/events/poll.c
+@@ -146,26 +146,32 @@
+ 
+ 	/* events have been triggered */
+ 	if (ret > 0) {
++		int i;
+ 
+ 		/* trigger POLLIN events */
+-		q = queue;
+-		while (q) {
+-			/* ensure ev->index is valid */
+-			if (q->ev && q->ev->index >= 0 && q->ev->index < npollfds && q->ev->fd == active_pollfds[q->ev->index].fd) {
+-
+-				/* has the event has been triggered ? */
+-				if (active_pollfds[q->ev->index].revents & POLLIN) {
+-
+-					/* fire the event */
+-					fpm_event_fire(q->ev);
+-
+-					/* sanity check */
+-					if (fpm_globals.parent_pid != getpid()) {
+-						return -2;
+-					}
++		for (i = 0; i < npollfds; i++) {
++			if (active_pollfds[i].fd == -1 || !(active_pollfds[i].revents & POLLIN)) {
++				continue;
++			}
++
++			/* A callback can delete any fd event and free its queue entry,
++			 * so find the event for each ready slot in the current queue. */
++			for (q = queue; q; q = q->next) {
++				if (q->ev && q->ev->index == i && q->ev->fd == active_pollfds[i].fd) {
++					break;
+ 				}
+ 			}
+-			q = q->next; /* iterate */
++			if (!q) {
++				continue;
++			}
++
++			/* fire the event */
++			fpm_event_fire(q->ev);
++
++			/* sanity check */
++			if (fpm_globals.parent_pid != getpid()) {
++				return -2;
++			}
+ 		}
+ 	}
+ 
+@@ -206,7 +212,8 @@
+ 		pollfds[i].events = POLLIN;
+ 
+ 		/* remember the event place in the fd list and suppose next slot is free */
+-		ev->index = next_free_slot++;
++		ev->index = i;
++		next_free_slot = i + 1;
+ 		if (next_free_slot >= npollfds) {
+ 			next_free_slot = 0;
+ 		}
