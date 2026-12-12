@@ -37,13 +37,36 @@ chmod +x \
 	/usr/local/bin/docker-php-ext-enable \
 	/usr/local/bin/docker-php-entrypoint
 
-# Build libpng for bundled GD and libzip for the zip extension.
+# Build the codecs for bundled GD and libzip for the zip extension.
 cd /usr/src/libpng
 cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release -DPNG_TESTS=OFF -DPNG_TOOLS=OFF -DPNG_STATIC=OFF
 cmake --build build -j"$(nproc)"
 cmake --install build
 cd /
 rm -rf /usr/src/libpng
+
+cd /usr/src/libjpeg-turbo
+cmake -S . -B build -G Ninja \
+	-DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
+	-DENABLE_STATIC=OFF -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
+cmake --build build -j"$(nproc)"
+cmake --install build
+cd /
+rm -rf /usr/src/libjpeg-turbo
+
+cd /usr/src/libwebp
+cmake -S . -B build -G Ninja \
+	-DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+	-DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+	-DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
+	-DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_LIBWEBPMUX=OFF \
+	-DWEBP_BUILD_EXTRAS=OFF
+cmake --build build -j"$(nproc)"
+cmake --install build
+install -d /usr/local/share/licenses/libwebp
+install -m 644 COPYING PATENTS /usr/local/share/licenses/libwebp/
+cd /
+rm -rf /usr/src/libwebp
 
 cd /usr/src/libzip
 cmake -S . -B build -G Ninja \
@@ -102,7 +125,8 @@ fi
 	--with-config-file-scan-dir="$PHP_INI_DIR/conf.d" \
 	--enable-option-checking=fatal \
 	--with-mhash \
-	--enable-gd --enable-intl --with-zip \
+	--enable-gd --with-jpeg --with-webp \
+	--enable-intl --with-zip \
 	--enable-mbstring \
 	--enable-mysqlnd \
 	--with-openssl \
@@ -218,6 +242,10 @@ foreach (["curl", "fileinfo", "gd", "intl", "zip", "iconv", "mbstring", "mysqlnd
 		fwrite(STDERR, "missing extension: $e\n");
 		exit(1);
 	}
+}
+if ((imagetypes() & (IMG_JPG | IMG_WEBP)) !== (IMG_JPG | IMG_WEBP)) {
+	fwrite(STDERR, "GD must support JPEG and WebP\n");
+	exit(1);
 }
 if (preg_match("/^[0-7]*$/", "013060") !== 1) {
 	fwrite(STDERR, "pcre preg_match test failed\n");

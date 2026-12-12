@@ -9,12 +9,14 @@
   "env": {
     "PHP_VERSION": "8.4.28",
     "PHP_INI_DIR": "/usr/local/etc/php",
+    "COMPOSER_HOME": "/tmp/composer",
+    "BASH_ENV": "/opt/ddev/web-bash-env",
     "PHP_FPM_LISTEN": "127.0.0.1:${listen:fastcgi}",
     "DDEV_HTTP_PORT": "${listen:http}",
     "SSL_CERT_FILE": "${roots}"
   },
   "labels": {"com.ddev.image-tag": "v1.25.5", "io.quasidock.private-listener.fastcgi": "true"},
-  "cleanup": ["openssh.tar.zst", "heimdal-libs.tar.zst"],
+  "cleanup": ["openssh.tar.zst", "heimdal-libs.tar.zst", "rsync.tar.zst", "popt.tar.zst", "libxxhash.tar.zst", "unzip.tar.zst"],
   "permissions": {
     "sandbox": "low",
     "network": true,
@@ -23,7 +25,7 @@
   "stages": [
     {
       "name": "base",
-      "sources": [{"image": "php:8.4-fpm@sha256:0f19ba5cf9f38f66c335d6c65cc4a7a27359f8759531d37be015ca8270e2bd32"}]
+      "sources": [{"image": "php:8.4-fpm@sha256:d0dc629e854d492913592d6a45cf44004d73a63047d0d3dc3731f2cda9e9d5d3"}]
     },
     {
       "name": "ddev",
@@ -45,6 +47,30 @@
           "dest": "heimdal-libs.tar.zst"
         },
         {
+          "url": "https://repo.msys2.org/msys/x86_64/rsync-3.5.2-2-x86_64.pkg.tar.zst",
+          "sha256": "e27c183d8af0ed250dc7502ba3b4aebe5c32086c4252fe4f16a4cff328c8e803",
+          "type": "file",
+          "dest": "rsync.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/popt-1.19-2-x86_64.pkg.tar.zst",
+          "sha256": "ef164a2f0220c009e0cca30c1ab88c585e013db3e4b7752ed82ea7321f86ec72",
+          "type": "file",
+          "dest": "popt.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/libxxhash-0.8.4-1-x86_64.pkg.tar.zst",
+          "sha256": "ba784ad117626401cd5d3ec0cf70399f9de72a63755f96c28fa2032303f9c330",
+          "type": "file",
+          "dest": "libxxhash.tar.zst"
+        },
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/unzip-6.0-7-x86_64.pkg.tar.zst",
+          "sha256": "24b1db2c9511a002f500666b8077262e9c0f3f7fccc2bf5ccefa02095ece16fd",
+          "type": "file",
+          "dest": "unzip.tar.zst"
+        },
+        {
           "url": "https://getcomposer.org/download/2.11.3/composer.phar",
           "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
           "type": "file",
@@ -57,7 +83,9 @@
           "dest": "usr/src/php.tar.xz"
         },
         {"path": "web-start", "dest": "opt/ddev/web-start"},
+        {"path": "mysql", "dest": "opt/ddev/mysql"},
         {"path": "web-bash", "dest": "opt/ddev/bin/bash"},
+        {"path": "web-bash-env", "dest": "opt/ddev/web-bash-env"},
         {"path": "web-health", "dest": "opt/ddev/web-health"},
         {"path": "health.php", "dest": "opt/ddev/health.php"}
       ],
@@ -71,7 +99,11 @@
       "build": [
         "tar -xf /openssh.tar.zst -C / usr/bin/ssh.exe usr/bin/ssh-add.exe usr/bin/ssh-keygen.exe usr/share/licenses/openssh",
         "tar -xf /heimdal-libs.tar.zst -C / --wildcards 'usr/bin/*.dll'",
-        "docker-php-ext-install -j\"$(nproc)\" pdo_mysql mysqli && php --ri pdo_mysql && php --ri mysqli"
+        "tar -xf /rsync.tar.zst -C / usr/bin/rsync.exe usr/share/licenses/rsync",
+        "tar -xf /popt.tar.zst -C / usr/bin/msys-popt-0.dll usr/share/licenses/popt",
+        "tar -xf /libxxhash.tar.zst -C / usr/bin/msys-xxhash-0.dll usr/share/licenses/libxxhash",
+        "tar -xf /unzip.tar.zst -C / usr/bin/unzip.exe usr/share/licenses/unzip",
+        "docker-php-source extract && cp -r /opt/ddev/mysql /usr/src/php/ext/quasidock_ddev_mysql && docker-php-ext-install -j\"$(nproc)\" pdo_mysql mysqli quasidock_ddev_mysql && docker-php-source delete && php --ri pdo_mysql && php --ri mysqli && php --ri quasidock_ddev_mysql"
       ]
     }
   ]

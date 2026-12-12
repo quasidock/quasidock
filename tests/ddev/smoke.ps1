@@ -31,9 +31,18 @@ function New-LoopbackListener {
     return $listener
 }
 
+function Get-ProjectHttpPort([string]$Name) {
+    $binding = Invoke-Checked $Quasidock @('port', "ddev-$Name-web", '80')
+    if ($binding -notmatch '^127\.0\.0\.1:(\d+)$') {
+        throw "Expected a published loopback web port for $Name, got $binding"
+    }
+    return [int]$Matches[1]
+}
+
 function Assert-Row([string]$Query = '') {
+    $httpPort = Get-ProjectHttpPort $site
     $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$httpPort/$Query" -TimeoutSec 10
-    if ($response.Content.Trim() -cne 'persistent-row') {
+    if ($response.Content.Trim() -cne $site) {
         throw 'PHP did not return the expected SQL row'
     }
 }
@@ -85,8 +94,12 @@ try {
         Invoke-Checked $Quasidock @('buildx', 'bake', '-f', 'recipes/ddev/docker-bake.hcl')
         $first = Invoke-Checked $Quasidock (@('image', 'inspect', '--format', '{{.Id}}') + $images)
         $firstStore = $env:QUASIDOCK_HOME
+        # Rebuild the DDEV images with the same pinned PHP base in both stores.
+        $phpArchive = Join-Path $work 'php-base.tar'
+        Invoke-Checked $Quasidock @('image', 'save', '-o', $phpArchive, 'php:8.4-fpm')
         $env:QUASIDOCK_HOME = Join-Path $work 'reproduction'
-        Invoke-Checked $Quasidock @('buildx', 'bake', '-f', 'recipes/ddev/docker-bake.hcl')
+        Invoke-Checked $Quasidock @('image', 'load', '-i', $phpArchive)
+        Invoke-Checked $Quasidock @('buildx', 'bake', '-f', 'recipes/ddev/docker-bake.hcl', '--set', 'web.contexts.php=')
         $second = Invoke-Checked $Quasidock (@('image', 'inspect', '--format', '{{.Id}}') + $images)
         if (Compare-Object @($first) @($second) -SyncWindow 0) { throw 'DDEV manifest digests differ' }
         $env:QUASIDOCK_HOME = $firstStore
@@ -135,18 +148,8 @@ xhprof_mode: prepend
 
     Copy-Item "$PSScriptRoot/project" $project -Recurse
     if ($DirectOnly) { Remove-Item -LiteralPath "$project/.ddev/docker-compose.ssh-agent.quasidock.yaml" }
-    $http = New-LoopbackListener
-    $db = New-LoopbackListener
-    try {
-        $httpPort = $http.LocalEndpoint.Port
-        $dbPort = $db.LocalEndpoint.Port
-        $config = Join-Path $project '.ddev/config.yaml'
-        (Get-Content -Raw $config).Replace('name: quasidock-ddev', "name: $site").Replace('18080', "$httpPort").Replace('13306', "$dbPort") |
-            Set-Content -Encoding ascii $config
-    } finally {
-        $http.Stop()
-        $db.Stop()
-    }
+    $config = Join-Path $project '.ddev/config.yaml'
+    (Get-Content -Raw $config).Replace('name: quasidock-ddev', "name: $site") | Set-Content -Encoding ascii $config
     # DDEV opens this project image name for its build-log diagnostic.
     Invoke-Checked $Quasidock @('tag', 'ddev/ddev-webserver:v1.25.5', "ddev/ddev-webserver:v1.25.5-$site-built")
 
@@ -161,12 +164,55 @@ xhprof_mode: prepend
     Invoke-Checked $Ddev @('describe')
     Invoke-Checked $Ddev @('exec', 'php', '--version')
     Invoke-Checked $Ddev @('exec', 'composer', '--version')
+
+    # Exercise DDEV's stock Drush command without downloading Drupal or Drush.
+    $composerBin = Join-Path $project 'vendor/bin'
+    New-Item -ItemType Directory -Path $composerBin -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $composerBin 'drush'), "#!/usr/bin/sh`nprintf '%s\n' composer-drush`n")
+    if ((Invoke-Checked $Ddev @('drush', '--version')) -cne 'composer-drush') {
+        throw 'DDEV did not find Drush in the project Composer bin directory'
+    }
+
+    $null = Invoke-Checked $Ddev @('exec', 'unzip', '-v')
+    $composerCache = Invoke-Checked $Ddev @('exec', 'composer', 'config', '--global', 'cache-dir')
+    Invoke-Checked $Ddev @('exec', 'mkdir', '-p', $composerCache)
+    Invoke-Checked $Ddev @('exec', 'test', '-w', $composerCache)
+
+    # Exercise the copy from /tmp to the project mount used by ddev composer create-project.
+    Invoke-Checked $Ddev @('exec', 'mkdir', '-p', '/tmp/quasidock-composer-smoke')
+    Invoke-Checked $Ddev @('exec', 'cp', '/mnt/ddev_config/config.yaml', '/tmp/quasidock-composer-smoke/.manifest')
+    Invoke-Checked $Ddev @('exec', 'rsync', '-rlD', '/tmp/quasidock-composer-smoke/', '/var/www/html/.ddev/quasidock-composer-smoke/')
+    $copied = Join-Path $project '.ddev/quasidock-composer-smoke/.manifest'
+    if ((Get-FileHash -LiteralPath $copied).Hash -ne (Get-FileHash -LiteralPath $config).Hash) {
+        throw 'The Composer project copy did not preserve the staged file'
+    }
+
     Invoke-Checked $Quasidock @('exec', "ddev-$site-db", '/opt/ddev/bin/mariadb', '-uroot', '-proot', '--batch', '-eSELECT(1)')
     Assert-Row '?seed=1'
+    $httpPort = Get-ProjectHttpPort $site
+    $generatedImage = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$httpPort/image-style.php" -TimeoutSec 10
+    $derivative = Get-Item -LiteralPath "$project/web/sites/default/files/derivative.webp"
+    if ($generatedImage.Headers['Content-Type'] -ne 'image/webp' -or $derivative.Length -eq 0) {
+        throw 'PHP-FPM did not generate and serve the WebP derivative'
+    }
+    if ((Invoke-Checked $Ddev @('exec', 'php', 'web/index.php')) -cne $site) {
+        throw 'PHP CLI could not use the generated database settings'
+    }
+    Invoke-Checked $Quasidock @('restart', "ddev-$site-db")
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ($true) {
+        try {
+            Assert-Row
+            break
+        } catch {
+            if ([DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 300
+        }
+    }
     if (!$DirectOnly) {
         $hostname = "$site.ddev.site"
         foreach ($scheme in 'http', 'https') {
-            if ((Invoke-Route $scheme $hostname) -cne 'persistent-row') { throw "Incorrect $scheme project response" }
+            if ((Invoke-Route $scheme $hostname) -cne $site) { throw "Incorrect $scheme project response" }
         }
         $keyFile = Join-Path $runtime 'test key'
         $keygen = (Get-Command ssh-keygen.exe).Source
@@ -194,29 +240,19 @@ xhprof_mode: prepend
         $other = "$site-other"
         $otherProject = Join-Path $runtime 'other-project'
         Copy-Item "$PSScriptRoot/project" $otherProject -Recurse
-        $otherHTTP = New-LoopbackListener
-        $otherDB = New-LoopbackListener
-        try {
-            $otherHTTPPort = $otherHTTP.LocalEndpoint.Port
-            $otherDBPort = $otherDB.LocalEndpoint.Port
-            $otherConfig = Join-Path $otherProject '.ddev/config.yaml'
-            (Get-Content -Raw $otherConfig).Replace('name: quasidock-ddev', "name: $other").Replace('18080', "$otherHTTPPort").Replace('13306', "$otherDBPort") |
-                Set-Content -Encoding ascii $otherConfig
-        } finally {
-            $otherHTTP.Stop()
-            $otherDB.Stop()
-        }
+        $otherConfig = Join-Path $otherProject '.ddev/config.yaml'
+        (Get-Content -Raw $otherConfig).Replace('name: quasidock-ddev', "name: $other") | Set-Content -Encoding ascii $otherConfig
         Invoke-Checked $Quasidock @('tag', 'ddev/ddev-webserver:v1.25.5', "ddev/ddev-webserver:v1.25.5-$other-built")
         Push-Location $otherProject
         try {
             Invoke-Checked $Ddev @('start', '-y')
-            if ((Invoke-Route 'https' "$other.ddev.site" '?seed=1') -cne 'persistent-row') { throw 'The second project could not use the shared router' }
+            if ((Invoke-Route 'https' "$other.ddev.site" '?seed=1') -cne $other) { throw 'The second project reached the wrong database or web service' }
             Invoke-Checked $Ddev @('stop')
         } finally {
             Pop-Location
         }
         $null = Invoke-Route 'http' "$other.ddev.site" -Status
-        if ((Invoke-Route 'https' $hostname) -cne 'persistent-row') { throw 'Stopping a second project interrupted the first project' }
+        if ((Invoke-Route 'https' $hostname) -cne $site) { throw 'Stopping a second project interrupted the first project' }
     }
     Invoke-Checked $Ddev @('restart', '-y')
     Assert-Row
@@ -225,6 +261,7 @@ xhprof_mode: prepend
         Invoke-Checked $Ddev @('start', '-y')
         Assert-CommandFails 'no identities' $Ddev @('exec', 'ssh-add', '-l')
     }
+    $httpPort = Get-ProjectHttpPort $site
     Invoke-Checked $Ddev @('stop')
 
     $volume = Invoke-Checked $Quasidock @('volume', 'inspect', '--format', '{{.Mountpoint}}', "$site-mariadb")
@@ -247,6 +284,9 @@ xhprof_mode: prepend
     }
     Invoke-Checked $Ddev @('start', '-y')
     Assert-Row
+    Invoke-Checked $Ddev @('snapshot', '--name=smoke')
+    $snapshot = Get-Item -LiteralPath "$project/.ddev/db_snapshots/smoke-mariadb_11.8.zst"
+    if ($snapshot.Length -eq 0) { throw 'DDEV wrote an empty database snapshot' }
     Invoke-Checked $Ddev @('stop')
 } catch {
     if (Test-Path $log) { Get-Content -Tail 100 $log | Write-Host }
@@ -256,7 +296,7 @@ xhprof_mode: prepend
     throw
 } finally {
     if (!$DirectOnly -and $server -and !$server.HasExited -and (Test-Path $project)) {
-        & $Ddev poweroff 2>&1 | Out-Host
+        & $Ddev poweroff | Out-Host
     }
     if ($server -and -not $server.HasExited) {
         Stop-Process -Id $server.Id

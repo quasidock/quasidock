@@ -81,17 +81,9 @@ func serve(source, runtime string) error {
 	if err := writeConfig(staticPath, static); err != nil {
 		return err
 	}
-	refresh := func() error {
-		backends, err := discoverBackends(client)
-		if err != nil {
-			// Empty backends remove project routes until the Engine API returns.
-			if refreshErr := refreshConfigs(source, dynamic, nil, listener.Addr().String()); refreshErr != nil {
-				return refreshErr
-			}
-			return err
-		}
+	refresh := retainBackends(func() (map[string]string, error) { return discoverBackends(client) }, func(backends map[string]string) error {
 		return refreshConfigs(source, dynamic, backends, listener.Addr().String())
-	}
+	})
 	if err := refresh(); err != nil {
 		return fmt.Errorf("loading DDEV routes: %w", err)
 	}
@@ -105,6 +97,24 @@ func serve(source, runtime string) error {
 	cmd := exec.Command(filepath.Join(filepath.Dir(binary), "traefik.exe"), "--configFile="+staticPath)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// retainBackends applies the last backends the Engine API reported. Published
+// ports belong to container supervisors and keep serving while the engine
+// restarts or is too busy to answer, so an Engine API failure keeps them routed
+// instead of sending every request to the fallback page.
+func retainBackends(discover func() (map[string]string, error), apply func(map[string]string) error) func() error {
+	var known map[string]string
+	return func() error {
+		backends, err := discover()
+		if err == nil {
+			known = backends
+		}
+		if applyErr := apply(known); applyErr != nil {
+			return applyErr
+		}
+		return err
+	}
 }
 
 func poll(stop <-chan struct{}, refresh func() error) {
