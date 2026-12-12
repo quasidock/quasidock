@@ -49,6 +49,11 @@ body_is() {
     got=$(curl -fsS --max-time 5 "$@" "$url")
     [ "$got" = "$want" ] || { echo "Unexpected body at $url: $got" >&2; return 1; }
 }
+service_url() {
+    local cid=$1 scheme=$2 address
+    address=$("$cli" port "$cid" "$scheme" | tr -d '\r' | grep '^127\.0\.0\.1:') || return 1
+    printf '%s://%s\n' "$scheme" "$address"
+}
 ready() {
     local cid=$1 url=$2
     shift 2
@@ -101,27 +106,25 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
     -addext 'basicConstraints=critical,CA:FALSE' -addext 'extendedKeyUsage=serverAuth' \
     -keyout "$(cygpath -m "$work/server.key")" -out "$(cygpath -m "$work/server.crt")" >certificate.log 2>&1
 cert=$(cygpath -m "$work/server.crt")
-base=$((51000 + RANDOM % 6000))
-http_backend=$base fcgi_backend=$((base + 1))
-"$work/nginx-probe.exe" serve "127.0.0.1:$http_backend" "127.0.0.1:$fcgi_backend" >backend.log 2>&1 &
+"$work/nginx-probe.exe" serve 127.0.0.1:0 127.0.0.1:0 >backend.log 2>&1 &
 backend=$!
 for _ in $(seq 40); do
-    if grep -q '^ready' backend.log; then break; fi
+    if grep -q '^ready ' backend.log; then break; fi
     kill -0 "$backend" || { cat backend.log >&2; exit 1; }
     sleep 0.25
 done
-grep -q '^ready' backend.log
-base=$((base + 4))
+grep -q '^ready ' backend.log
+read -r _ http_backend fcgi_backend < <(tr -d '\r' <backend.log)
 
 # The default page works with no custom environment or configuration.
-cid=$(qd_run "$cli" -d --port=http="$base" --port=https="$((base + 1))" "$image" | tr -d '\r')
+cid=$(qd_run "$cli" -d -p http -p https "$image" | tr -d '\r')
 containers+=("$cid")
-ready "$cid" "http://127.0.0.1:$base/"
-curl -fsS --max-time 5 "http://127.0.0.1:$base/" | grep -F 'NGINX on Quasidock'
+http=$(service_url "$cid" http)
+ready "$cid" "$http/"
+curl -fsS --max-time 5 "$http/" | grep -F 'NGINX on Quasidock'
 "$cli" stop -t 5 "$cid" >/dev/null
 [ "$("$cli" inspect -f '{{.State.ExitCode}}' "$cid" | tr -d '\r')" = 0 ]
 ok 'default page and graceful container stop'
-base=$((base + 4))
 
 for sandbox in soft low appcontainer; do
     volume=nginx-test-$sandbox-$$
@@ -144,23 +147,23 @@ add_header X-Quasidock NGINX;
 location ^~ /protected-content/ { deny all; }
 location = /long-private-file.txt { deny all; }
 rewrite ^/rewritten\$ /target.txt last;
-location /proxy/ { proxy_pass http://127.0.0.1:$http_backend/; }
+location /proxy/ { proxy_pass http://$http_backend/; }
 location /fastcgi/ {
-    fastcgi_pass 127.0.0.1:$fcgi_backend;
+    fastcgi_pass $fcgi_backend;
     fastcgi_param REQUEST_METHOD \$request_method;
     fastcgi_param REQUEST_URI \$request_uri;
     fastcgi_param SERVER_PROTOCOL \$server_protocol;
 }
 EOF
-    port=$base tls=$((base + 1)); base=$((base + 4))
-    options=(--sandbox="$sandbox" --port=http="$port" --port=https="$tls" -v "$volume:\${data}"
+    options=(--sandbox="$sandbox" -p http -p https -v "$volume:\${data}"
         -e "NGINX_DOCUMENT_ROOT=$(cygpath -m "$document")"
         -e "NGINX_TLS_CERT_FILE=$data_win\server.crt" -e "NGINX_TLS_KEY_FILE=$data_win\server.key")
     qd_run "$cli" --rm "${options[@]}" "$image" -T >"$work/$sandbox-config.log" 2>&1
     grep -q 'daemon off;' "$work/$sandbox-config.log"
     cid=$(qd_run "$cli" -d "${options[@]}" "$image" | tr -d '\r')
     containers+=("$cid")
-    http=http://127.0.0.1:$port https=https://127.0.0.1:$tls
+    http=$(service_url "$cid" http)
+    https=$(service_url "$cid" https)
     ready "$cid" "$http/"
     ready "$cid" "$https/" --cacert "$cert"
     body_is "nginx-$sandbox" "$http/"
@@ -191,9 +194,10 @@ EOF
 
     # Reload must consume edited snippets, preserve generated config, and
     # leave the concurrent second container alone.
-    other=$(qd_run "$cli" -d --sandbox="$sandbox" --port=http="$base" --port=https="$((base + 1))" "$image" | tr -d '\r')
+    other=$(qd_run "$cli" -d --sandbox="$sandbox" -p http -p https "$image" | tr -d '\r')
     containers+=("$other")
-    ready "$other" "http://127.0.0.1:$base/"
+    other_http=$(service_url "$other" http)
+    ready "$other" "$other_http/"
     cp "$data/conf/nginx.conf" "$work/$sandbox-before.conf"
     printf 'location = /reloaded { return 200 "reloaded"; }\n' >"$data/conf.d/reload.conf"
     "$cli" exec "$cid" nginx.exe -s reload
@@ -207,13 +211,15 @@ EOF
     "$cli" exec "$cid" nginx.exe -s quit
     stopped "$cid"
     [ "$("$cli" inspect -f '{{.State.ExitCode}}' "$cid" | tr -d '\r')" = 0 ]
-    curl -fsS --max-time 5 "http://127.0.0.1:$base/" | grep -q 'NGINX on Quasidock'
+    curl -fsS --max-time 5 "$other_http/" | grep -q 'NGINX on Quasidock'
     "$cli" exec "$other" nginx.exe -s stop
     stopped "$other"
-    base=$((base + 4))
     "$cli" start "$cid" >/dev/null
+    https=$(service_url "$cid" https)
     ready "$cid" "$https/" --cacert "$cert"
     "$cli" restart -t 5 "$cid" >/dev/null
+    http=$(service_url "$cid" http)
+    https=$(service_url "$cid" https)
     ready "$cid" "$https/" --cacert "$cert"
     body_is reloaded "$http/reloaded"
     "$cli" stop -t 5 "$cid" >/dev/null
@@ -240,11 +246,12 @@ done
 mkdir "$work/private"
 printf 'outside-grants\n' >"$work/private/index.html"
 cid=$(qd_run "$cli" -d --sandbox=appcontainer --nofilesystem=cwd \
-    --port=http="$base" --port=https="$((base + 1))" \
+    -p http -p https \
     -e "NGINX_DOCUMENT_ROOT=$(cygpath -m "$work/private")" "$image" | tr -d '\r')
 containers+=("$cid")
+http=$(service_url "$cid" http)
 for _ in $(seq 60); do
-    status=$(curl -sS --max-time 2 -o "$(cygpath -m "$work/denied.txt")" -w '%{http_code}' "http://127.0.0.1:$base/" 2>/dev/null) || true
+    status=$(curl -sS --max-time 2 -o "$(cygpath -m "$work/denied.txt")" -w '%{http_code}' "$http/" 2>/dev/null) || true
     [ "$status" = 000 ] || break
     sleep 0.25
 done

@@ -280,6 +280,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Download Go modules
+        shell: bash
+        run: |
+          for delay in 5 10; do
+            if go mod download; then exit 0; fi
+            sleep "$delay"
+          done
+          go mod download
+
       - name: Paths for the steps below
         shell: bash
         run: |
