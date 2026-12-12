@@ -279,10 +279,8 @@ func RemoveNetworks(qdCtx *context.Context, project *types.Project, backend Netw
 }
 
 // ResolveServiceLinks computes Quasidock --link requests for svc.
-// Under AppContainer on the default network, explicit `links:` and eligible
-// `depends_on` targets (those on the default network whose image declares
-// permissions.services) are wired automatically. Under soft/low sandboxes,
-// containers share host loopback directly, so relay links are omitted with a note.
+// Explicit links use relays under low or AppContainer on the default network.
+// AppContainer also wires eligible depends_on targets with declared services.
 func ResolveServiceLinks(
 	qdCtx *context.Context,
 	project *types.Project,
@@ -326,14 +324,14 @@ func ResolveServiceLinks(
 		if exists && len(ServiceHCNNetworks(targetSvc, plan)) > 0 {
 			return nil, fmt.Errorf("service %s cannot link to %q because %q uses a private HCN network", svc.Name, targetSvcName, targetSvcName)
 		}
-		if sandbox != oci.SandboxAppContainer {
+		if sandbox != oci.SandboxAppContainer && sandbox != oci.SandboxLow {
 			if qdCtx != nil {
-				qdCtx.Note("note: service %s runs under %s sandbox and shares host loopback directly; skipping AppContainer --link %s", svc.Name, sandbox, raw)
+				qdCtx.Note("note: service %s runs under %s sandbox and shares host loopback directly; skipping --link %s", svc.Name, sandbox, raw)
 			}
 			continue
 		}
 		if !networkEnabled {
-			return nil, fmt.Errorf("service %s requires network permission (x-quasidock.share: [network]) to use link %q under AppContainer", svc.Name, raw)
+			return nil, fmt.Errorf("service %s requires network permission (x-quasidock.share: [network]) to use link %q under %s", svc.Name, raw, sandbox)
 		}
 		key := strings.ToLower(alias)
 		if !seenAliases[key] {

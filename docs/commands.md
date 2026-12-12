@@ -533,7 +533,7 @@ Single-letter boolean flags before IMAGE can be combined (for example `-it`, or
 | `-p [IP:]HOST_PORT:PORT`, `--publish ...` | Publish TCP ports or named services; omit/zero HOST_PORT (or supply PORT alone) for an automatic port; repeatable; defaults to loopback |
 | `-v [SOURCE:]TARGET[:rw]`, `--volume [SOURCE:]TARGET[:rw]` | Mount a volume or host directory at `${data}` or a data subpath. Omit the source to create an anonymous volume |
 | `--mount type=volume\|bind,source=SOURCE,target=TARGET` | Explicitly select a writable directory mount |
-| `--link TARGET[:ALIAS]` | Access a container's declared TCP services from a network-enabled AppContainer on the default network |
+| `--link TARGET[:ALIAS]` | Access a container's declared TCP services from a network-enabled `low` or AppContainer sandbox on the default network |
 | `--verbose` | Print runtime diagnostics |
 
 ```powershell

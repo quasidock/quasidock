@@ -134,7 +134,7 @@ func TestRemoveContainerLinkCLI(t *testing.T) {
 	awaitPauseCondition(t, "linked service ready", func() bool {
 		return store.Exists(filepath.Join(server.DataDir, "home", "linked-ready"))
 	})
-	fail("requires an AppContainer", "create", "--sandbox=soft", "--link=server", sourceImage)
+	fail("requires a low or AppContainer source", "create", "--sandbox=soft", "--link=server", sourceImage)
 	fail("duplicate link alias", "create", "--sandbox=appcontainer", "--share=network",
 		"--link=server:db-peer", "--link=server:DB_PEER", sourceImage)
 	ok("create", "--sandbox=appcontainer", "--share=network", "--name", "client",

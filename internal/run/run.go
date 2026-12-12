@@ -579,8 +579,8 @@ func launchContainer(
 
 	network := effectiveNetworkGrant(settings, cfg.Permissions)
 	managed := len(created.HostConfig.Networks) != 0
-	if len(created.HostConfig.Links) != 0 && (managed || sandbox != oci.SandboxAppContainer || !network) {
-		return 1, false, errors.New("saved links require a network-enabled AppContainer source on the default network")
+	if len(created.HostConfig.Links) != 0 && (managed || !supportsLinks(sandbox) || !network) {
+		return 1, false, errors.New("saved links require a network-enabled low or AppContainer source on the default network")
 	}
 	if managed {
 		if opts.networkHelper == nil {
