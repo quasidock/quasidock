@@ -226,7 +226,7 @@ test "$out" = "CLI_SMOKE_OK"
   if ($res.ExitCode -eq 0 -or $res.Output -notmatch '(?i)appcontainer') { throw "unexpected AppContainer response for $cli $($res.Output)" }
 
   $extDir = Join-Path $workTemp "php-ext-$minor"
-  Copy-Item "$repoRoot/run-msys2/testdata/dockerfiles/php-ext" $extDir -Recurse
+  Copy-Item "$repoRoot/msys2-rootfs/testdata/dockerfiles/php-ext" $extDir -Recurse
   Write-LFFile "$extDir/Dockerfile" ((Get-Content -Raw "$extDir/Dockerfile").Replace('php:8.5-cli',$cli))
   try {
     $res = Invoke-QD @('build', $extDir)
@@ -268,7 +268,7 @@ function Test-PHPFPM([string]$minor, [string]$version) {
   }
 
   $appDir = Join-Path $workTemp "php-fpm-app-$minor"
-  Copy-Item "$repoRoot/run-msys2/testdata/dockerfiles/php-fpm-app" $appDir -Recurse
+  Copy-Item "$repoRoot/msys2-rootfs/testdata/dockerfiles/php-fpm-app" $appDir -Recurse
   Write-LFFile "$appDir/Dockerfile" ((Get-Content -Raw "$appDir/Dockerfile").Replace('php:8.5-fpm',$fpm))
   $appName = 'test-fpm-app-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
   $appPort = Get-FreePort

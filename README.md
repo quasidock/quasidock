@@ -1,7 +1,8 @@
 # Quasidock
 
-Quasidock runs sandboxed Windows programs from OCI-distributed images using a
-Docker-style CLI.
+Quasidock is a Docker-like container runtime and command-line interface for Windows. It uses sandboxing techniques to create and run isolated containers.
+
+Quasidock runs native Windows binaries without any VM or emulation, but can also reuse existing Linux-based Dockerfiles by [converting them to its own format](docs/dockerfile-conversion.md).
 
 Currently it supports Docker-style container lifecycle management (`create`, `run`, `ps`,
 `logs`, `stats`, `top`, `exec`, `attach`, `wait`, `start`, `restart`, `pause`, `unpause`, `kill`, `stop`, `rm`, `inspect`, `diff`, `commit`, `prune`),
@@ -73,7 +74,7 @@ go run ./scripts/build.go
 .\out\bin\quasidock.exe run --rm --pull=never --entrypoint=golangci-lint.exe -v 'quasidock-lint-cache:${data}/cache' golangci-lint run --config .golangci.yml ./...
 ```
 
-## Windows sandbox and Quasidock extensions
+## Sandbox levels
 
 `--sandbox=soft|low|appcontainer` chooses environment shaping, low-integrity
 execution, or AppContainer execution. The image chooses the default, falling
@@ -81,77 +82,6 @@ back to `low`. The Windows permission model retains `--high-entropy-aslr`,
 `--filesystem`, `--nofilesystem`, `--share`, `--unshare`, and
 service-name-based `--port` options.
 
-Use `image info IMAGE` for remote metadata, `image files IMAGE` for a remote
-eStargz file listing, and `image cat IMAGE PATH` to read a file. Search, login,
-trust, signatures, grants, repair, and maintenance pruning remain available.
-Run `quasidock help` for supported commands.
+See [sandboxes](docs/how-it-works.md#sandboxes---sandboxsoftlowappcontainer) for details.
 
-From an elevated PowerShell session, use `quasidock network create NAME` to
-provision a private Windows virtual network, `quasidock network ls` to list
-the host's HNS networks, and `quasidock network inspect NAME` to view live
-network properties as JSON. Use a full GUID or a name to select a network.
-`quasidock network inspect -f '{{.Id}}' NAME` prints just the GUID.
-Use `quasidock network connect NETWORK CONTAINER` to configure a stopped
-container for a private network. Start it from a regular PowerShell session
-and approve the Windows network helper when prompted. During that run,
-`network connect` and `network disconnect NETWORK CONTAINER` take effect live.
-Container inspection shows saved memberships and the running IPv4 addresses.
-Use `quasidock network rm NAME` to remove an unused private network, or
-`quasidock network prune --dry-run` to preview cleanup of unused private
-networks created in the current store. Run `quasidock network prune` to remove
-those networks. Run both commands from elevated PowerShell with the same
-`QUASIDOCK_HOME` used for network setup.
-[Host networking guide](docs/networking.md#host-network-management)
-
-Pull reports signature status and permissions. With a matching trust key, missing
-signatures warn and invalid signatures are rejected. Without a matching key,
-images are reported as unchecked. Explicit and automatic pull use the same path.
-
-### Recipes and Buildx
-
-Recipe builds remain available through `build [recipe.json|directory]` (using
-`quasidock.json` when given a directory or no arguments). Top-level `build` and
-`quasidock buildx build` share unified Dockerfile and Buildx support (`--build-arg`,
-`--build-context`, `--target`, `-o/--output`, `--load`, `--push`, `--secret`,
-`--cache-from`/`--cache-to`, `--label`, `--annotation`, `--iidfile`, `--metadata-file`),
-and `quasidock buildx bake` orchestrates multi-target HCL, JSON, and Compose builds.
-See [docs/buildx.md](docs/buildx.md) for Buildx usage and [docs/recipes.md](docs/recipes.md)
-for the Docker-style recipe schema, placeholders, vendoring, and pinned dependencies.
-
-[NGINX](docs/nginx.md) can be built locally from pinned sources with
-`quasidock build recipes/nginx.json`. The image serves a default page, supports
-TLS and HTTP/2, and keeps configuration, logs, and temporary files in container
-data. The recipe is registered for publication.
-
-[Traefik](docs/traefik.md) builds a native Windows reverse proxy and discovers
-HTTP and HTTPS routes from container labels with `quasidock traefik serve` or
-directly over the [Docker Engine named pipe](docs/docker-api.md) served by
-`quasidock serve`.
-
-Convert a supported Linux Dockerfile before building:
-
-```powershell
-quasidock convert . --id my-app
-quasidock build .
-quasidock run --rm my-app
-```
-
-Conversion writes a reviewable `quasidock.json`, pins Windows tool images, and
-keeps project sources live. Unsupported instructions produce file-and-line
-diagnostics without writing a partial recipe. For multi-stage input, select a
-named stage with `--target NAME` and replace individual native bases with
-`--stage-base NAME_OR_INDEX=IMAGE`. See the
-[conversion compatibility table](docs/dockerfile-conversion.md).
-
-Ubuntu/Debian conversion maps a bounded apt package catalog to native Python,
-Node.js, Go, PHP, Composer, Git, Make, CMake/Ninja, and Clang images. Use `--tool TOOL=IMAGE` or
-`--stage-tool NAME_OR_INDEX:TOOL=IMAGE` to select native versions. Distro tags do
-not select runtime versions; conversion reports substitutions and pins native
-dependencies by digest.
-
-### Recipe and image schema (Docker-style)
-
-Quasidock uses Docker-style short image IDs (`node`, `busybox`, `gtk4`, etc.),
-required `entrypoint` and optional default `cmd` fields (instead of `command`,
-`args`, and `exports`), and `from` base-image aliases (instead of `runtimes`).
-See [docs/recipes.md](docs/recipes.md) for the current schema.
+Those sandboxes are *not* security boundaries. Quasidock is a developer tool, not a security-focused sandbox. Don't use it to run untrusted code.

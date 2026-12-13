@@ -1,8 +1,8 @@
-# run-msys2, a MSYS2-based container runtime for Windows
+# MSYS2 rootfs
 
-`run-msys2` is an experimental OCI runtime that uses a MSYS2 distribution as
+The experimental MSYS2 rootfs bundle a MSYS2 distribution as a
 "base distro" for OCI images, providing POSIX environment for build tools
-and a more consistent runtime than Quasidock's default "userspace-only" approach.
+and a more consistent runtime than Quasidock's default "userspace-only" mode.
 
 Design notes:
 

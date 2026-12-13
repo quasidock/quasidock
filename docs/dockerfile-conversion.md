@@ -1,7 +1,7 @@
 # Dockerfile conversion
 
 `quasidock convert` translates a supported Linux Dockerfile, including multi-stage
-builds, into a Quasidock recipe. Review the generated JSON, then build and run it:
+builds, into a Quasidock recipe:
 
 ```powershell
 quasidock convert . --id my-app
