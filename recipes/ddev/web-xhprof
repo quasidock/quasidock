@@ -1,0 +1,24 @@
+#!/usr/bin/bash
+set -eu
+
+dir=/tmp/ddev-php
+if [[ ${0##*/} == enable_xhprof ]]; then
+    expected=1
+    printf '%s\n' 'extension=xhprof' 'auto_prepend_file=/opt/ddev/collector.php' > "$dir/xhprof.tmp"
+    mv "$dir/xhprof.tmp" "$dir/xhprof.ini"
+else
+    expected=0
+    rm -f "$dir/xhprof.ini"
+fi
+
+php -r 'exit((int) extension_loaded("xhprof") !== (int) $argv[1]);' "$expected"
+kill -USR2 "$(cat "$dir/fpm.pid")"
+for i in {1..60}; do
+    if curl.exe --noproxy '*' -fsI --max-time 2 "http://127.0.0.1:$DDEV_HTTP_PORT/__quasidock_health" |
+        grep -qi "^X-XHProf: $expected"; then
+        exit 0
+    fi
+    sleep .2
+done
+echo 'PHP-FPM failed to apply the XHProf configuration' >&2
+exit 1

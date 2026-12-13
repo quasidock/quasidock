@@ -1,0 +1,17 @@
+#!/usr/bin/bash
+set -eu
+
+port=${DB_PORT_3306_TCP_PORT:-}
+if [[ ! $port =~ ^[1-9][0-9]{0,4}$ || $port -gt 65535 ]]; then
+    echo 'Expected a link to the project database on db:3306' >&2
+    exit 1
+fi
+export XHGUI_PDO_DSN="mysql:host=127.0.0.1;port=$port;dbname=xhgui;charset=utf8mb4"
+XHGUI_UPLOAD_TOKEN=$(php -r 'echo bin2hex(random_bytes(32));')
+export XHGUI_UPLOAD_TOKEN
+
+# The web container is already running when DDEV starts this profile.
+# Publish one complete endpoint in the project's private volume.
+printf '%s %s' "$XHGUI_PORT" "$XHGUI_UPLOAD_TOKEN" > /run/xhgui/endpoint.tmp
+mv /run/xhgui/endpoint.tmp /run/xhgui/endpoint
+exec php -d "date.timezone=${TZ:-UTC}" -S "$XHGUI_LISTEN" -t /opt/xhgui/webroot /opt/router.php

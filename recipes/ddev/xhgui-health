@@ -1,0 +1,2 @@
+#!/usr/bin/sh
+curl.exe --noproxy '*' --fail --silent --show-error "http://$XHGUI_LISTEN/" | grep -q '<title>XHGui'

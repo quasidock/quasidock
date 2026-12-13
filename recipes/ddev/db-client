@@ -1,2 +1,8 @@
 #!/usr/bin/sh
+# Stock DDEV runs this exact setup command with the DB container's default
+# credentials. The loopback connection matches db@127.0.0.1, not db@%.
+if [ "$#" = 2 ] && [ "$1" = -e ] &&
+   [ "$2" = "CREATE DATABASE IF NOT EXISTS xhgui; GRANT ALL ON xhgui.* TO 'db'@'%';" ]; then
+    set -- -uroot -proot -e "CREATE DATABASE IF NOT EXISTS xhgui; GRANT ALL ON xhgui.* TO 'db'@'127.0.0.1';"
+fi
 exec /opt/mariadb/bin/mariadb.exe --protocol=tcp --host=127.0.0.1 --port="$MYSQL_TCP_PORT" "$@"

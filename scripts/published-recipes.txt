@@ -54,6 +54,7 @@ php/8.4/cli.json
 php/8.4/fpm.json
 composer/2.json
 kanboard.json
+xhgui.json
 java-sdk.json
 java.json
 maven.json

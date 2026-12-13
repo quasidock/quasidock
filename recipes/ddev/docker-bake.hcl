@@ -1,5 +1,5 @@
 group "default" {
-  targets = ["utilities", "db", "web", "ssh-agent", "router"]
+  targets = ["utilities", "db", "web", "ssh-agent", "router", "ddev-xhgui"]
 }
 
 target "utilities" {
@@ -14,6 +14,16 @@ target "db" {
 
 target "php-fpm" {
   x-quasidock-recipe = "../php/8.4/fpm.json"
+}
+
+target "xhgui" {
+  x-quasidock-recipe = "../xhgui.json"
+}
+
+target "ddev-xhgui" {
+  x-quasidock-recipe = "xhgui.json"
+  contexts = { xhgui = "target:xhgui" }
+  tags = ["ddev/ddev-xhgui:v1.25.5"]
 }
 
 target "web" {

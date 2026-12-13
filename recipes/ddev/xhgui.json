@@ -1,0 +1,32 @@
+{
+  "id": "ddev-xhgui",
+  "version": "1.25.5",
+  "name": "DDEV XHGui for QuasiDock",
+  "rootfs": "msys2",
+  "entrypoint": ["/opt/ddev/xhgui-start"],
+  "path": ["usr/local/bin", "usr/bin"],
+  "env": {
+    "XHGUI_LISTEN": "127.0.0.1:${listen:http}",
+    "XHGUI_URL": "http://127.0.0.1:${port:http}/",
+    "XHGUI_PORT": "${port:http}",
+    "XHGUI_SAVE_HANDLER": "pdo"
+  },
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "services": [{"name": "http", "port": 80}]
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "xhgui:0.23.7@sha256:f6cf0e13250c3ed2b4291143b2fe991f4ddecfdc128398139885451646869304", "image_context": "xhgui"}]
+    },
+    {
+      "name": "ddev",
+      "sources": [
+        {"path": "xhgui-start", "dest": "opt/ddev/xhgui-start"},
+        {"path": "xhgui-health", "dest": "healthcheck.sh"}
+      ]
+    }
+  ]
+}

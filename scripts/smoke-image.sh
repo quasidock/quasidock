@@ -11,6 +11,7 @@ id=${key%%:*}
 case $id in
 elasticsearch|opensearch) exec bash "$root/tests/search-engines.sh" smoke "$id" "$image" ;;
 mailpit) exec bash "$root/tests/mailpit.sh" "$image" ;;
+xhgui) exec bash "$root/tests/xhgui.sh" "$image" ;;
 traefik) exec bash "$root/tests/traefik.sh" "$image" ;;
 esac
 # Always run away from the checkout: low-integrity cwd grants belong to scratch.

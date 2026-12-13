@@ -2,7 +2,7 @@
 
 The Windows recipes target stock DDEV v1.25.5 and its Drupal 11 profile with PHP 8.4 FPM, NGINX, Composer 2, and MariaDB 11.8. Traefik serves project hostnames over HTTP and HTTPS on loopback. The DDEV SSH agent shares keys with the project's web container. Use an NTFS workspace and an isolated QuasiDock store.
 
-Build QuasiDock and the five DDEV images with `task ddev:images`. The web target uses the PHP base built by the same Bake invocation, with JPEG and WebP support for Drupal image styles. For an existing build, run this from the repository root.
+Build QuasiDock and the six DDEV images with `task ddev:images`. Bake also builds the PHP-FPM base for the web server and the standalone XHGui base for the profiler dashboard. For an existing QuasiDock executable, run this from the repository root.
 
 ```powershell
 .\out\bin\quasidock.exe buildx bake -f recipes/ddev/docker-bake.hcl
@@ -22,7 +22,7 @@ The test compares DDEV image digests from two clean stores. It exports the PHP b
 
 1. Copy the [project Compose override](../tests/ddev/project/.ddev/docker-compose.quasidock.yaml) and [SSH socket override](../tests/ddev/project/.ddev/docker-compose.ssh-agent.quasidock.yaml) to the project's `.ddev` directory. Set `performance_mode: none`, `php_version: "8.4"`, `webserver_type: nginx-fpm`, and MariaDB version `"11.8"`. DDEV can assign the host web and database ports automatically.
 2. Start `quasidock serve -H npipe:////./pipe/quasidock_ddev` in its own terminal. In a second terminal using the same `QUASIDOCK_HOME`, set `DOCKER_HOST` to that pipe URL and use a separate `DDEV_XDG_CONFIG_HOME`.
-3. Copy the [router override](../recipes/ddev/router-compose.quasidock.yaml) and [agent override](../recipes/ddev/ssh-auth-compose.quasidock.yaml) to the global DDEV directory under `DDEV_XDG_CONFIG_HOME/ddev`. Run `ddev config --xhprof-mode=prepend`. If Buildx is missing, run `ddev config global --docker-buildx-version=0.38.1` so DDEV can install it.
+3. Copy the [router override](../recipes/ddev/router-compose.quasidock.yaml) and [agent override](../recipes/ddev/ssh-auth-compose.quasidock.yaml) to the global DDEV directory under `DDEV_XDG_CONFIG_HOME/ddev`. If Buildx is missing, run `ddev config global --docker-buildx-version=0.38.1` so DDEV can install it.
 4. Set up local CA trust with the bundled `mkcert -install`. Run `ddev start` and open the reported project URL. Run `ddev auth ssh -f <private-key-path>` to load a key and `ddev exec ssh-add -l` to list loaded identities. `ddev poweroff` stops the shared services and clears the agent's identities.
 
 The Compose override links each web container to its project's MariaDB container. The web image routes PDO MySQL, mysqli, and the `mysql`, `mariadb`, `mysqldump`, and `mariadb-dump` commands to the linked database for `db:3306`. Drupal and Drush can both use DDEV's generated database settings.
@@ -54,3 +54,19 @@ Use a fresh database volume and a logical SQL dump when moving data from a Linux
 The project override mounts `.ddev` at `/mnt/ddev_config` in the database container so `ddev snapshot` and the automatic snapshot from `ddev delete` can write to `.ddev/db_snapshots`. For an existing project, update its override and run `ddev restart` to apply the mount.
 
 DDEV v1.25.5 can print a warning from its post-start transaction-isolation command. The image starts MariaDB in `READ COMMITTED` mode, and the smoke test verifies the effective mode over SQL.
+
+## Profile PHP with XHGui
+
+DDEV v1.25.5 includes the XHGui service. For an existing project, rebuild the images, refresh the project Compose override and run `ddev config --xhprof-mode=xhgui` followed by `ddev restart` to replace the previous prepend configuration. For direct access without the router, set `host_xhgui_port` in `.ddev/config.yaml` to a free port unique to the project before starting it.
+
+```powershell
+ddev xhgui on
+ddev xhgui status
+ddev launch
+ddev xhgui
+ddev xhgui off
+```
+
+Visit the pages you want to measure after enabling profiling. The `ddev xhgui` command opens the dashboard. Turning profiling off stops collection and leaves saved profiles available. DDEV stores the profiles in the project's `xhgui` MariaDB database. A project-specific volume shares the current loopback upload port and token with the web container. Keep the dashboard local because profiles can include URLs and query parameters.
+
+The smoke test checks the on/off commands, a real PHP-FPM profile with timing and memory data, the run detail page, persistence after restart and isolation between projects.

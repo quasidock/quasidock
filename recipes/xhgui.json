@@ -1,0 +1,95 @@
+{
+  "id": "xhgui",
+  "version": "0.23.7",
+  "name": "XHGui",
+  "summary": "Browse PHP profiling data with SQLite or MySQL storage",
+  "homepage": "https://github.com/perftools/xhgui",
+  "license": "MIT",
+  "rootfs": "msys2",
+  "entrypoint": ["/usr/local/bin/php", "/opt/serve.php"],
+  "path": ["usr/local/bin", "usr/bin"],
+  "env": {
+    "XHGUI_LISTEN": "127.0.0.1:${listen:http}",
+    "XHGUI_URL": "http://127.0.0.1:${port:http}/",
+    "XHGUI_SAVE_HANDLER": "pdo",
+    "XHGUI_PDO_DSN": "sqlite:/var/lib/xhgui/xhgui.sqlite",
+    "SSL_CERT_FILE": "${roots}"
+  },
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "services": [{"name": "http", "port": 8143}]
+  },
+  "builds": [
+    {
+      "name": "vendor",
+      "rootfs": "msys2",
+      "stages": [
+        {
+          "name": "base",
+          "sources": [{"image": "composer:2@sha256:a36e099a303650a9591847a1609758e19fad001a438a4765649834156a6f0031"}]
+        },
+        {
+          "name": "xhgui",
+          "shell": "msys2",
+          "env": {"SSL_CERT_FILE": "${roots}"},
+          "sources": [
+            {
+              "url": "https://github.com/perftools/xhgui/archive/refs/tags/0.23.7.tar.gz",
+              "sha256": "cac57a078e81cdc0ac7051ce22e66f2851d49f75d21ff7abb5932a488f8edced",
+              "strip": 1
+            }
+          ],
+          "vendor": {
+            "commands": ["composer install --no-dev --no-scripts --no-interaction --no-ansi --prefer-dist"],
+            "dir": "vendor",
+            "sha256": "7acfc87dfbf264b6e50f28d4b0b5b0ef93b3e7033bba66f9ca3b2163e0f105c7"
+          },
+          "build": [
+            "mkdir -p /opt/xhgui",
+            "cp -r src templates webroot vendor /opt/xhgui/"
+          ]
+        }
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "php:8.4-cli@sha256:31108aae3cf6d7c0b7ad3fb056200708beb092cfe2ff16d5df3370173f4d2b5a"}]
+    },
+    {
+      "name": "mysql",
+      "sources": [
+        {
+          "url": "https://www.php.net/distributions/php-8.4.28.tar.xz",
+          "sha256": "0c8ec360e5dd8154f270b2fd50cd44ecc824e6ee39c85f911312b80d4daecd72",
+          "type": "file",
+          "dest": "usr/src/php.tar.xz"
+        }
+      ],
+      "shell": "msys2",
+      "env": {
+        "PHP_INI_DIR": "/usr/local/etc/php",
+        "PHP_CFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+        "PHP_LDFLAGS": "-Wl,-O1"
+      },
+      "build": ["docker-php-ext-install -j\"$(nproc)\" pdo_mysql && php --ri pdo_mysql && php --ri pdo_sqlite"]
+    },
+    {
+      "name": "app",
+      "sources": [
+        {"build": {"name": "vendor", "paths": ["opt/xhgui"]}, "dest": "opt/xhgui/"},
+        {"path": "xhgui/config.php", "dest": "opt/xhgui/config/config.php"},
+        {"path": "xhgui/serve.php", "dest": "opt/serve.php"},
+        {"path": "xhgui/router.php", "dest": "opt/router.php"}
+      ],
+      "shell": "msys2",
+      "build": [
+        "mkdir -p /var/lib/xhgui",
+        "printf '%s\\n' 'post_max_size=100M' 'upload_max_filesize=100M' 'memory_limit=512M' 'display_errors=Off' 'log_errors=On' 'error_reporting=E_ALL & ~E_DEPRECATED' > /usr/local/etc/php/conf.d/xhgui.ini"
+      ]
+    }
+  ]
+}

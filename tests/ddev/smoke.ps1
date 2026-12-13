@@ -55,8 +55,8 @@ function Assert-CommandFails([string]$Pattern, [string]$Program, [string[]]$Argu
     }
 }
 
-function Invoke-Route([string]$Scheme, [string]$Hostname, [string]$Query = '', [switch]$Status) {
-    $port = if ($Scheme -eq 'https') { $routerHTTPS } else { $routerHTTP }
+function Invoke-Route([string]$Scheme, [string]$Hostname, [string]$Query = '', [switch]$Status, [int]$Port) {
+    if (!$Port) { $port = if ($Scheme -eq 'https') { $routerHTTPS } else { $routerHTTP } }
     $arguments = @('--noproxy', '*', '--silent', '--show-error', '--max-time', '10',
         '--resolve', "${Hostname}:${port}:127.0.0.1", "${Scheme}://${Hostname}:${port}/$Query")
     if ($Scheme -eq 'https') {
@@ -73,10 +73,79 @@ function Invoke-Route([string]$Scheme, [string]$Hostname, [string]$Query = '', [
     throw "Unexpected response from ${Scheme}://${Hostname}:${port}: $result"
 }
 
+function Get-ProfileIds([string]$Name) {
+    $sql = "SELECT id FROM xhgui.results WHERE url LIKE '%/profile.php?site=$Name' AND main_wt > 0 AND main_pmu > 0 AND profile LIKE '%quasidockProfileProbe%'"
+    Invoke-Checked $Quasidock @('exec', "ddev-$Name-db", 'mariadb', '-udb', '-pdb', '-BN', '-e', $sql)
+}
+
+function Assert-Profiling([string]$Name) {
+    $before = Invoke-Checked $Ddev @('xhgui', 'status') | Out-String
+    if ($before -notmatch 'XHProf is disabled') { throw "Expected profiling off initially. $before" }
+    Invoke-Checked $Ddev @('xhgui', 'on') | Out-Host
+    $status = Invoke-Checked $Ddev @('xhgui', 'status') | Out-String
+    if ($status -notmatch 'XHProf is enabled' -or $status -notmatch 'XHGui service is running') {
+        throw "DDEV did not enable profiling. $status"
+    }
+    $port = Get-ProjectHttpPort $Name
+    $url = "http://127.0.0.1:$port/profile.php?site=$Name"
+    if ((Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 10).Content.Trim() -cne $Name) {
+        throw 'Profiling changed the application response'
+    }
+    # The profiler finishes the FastCGI response before uploading.
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $ids = @(Get-ProfileIds $Name)
+        if ($ids.Count) { break }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($ids.Count -ne 1 -or $ids[0] -notmatch '^[0-9a-f]{24}$') { throw "Missing or duplicate profile for $Name" }
+
+    $binding = @(Invoke-Checked $Quasidock @('port', "ddev-$Name-xhgui", '80'))[0]
+    if ($binding -notmatch '^127\.0\.0\.1:\d+$') { throw "Invalid XHGui binding $binding" }
+    $detail = Invoke-WebRequest -UseBasicParsing -Uri "http://$binding/run/view?id=$($ids[0])" -TimeoutSec 10
+    if ($detail.Content -notmatch 'quasidockProfileProbe') { throw 'XHGui did not render the recorded function' }
+    if ($DirectOnly) {
+        if ($status -notmatch ":${directXHGuiPort}\b") { throw "Wrong direct XHGui URL. $status" }
+        $page = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$directXHGuiPort/" -TimeoutSec 10
+        if (!$page.Content.Contains($ids[0])) { throw 'Missing profile at the direct XHGui URL' }
+    } else {
+        foreach ($scheme in 'http', 'https') {
+            $routePort = if ($scheme -eq 'https') { $xhguiHTTPS } else { $xhguiHTTP }
+            $page = Invoke-Route $scheme "$Name.ddev.site" -Port $routePort
+            if (!$page.Contains($ids[0])) { throw "Missing profile on XHGui $scheme route" }
+        }
+    }
+    Invoke-Checked $Ddev @('xhgui', 'off') | Out-Host
+    if ((Invoke-Checked $Ddev @('xhgui', 'status') | Out-String) -notmatch 'XHProf is disabled') {
+        throw 'XHProf stayed enabled'
+    }
+    $null = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 10
+    if (@(Get-ProfileIds $Name).Count -ne 1) { throw 'Profiling continued after xhgui off' }
+}
+
+function Assert-StandaloneMySQL {
+    # Read the same profile with the published recipe and an explicit PDO DSN.
+    $db = Invoke-Checked $Quasidock @('port', "ddev-$site-db", '3306')
+    if ($db -notmatch '^127\.0\.0\.1:(\d+)$') { throw "Invalid MariaDB binding $db" }
+    $dsn = "mysql:host=127.0.0.1;port=$($Matches[1]);dbname=xhgui"
+    $viewer = "$site-standalone"
+    Invoke-Checked $Quasidock @('run', '-d', '--name', $viewer, '-p', 'http', '-e', "XHGUI_PDO_DSN=$dsn",
+        '-e', 'XHGUI_PDO_USER=db', '-e', 'XHGUI_PDO_PASS=db', '--entrypoint=xhgui', 'xhgui:0.23.7', '--no-browser')
+    try {
+        $binding = @(Invoke-Checked $Quasidock @('port', $viewer, 'http'))[0]
+        $id = Get-ProfileIds $site
+        $page = Invoke-Checked curl.exe @('--noproxy', '*', '-fsS', '--retry', '5', '--retry-connrefused',
+            '--max-time', '10', "http://$binding/") | Out-String
+        if (!$page.Contains($id)) { throw 'Standalone XHGui did not read the MariaDB profile' }
+    } finally {
+        Invoke-Checked $Quasidock @('rm', '-f', $viewer)
+    }
+}
+
 $server = $null
 $project = Join-Path $runtime 'project'
 $images = @('ddev/ddev-utilities:latest', 'ddev/ddev-dbserver-mariadb-11.8:v1.25.5', 'ddev/ddev-webserver:v1.25.5',
-    'ddev/ddev-ssh-agent:v1.25.5', 'ddev/ddev-traefik-router:v1.25.5')
+    'ddev/ddev-ssh-agent:v1.25.5', 'ddev/ddev-traefik-router:v1.25.5', 'ddev/ddev-xhgui:v1.25.5', 'xhgui:0.23.7')
 $saved = @{}
 foreach ($name in 'QUASIDOCK_HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DDEV_XDG_CONFIG_HOME', 'DDEV_NONINTERACTIVE', 'CAROOT', 'PATH') {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -124,14 +193,18 @@ try {
     $globalConfig = @'
 docker_buildx_version: "0.38.1"
 instrumentation_opt_in: false
-xhprof_mode: prepend
+xhprof_mode: xhgui
 '@
     if ($DirectOnly) {
+        $listener = New-LoopbackListener
+        $directXHGuiPort = $listener.LocalEndpoint.Port
+        $listener.Stop()
         $globalConfig += "`nomit_containers: [ddev-router, ddev-ssh-agent]"
     } else {
-        $routerPorts = @((New-LoopbackListener), (New-LoopbackListener), (New-LoopbackListener))
-        $routerHTTP, $routerHTTPS, $monitor = $routerPorts | ForEach-Object { $_.LocalEndpoint.Port }
+        $routerPorts = @(1..5 | ForEach-Object { New-LoopbackListener })
+        $routerHTTP, $routerHTTPS, $monitor, $xhguiHTTP, $xhguiHTTPS = $routerPorts | ForEach-Object { $_.LocalEndpoint.Port }
         $routerPorts | ForEach-Object { $_.Stop() }
+        $globalConfig += "`nxhgui_http_port: `"$xhguiHTTP`"`nxhgui_https_port: `"$xhguiHTTPS`""
         $globalConfig += "`nrouter_http_port: `"$routerHTTP`"`nrouter_https_port: `"$routerHTTPS`"`ntraefik_monitor_port: `"$monitor`""
         Copy-Item "$repo/recipes/ddev/router-compose.quasidock.yaml", "$repo/recipes/ddev/ssh-auth-compose.quasidock.yaml" $configDir
         $env:CAROOT = Join-Path $runtime 'ca'
@@ -151,6 +224,7 @@ xhprof_mode: prepend
     if ($DirectOnly) { Remove-Item -LiteralPath "$project/.ddev/docker-compose.ssh-agent.quasidock.yaml" }
     $config = Join-Path $project '.ddev/config.yaml'
     (Get-Content -Raw $config).Replace('name: quasidock-ddev', "name: $site") | Set-Content -Encoding ascii $config
+    if ($DirectOnly) { Add-Content -Encoding ascii $config "host_xhgui_port: `"$directXHGuiPort`"" }
     # DDEV opens this project image name for its build-log diagnostic.
     Invoke-Checked $Quasidock @('tag', 'ddev/ddev-webserver:v1.25.5', "ddev/ddev-webserver:v1.25.5-$site-built")
 
@@ -190,6 +264,10 @@ xhprof_mode: prepend
 
     Invoke-Checked $Quasidock @('exec', "ddev-$site-db", '/opt/ddev/bin/mariadb', '-uroot', '-proot', '--batch', '-eSELECT(1)')
     Assert-Row '?seed=1'
+    Assert-Profiling $site
+    Assert-StandaloneMySQL
+    Invoke-Checked $Ddev @('xhgui', 'on')
+    Invoke-Checked $Ddev @('xhgui', 'off')
     Invoke-Checked $Ddev @('exec', 'bash', 'db-client.sh')
     $httpPort = Get-ProjectHttpPort $site
     $generatedImage = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$httpPort/image-style.php" -TimeoutSec 10
@@ -250,6 +328,12 @@ xhprof_mode: prepend
             Invoke-Checked $Ddev @('start', '-y')
             if ((Invoke-Route 'https' "$other.ddev.site" '?seed=1') -cne $other) { throw 'The second project reached the wrong database or web service' }
             Invoke-Checked $Ddev @('exec', 'bash', 'db-client.sh')
+            Assert-Profiling $other
+            if (@(Get-ProfileIds $site).Count -ne 1) { throw 'The first project lost its profile' }
+            $sql = "SELECT COUNT(*) FROM xhgui.results WHERE url LIKE '%site=$site'"
+            if ((Invoke-Checked $Quasidock @('exec', "ddev-$other-db", 'mariadb', '-udb', '-pdb', '-BN', '-e', $sql)) -ne '0') {
+                throw 'The second project contains the first project profile'
+            }
             Invoke-Checked $Ddev @('stop')
         } finally {
             Pop-Location
@@ -259,6 +343,7 @@ xhprof_mode: prepend
     }
     Invoke-Checked $Ddev @('restart', '-y')
     Assert-Row
+    if (@(Get-ProfileIds $site).Count -ne 1) { throw 'DDEV restart lost the saved profile' }
     if (!$DirectOnly) {
         Invoke-Checked $Ddev @('poweroff')
         Invoke-Checked $Ddev @('start', '-y')
@@ -297,6 +382,8 @@ xhprof_mode: prepend
         & {
             $ErrorActionPreference = 'Continue'
             & $Quasidock logs --tail 50 "ddev-$site-db" 2>&1 | Out-Host
+            & $Quasidock logs --tail 50 "ddev-$site-web" 2>&1 | Out-Host
+            & $Quasidock logs --tail 50 "ddev-$site-xhgui" 2>&1 | Out-Host
             if (!$DirectOnly) { & $Quasidock logs ddev-router 2>&1 | Out-Host }
         }
     }

@@ -1523,6 +1523,8 @@ All four streams build PHP from source on `msys2:devel`. They include `phpize`, 
 
 [Composer 2](../recipes/composer/2.json) extends 8.5 CLI. [Kanboard](../recipes/kanboard.json) installs its locked dependencies in a Composer build stage and runs on PHP CLI. It serves `http` on port 8471. Mount a volume at `/var/lib/kanboard` to preserve its SQLite database, uploads and plugins across container recreation.
 
+[XHGui](../recipes/xhgui.json) uses a pinned Composer vendor tree and PHP 8.4 CLI with PDO SQLite and MySQL. Its [DDEV derivative](../recipes/ddev/xhgui.json) uses the same application with a project-specific MariaDB connection. See the [standalone instructions](published-recipes.md#xhgui) and [DDEV setup](ddev.md#profile-php-with-xhgui).
+
 ### TeX Live
 
 Upstream `tlnet` replaces package `.tar.xz` archives in place as packages

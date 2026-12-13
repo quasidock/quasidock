@@ -54,8 +54,11 @@ http {
 }
 EOF
 
+mkdir -p /tmp/ddev-php
+rm -f /tmp/ddev-php/xhprof.ini
 php-fpm -O -R &
 php_pid=$!
+echo "$php_pid" > /tmp/ddev-php/fpm.pid
 /opt/nginx/libexec/nginx.exe -e stderr -p "$prefix/" -c "$runtime_win/nginx.conf" &
 nginx_pid=$!
 

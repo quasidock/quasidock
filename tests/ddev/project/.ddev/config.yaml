@@ -9,5 +9,5 @@ database:
 composer_version: "2"
 performance_mode: none
 xdebug_enabled: false
-xhprof_mode: prepend
+xhprof_mode: xhgui
 use_dns_when_possible: false

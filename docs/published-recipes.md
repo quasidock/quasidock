@@ -60,6 +60,7 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`php`](../recipes/php/tags.json) | `8.5.13`, `8.4.28` | `php` or `php-fpm` | MSYS2 CLI and FPM streams for both minors. `latest` selects 8.5 CLI. FPM exposes FastCGI on port 9000. |
 | [`composer`](../recipes/composer/2.json) | `2.11.3` | `composer` | Composer 2 with PHP 8.5 CLI |
 | [`kanboard`](../recipes/kanboard.json) | `1.2.57-1` | `php /opt/serve.php` | Kanboard on PHP CLI with service `http` on port 8471 |
+| [`xhgui`](../recipes/xhgui.json) | `0.23.7` | `php /opt/serve.php` | PHP profile viewer with service `http` on port 8143 |
 | [`java-sdk`](../recipes/java-sdk.json) | `25.0.5_8` | `bin/java.exe` (`javac` in `bin/`) | Eclipse Temurin OpenJDK 25 JDK (`soft` sandbox) |
 | [`java`](../recipes/java.json) | `25.0.5_8` | `bin/java.exe` | Eclipse Temurin OpenJDK 25 JRE |
 | [`maven`](../recipes/maven.json) | `3.10.0` | `${java}\bin\java.exe ... Launcher` | Apache Maven build tool (`from: java-sdk`, `soft` sandbox) |
@@ -156,6 +157,21 @@ Quote `-v 'pgdata:${data}'` in PowerShell so `${data}` is not expanded before
 To reuse Kanboard data, pass `-v kanboard-data:/var/lib/kanboard` when starting each container. See
 [networking.md](networking.md) and
 [README.md](../README.md#persistent-storage).
+
+### XHGui
+
+Build and start the standalone dashboard with a persistent SQLite database.
+
+```powershell
+quasidock build recipes/xhgui.json
+quasidock run --rm -v xhgui-data:/var/lib/xhgui xhgui
+```
+
+The browser opens at `http://127.0.0.1:8143/`. For a headless server use `quasidock run --rm -v xhgui-data:/var/lib/xhgui --entrypoint=xhgui xhgui --no-browser --listen=127.0.0.1:8143`. With `-p`, omit `--listen` so the server uses the allocated backend port.
+
+Configure your PHP profiler to POST JSON to `/run/import`. Set `XHGUI_UPLOAD_TOKEN` on the server and supply the same token in the profiler's upload settings to restrict imports. The dashboard itself has no login. Keep it on loopback and avoid collecting sensitive request data. PHP accepts request bodies up to 100 MiB.
+
+For MySQL or MariaDB, create a database and set `XHGUI_PDO_DSN` (for example `mysql:host=127.0.0.1;port=3306;dbname=xhgui;charset=utf8mb4`), `XHGUI_PDO_USER` and `XHGUI_PDO_PASS` with `-e`. The account must be able to create tables. See [DDEV profiling](ddev.md#profile-php-with-xhgui) for automatic setup with a DDEV project.
 
 ### Mailpit
 

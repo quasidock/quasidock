@@ -79,7 +79,7 @@ quasidock buildx bake --set app.tags=ghcr.io/example/app:v2 --push
 
 Targets run sequentially because Windows recipe builds exclusively mount `B:`.
 
-The [DDEV image group](ddev.md) uses Bake to build the web, database, utilities, SSH agent, and Traefik router images with pinned Windows dependencies.
+The [DDEV image group](ddev.md) builds the web, database, utilities, SSH agent, Traefik router and XHGui images with pinned Windows dependencies. To build just the standalone XHGui image and its DDEV derivative, run `quasidock buildx bake -f recipes/ddev/docker-bake.hcl ddev-xhgui`. The `ddev-xhgui` target takes the standalone image from `target:xhgui`.
 
 ## Out of Scope
 

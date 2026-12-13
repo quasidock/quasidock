@@ -340,6 +340,8 @@ rnote git https://github.com/flxzt/rnote v{version}
   https://github.com/flxzt/rnote/releases/download/v{version}/rnote-*.tar.xz
 kanboard git https://github.com/kanboard/kanboard v{version}
   https://github.com/kanboard/kanboard/archive/refs/tags/v{version}.tar.gz
+xhgui git https://github.com/perftools/xhgui {version}
+  https://github.com/perftools/xhgui/archive/refs/tags/{version}.tar.gz
 logisim-evolution git https://github.com/logisim-evolution/logisim-evolution v{version} series=1
   https://github.com/logisim-evolution/logisim-evolution/archive/refs/tags/v{version}.tar.gz
 scenebuilder git https://github.com/gluonhq/scenebuilder {version} series=1

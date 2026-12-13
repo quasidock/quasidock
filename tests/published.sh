@@ -348,6 +348,8 @@ for name in $published_recipes; do
 
     if [[ $stays_up_ids == *" $id "* ]]; then
         check "$key: runs, and is still running after ten seconds" stays_up "$id:$version"
+    elif [ "$id" = xhgui ]; then
+        check "$key: imports and persists profiles" env QUASIDOCK_HOME="$pull_store" QUASIDOCK="$quasidock" bash "$root/tests/xhgui.sh" "$id:$version"
     elif [[ $serves_ids == *" $id "* ]]; then
         check "$key: runs, and serves its login page" serves "$id:$version"
     else

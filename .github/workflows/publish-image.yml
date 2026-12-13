@@ -73,7 +73,7 @@ jobs:
           cat out/logs/build.log
           out/bin/quasidock-publish.exe record "$PUBLISH_RECIPE" "$recipe" out/reports >>"$GITHUB_OUTPUT"
       - name: Reproduce PHP family manifests in an independent store
-        if: startsWith(inputs.recipe, 'php/') || startsWith(inputs.recipe, 'composer/') || inputs.recipe == 'kanboard.json'
+        if: startsWith(inputs.recipe, 'php/') || startsWith(inputs.recipe, 'composer/') || inputs.recipe == 'kanboard.json' || inputs.recipe == 'xhgui.json'
         shell: bash
         env:
           EXPECTED: ${{ steps.build.outputs.digest }}

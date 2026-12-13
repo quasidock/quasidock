@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run against a store seeded with each published PHP stream, Composer and Kanboard.
+# Run against a store seeded with each published PHP stream, Composer, Kanboard and XHGui.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,6 +18,7 @@ cleanup() {
 trap cleanup EXIT
 cd "$work"
 if [ "${2:-}" != --kanboard-only ]; then
+    QUASIDOCK="$cli" bash "$root/tests/xhgui.sh"
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/tests/php/test-family.ps1")" -QuasidockExe "$(cygpath -w "$cli")" -StoreDir "$QUASIDOCK_HOME" -SkipBuild -SkipRebuildCheck
 fi
 "$cli" volume create "$volume" >/dev/null

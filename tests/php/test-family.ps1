@@ -315,7 +315,7 @@ try {
   if (-not $SkipBuild) {
     $paths = @('msys2/base.json', 'msys2/devel.json')
     $paths += @($phpTags.streams | ForEach-Object { 'php/' + $_.recipe })
-    $paths += @('composer/2.json', 'kanboard.json')
+    $paths += @('composer/2.json', 'kanboard.json', 'xhgui.json')
     foreach ($path in $paths) {
       $res = Invoke-QD @('build', "$repoRoot/recipes/$path")
       Assert-Ok "build $path" $res.ExitCode $res.Output
@@ -334,7 +334,7 @@ try {
   if (!$Stream -or $Stream -eq 'composer') { Test-Composer $composer.version }
 
   if (-not $SkipRebuildCheck) {
-    foreach ($rel in (@($phpTags.streams | ForEach-Object { 'php/' + $_.recipe }) + @('composer/2.json','kanboard.json'))) {
+    foreach ($rel in (@($phpTags.streams | ForEach-Object { 'php/' + $_.recipe }) + @('composer/2.json','kanboard.json','xhgui.json'))) {
       $path = "$repoRoot/recipes/$rel"
       $old = Invoke-QD @('build',$path)
       $new = Invoke-QD @('build','--rebuild',$path)

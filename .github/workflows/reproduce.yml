@@ -366,7 +366,7 @@ jobs:
           bash tests/seed-store.sh --build busybox node --pull \
             zig rust ripgrep bat go fzf traefik/3.8 zot oras skopeo cosign cmake zstd mingit python python-sdk \
             java-sdk java maven gradle pdfbox plantuml zls texlive gdal postgresql osm2pgsql perl msys2/base msys2/devel \
-            php/8.5/cli php/8.5/fpm php/8.4/cli php/8.4/fpm composer/2 kanboard nginx apache \
+            php/8.5/cli php/8.5/fpm php/8.4/cli php/8.4/fpm composer/2 kanboard xhgui nginx apache \
             mariadb/12.3/sdk mariadb/12.3/runtime mariadb/11.8/sdk mariadb/11.8/runtime \
             erlang rabbitmq elasticsearch opensearch 2>&1 | tee "$(cygpath -u "$LOG_DIR")/seed.txt"
 
@@ -374,7 +374,7 @@ jobs:
         shell: pwsh
         run: ./tests/dockerfile.ps1 -SeedStore "$env:RUNNER_TEMP\store" -SeedDownloads "$env:RUNNER_TEMP\store\cache\downloads"
 
-      - name: MSYS2 PHP family and Kanboard
+      - name: MSYS2 PHP family, Kanboard and XHGui
         shell: bash
         env:
           PHP_HOME: ${{ runner.temp }}\store

@@ -9,6 +9,7 @@
   "env": {
     "PHP_VERSION": "8.4.28",
     "PHP_INI_DIR": "/usr/local/etc/php",
+    "PHP_INI_SCAN_DIR": "/usr/local/etc/php/conf.d:/tmp/ddev-php",
     "COMPOSER_HOME": "/tmp/composer",
     "BASH_ENV": "/opt/ddev/web-bash-env",
     "PHP_FPM_LISTEN": "127.0.0.1:${listen:fastcgi}",
@@ -82,12 +83,19 @@
           "type": "file",
           "dest": "usr/src/php.tar.xz"
         },
-        {"path": "web-start", "dest": "opt/ddev/web-start"},
+        {
+          "url": "https://github.com/longxinH/xhprof/archive/refs/tags/v2.3.10.tar.gz",
+          "sha256": "beb402b416cc4571723963615f80c0b9a019103eeff8cca8e8f723c17b181556",
+          "strip": 1,
+          "dest": "usr/src/xhprof"
+        },
         {"path": "mysql", "dest": "opt/ddev/mysql"},
-        {"path": "web-bash", "dest": "opt/ddev/bin/bash"},
-        {"path": "web-bash-env", "dest": "opt/ddev/web-bash-env"},
-        {"path": "web-health", "dest": "opt/ddev/web-health"},
-        {"path": "health.php", "dest": "opt/ddev/health.php"}
+        {
+          "url": "https://github.com/perftools/php-profiler/archive/refs/tags/1.4.2.tar.gz",
+          "sha256": "8e527755441097094b1ad0c3be8034f157aed67939c2dc51bc3cc40447a38ede",
+          "strip": 1,
+          "dest": "opt/ddev/php-profiler"
+        }
       ],
       "shell": "msys2",
       "env": {
@@ -103,14 +111,24 @@
         "tar -xf /popt.tar.zst -C / usr/bin/msys-popt-0.dll usr/share/licenses/popt",
         "tar -xf /libxxhash.tar.zst -C / usr/bin/msys-xxhash-0.dll usr/share/licenses/libxxhash",
         "tar -xf /unzip.tar.zst -C / usr/bin/unzip.exe usr/share/licenses/unzip",
-        "docker-php-source extract && cp -r /opt/ddev/mysql /usr/src/php/ext/quasidock_ddev_mysql && docker-php-ext-install -j\"$(nproc)\" pdo_mysql mysqli quasidock_ddev_mysql && docker-php-source delete && php --ri pdo_mysql && php --ri mysqli && php --ri quasidock_ddev_mysql"
+        "docker-php-source extract && cp -r /opt/ddev/mysql /usr/src/php/ext/quasidock_ddev_mysql && mv /usr/src/xhprof/extension /usr/src/php/ext/xhprof",
+        "docker-php-ext-install -j\"$(nproc)\" xhprof pdo_mysql mysqli quasidock_ddev_mysql && docker-php-source delete && php --ri pdo_mysql && php --ri mysqli && php --ri quasidock_ddev_mysql",
+        "php --ri xhprof && rm /usr/local/etc/php/conf.d/docker-php-ext-xhprof.ini && rm -rf /usr/src/xhprof"
       ]
     },
     {
       "name": "database-clients",
       "sources": [
+        {"path": "web-start", "dest": "opt/ddev/web-start"},
+        {"path": "web-bash", "dest": "opt/ddev/bin/bash"},
+        {"path": "web-bash-env", "dest": "opt/ddev/web-bash-env"},
+        {"path": "web-health", "dest": "opt/ddev/web-health"},
+        {"path": "health.php", "dest": "opt/ddev/health.php"},
+        {"path": "web-xhprof", "dest": "opt/ddev/bin/enable_xhprof"},
+        {"path": "web-xhprof", "dest": "opt/ddev/bin/disable_xhprof"},
+        {"path": "collector.php", "dest": "opt/ddev/collector.php"},
         {
-          "image": "ddev-dbserver-mariadb-11.8:1.25.5@sha256:851bee8390b3c4adca2b95f2aca60f14d83ab0e9ec876e7bc0655394e445d7ae",
+          "image": "ddev-dbserver-mariadb-11.8:1.25.5@sha256:ed33d177705bb1d0b17a13fa054c46a76926b9f656955f77f1697655d9d7f6e3",
           "image_context": "db",
           "image_paths": [
             "opt/mariadb/bin/mariadb.exe",
