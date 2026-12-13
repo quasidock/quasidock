@@ -39,11 +39,17 @@ For a newly configured DDEV project, run the scaffold command before adding proj
 ddev composer create-project drupal/recommended-project:^11
 ```
 
-To install the Umami demo into a fresh project database, add Drush to the project and run the installer from the project root. Give the install command a higher PHP memory limit for importing the demo content.
+To install the Umami demo into a fresh project database, add Drush to the project and run the installer from the project root. The QuasiDock DDEV web image gives PHP a 1 GiB memory limit for the demo content import.
 
 ```powershell
 ddev composer require drush/drush
 ddev drush --version
+ddev drush site:install demo_umami --account-name=admin --account-pass=admin -y
+```
+
+If an older web image reports a 128 MiB limit, rebuild the DDEV images and run `ddev restart`. To install before rebuilding, set the limit for this invocation.
+
+```powershell
 ddev exec php -d memory_limit=1024M vendor/bin/drush.php site:install demo_umami --account-name=admin --account-pass=admin -y
 ```
 

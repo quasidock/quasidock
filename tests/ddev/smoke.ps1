@@ -243,9 +243,14 @@ xhprof_mode: xhgui
     # Exercise DDEV's stock Drush command without downloading Drupal or Drush.
     $composerBin = Join-Path $project 'vendor/bin'
     New-Item -ItemType Directory -Path $composerBin -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $composerBin 'drush'), "#!/usr/bin/sh`nprintf '%s\n' composer-drush`n")
-    if ((Invoke-Checked $Ddev @('drush', '--version')) -cne 'composer-drush') {
-        throw 'DDEV did not find Drush in the project Composer bin directory'
+    $drush = @'
+#!/usr/bin/env php
+<?php
+echo 'composer-drush ', ini_get('memory_limit'), PHP_EOL;
+'@
+    [IO.File]::WriteAllText((Join-Path $composerBin 'drush'), ($drush -replace "`r`n", "`n"))
+    if ((Invoke-Checked $Ddev @('drush', '--version')) -cne 'composer-drush 1024M') {
+        throw 'DDEV did not run the project Drush command with the expected PHP memory limit'
     }
 
     $null = Invoke-Checked $Ddev @('exec', 'unzip', '-v')

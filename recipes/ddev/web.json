@@ -119,6 +119,7 @@
     {
       "name": "database-clients",
       "sources": [
+        {"path": "web.ini", "dest": "usr/local/etc/php/conf.d/99-ddev.ini"},
         {"path": "web-start", "dest": "opt/ddev/web-start"},
         {"path": "web-bash", "dest": "opt/ddev/bin/bash"},
         {"path": "web-bash-env", "dest": "opt/ddev/web-bash-env"},
