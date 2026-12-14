@@ -1,0 +1,8 @@
+#!/usr/bin/sh
+set -eu
+caroot="${CAROOT:-/mnt/ddev-global-cache/mkcert}"
+case "$caroot" in
+    /*) caroot=$(cygpath -w "$caroot") ;;
+esac
+export CAROOT="$caroot"
+exec /opt/mkcert/mkcert.exe "$@"

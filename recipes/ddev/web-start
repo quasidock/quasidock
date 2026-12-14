@@ -11,8 +11,8 @@ if [[ "$docroot" == *['$";']* || "$root" == *['$";']* || "$runtime_win" == *['$"
     echo 'Unsupported character in the DDEV web path' >&2
     exit 1
 fi
-if [[ ! "$DDEV_HTTP_PORT" =~ ^[0-9]+$ || ! "$PHP_FPM_LISTEN" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
-    echo 'Expected a numeric HTTP port and a loopback FastCGI listener' >&2
+if [[ ! "$DDEV_HTTP_PORT" =~ ^[0-9]+$ || ! "$PHP_FPM_LISTEN" =~ ^127\.0\.0\.1:[0-9]+$ || ! "$MP_SMTP_BIND_ADDR" =~ ^127\.0\.0\.1:[0-9]+$ || ! "$MP_UI_BIND_ADDR" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+    echo 'Expected numeric HTTP port and loopback FastCGI/Mailpit listeners' >&2
     exit 1
 fi
 
@@ -61,12 +61,14 @@ php_pid=$!
 echo "$php_pid" > /tmp/ddev-php/fpm.pid
 /opt/nginx/libexec/nginx.exe -e stderr -p "$prefix/" -c "$runtime_win/nginx.conf" &
 nginx_pid=$!
+/usr/local/bin/mailpit &
+mailpit_pid=$!
 
 cleanup() {
-    kill "$nginx_pid" "$php_pid" 2>/dev/null || :
-    wait "$nginx_pid" "$php_pid" 2>/dev/null || :
+    kill "$mailpit_pid" "$nginx_pid" "$php_pid" 2>/dev/null || :
+    wait "$mailpit_pid" "$nginx_pid" "$php_pid" 2>/dev/null || :
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
-wait -n "$php_pid" "$nginx_pid"
+wait -n "$php_pid" "$nginx_pid" "$mailpit_pid"

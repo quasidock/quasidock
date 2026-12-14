@@ -1,0 +1,35 @@
+{
+  "id": "yq",
+  "version": "4.55.1",
+  "name": "yq",
+  "summary": "Portable command-line YAML, JSON, XML, CSV, TOML, and properties processor",
+  "homepage": "https://mikefarah.gitbook.io/yq/",
+  "license": "MIT",
+  "entrypoint": "yq.exe",
+  "permissions": {
+    "filesystem": ["cwd:ro"]
+  },
+  "sdk": {
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc"
+  },
+  "stages": [
+    {
+      "name": "yq",
+      "sources": [
+        { "url": "https://proxy.golang.org/github.com/mikefarah/yq/v4/@v/v4.55.1.zip", "sha256": "d7a48a975f9c515c81d5b5300032b2ce7ac98408f050855cf923d4fc4a4bda91", "strip": 4 }
+      ],
+      "shell": "cmd",
+      "env": { "CGO_ENABLED": "0" },
+      "vendor": {
+        "commands": ["go mod vendor"],
+        "dir": "vendor",
+        "sha256": "8910d63667d764ea49f8afbc4a2383202e0d6717b11f51800769103fc89172f4"
+      },
+      "build": [
+        "go build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w\" -o \"%PREFIX%\\yq.exe\" .",
+        "copy LICENSE \"%PREFIX%\\LICENSE\"",
+        "copy README.md \"%PREFIX%\\README.md\""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+set -eu
+
+if [[ -n "${PGPASSFILE:-}" && "${PGPASSFILE}" == /* ]]; then
+    PGPASSFILE=$(cygpath -w "$PGPASSFILE")
+    export PGPASSFILE
+fi
+
+args=("$@")
+host="${PGHOST:-}"
+port="${PGPORT:-5432}"
+for ((i=0; i<${#args[@]}; i++)); do
+    case ${args[i]} in
+        --host=*) host=${args[i]#*=} ;;
+        -h?*) host=${args[i]#-h} ;;
+        --host|-h) host=${args[++i]-} ;;
+        --port=*) port=${args[i]#*=} ;;
+        -p?*) port=${args[i]#-p} ;;
+        --port|-p) port=${args[++i]-} ;;
+        --) break ;;
+    esac
+done
+
+linked_port=${DB_PORT_5432_TCP_PORT:-}
+if [[ $host == db && $port == 5432 && $linked_port =~ ^[1-9][0-9]{0,4}$ && $linked_port -le 65535 ]]; then
+    export PGHOST=127.0.0.1
+    export PGPORT="$linked_port"
+    args=(--host=127.0.0.1 --port="$linked_port" "${args[@]}")
+fi
+
+exec "/opt/postgresql/bin/${0##*/}.exe" "${args[@]}"

@@ -2,7 +2,7 @@
 
 The Windows recipes target stock DDEV v1.25.5 and its Drupal 11 profile with PHP 8.4 FPM, NGINX, Composer 2, and MariaDB 11.8. Traefik serves project hostnames over HTTP and HTTPS on loopback. The DDEV SSH agent shares keys with the project's web container. Use an NTFS workspace and an isolated QuasiDock store.
 
-Build QuasiDock and the six DDEV images with `task ddev:images`. Bake uses the pinned published `php:8.4-fpm`, `xhgui:0.23.7`, `mariadb:11.8`, `traefik:3.8`, and `go:1.27.3` images by default, and still defines optional `php-fpm` and `xhgui` targets for local overrides (`--set web.contexts.php=target:php-fpm` or `--set ddev-xhgui.contexts.xhgui=target:xhgui`). For an existing QuasiDock executable, run this from the repository root.
+Build QuasiDock and the six DDEV images with `task ddev:images`. Bake uses the pinned published `php:8.4-fpm`, `xhgui:0.23.7`, `mariadb:11.8`, `traefik:3.8`, `mailpit:1.34.0`, `node:24.22.2`, `sqlite:3.53.4`, `postgresql:18.6`, `python:3.14.10`, `ghostscript:10.08.0`, and `go:1.27.3` images by default, builds `yq:4.55.1` and `mkcert:1.4.4` via local targets (`--set web.contexts.yq=target:yq --set web.contexts.mkcert=target:mkcert` by default in Bake), and still defines optional `php-fpm`, `xhgui`, and `mailpit` targets for local overrides. For an existing QuasiDock executable, run this from the repository root.
 
 ```powershell
 .\out\bin\quasidock.exe buildx bake -f recipes/ddev/docker-bake.hcl
@@ -76,3 +76,11 @@ ddev xhgui off
 Visit the pages you want to measure after enabling profiling. The `ddev xhgui` command opens the dashboard. Turning profiling off stops collection and leaves saved profiles available. DDEV stores the profiles in the project's `xhgui` MariaDB database. A project-specific volume shares the current loopback upload port and token with the web container. Keep the dashboard local because profiles can include URLs and query parameters.
 
 The smoke test checks the on/off commands, a real PHP-FPM profile with timing and memory data, the run detail page, persistence after restart and isolation between projects.
+
+## Capture email with Mailpit and bundled web tools
+
+`ddev/ddev-webserver:v1.25.5` runs Mailpit alongside PHP-FPM and NGINX and configures PHP `sendmail_path` through `/opt/ddev/bin/sendmail`. Each web container binds Mailpit's SMTP listener to a container-private loopback port (`io.quasidock.private-listener.smtp`) and publishes Mailpit's web inbox on container port `8025` so multiple projects can run concurrently without SMTP port collisions.
+
+Ensure your project's Compose override publishes container port `8025` and includes `${DDEV_MAILPIT_PORT}:8025` / `${DDEV_MAILPIT_HTTPS_PORT}:8025` in `HTTP_EXPOSE` / `HTTPS_EXPOSE` (as in [the test Compose override](../tests/ddev/project/.ddev/docker-compose.quasidock.yaml)), then open the inbox with `ddev mailpit` or `ddev launch -m`.
+
+The web container also bundles `phive`, `yq`, `jq`, `mkcert`, `git`, `zip`, `node`/`npm`/`npx`/`yarn`/`gulp`, `sqlite3`, PostgreSQL clients (`psql`, `pg_dump`, `pg_dumpall`, `pg_restore`, `pg_isready`), `python`/`python3`, and Ghostscript (`gs`).

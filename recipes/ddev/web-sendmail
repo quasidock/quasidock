@@ -1,0 +1,2 @@
+#!/usr/bin/sh
+exec /usr/local/bin/mailpit sendmail -t --smtp-addr "${MP_SMTP_BIND_ADDR:-127.0.0.1:1025}" "$@"

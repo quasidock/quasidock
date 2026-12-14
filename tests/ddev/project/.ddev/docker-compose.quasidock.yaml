@@ -10,14 +10,15 @@ services:
       - db
     ports: !override
       - "127.0.0.1:${DDEV_HOST_HTTP_PORT}:80"
+      - "127.0.0.1::8025"
     volumes: !override
       - ../:/var/www/html
       - ./:/mnt/ddev_config
       - xhgui-runtime:/run/xhgui
       - ddev-global-cache:/mnt/ddev-global-cache
     environment:
-      HTTP_EXPOSE: "${DDEV_ROUTER_HTTP_PORT}:80"
-      HTTPS_EXPOSE: "${DDEV_ROUTER_HTTPS_PORT}:80"
+      HTTP_EXPOSE: "${DDEV_ROUTER_HTTP_PORT}:80,${DDEV_MAILPIT_PORT}:8025"
+      HTTPS_EXPOSE: "${DDEV_ROUTER_HTTPS_PORT}:80,${DDEV_MAILPIT_HTTPS_PORT}:8025"
     healthcheck:
       test: [CMD, /opt/ddev/web-health]
   db:

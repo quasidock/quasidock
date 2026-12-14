@@ -1,0 +1,2 @@
+#!/usr/bin/sh
+exec /opt/ghostscript/bin/gswin64c.exe "$@"

@@ -14,13 +14,30 @@
     "BASH_ENV": "/opt/ddev/web-bash-env",
     "PHP_FPM_LISTEN": "127.0.0.1:${listen:fastcgi}",
     "DDEV_HTTP_PORT": "${listen:http}",
+    "MP_SMTP_BIND_ADDR": "127.0.0.1:${listen:smtp}",
+    "MH_SMTP_BIND_ADDR": "127.0.0.1:${listen:smtp}",
+    "MP_UI_BIND_ADDR": "127.0.0.1:${listen:mailpit}",
+    "MP_DISABLE_VERSION_CHECK": "true",
+    "CAROOT": "/mnt/ddev-global-cache/mkcert",
+    "PHIVE_HOME": "/tmp/phive",
+    "NODE_USE_SYSTEM_CA": "1",
+    "NODE_OPTIONS": "--preserve-symlinks --preserve-symlinks-main",
     "SSL_CERT_FILE": "${roots}"
   },
-  "labels": {"com.ddev.image-tag": "v1.25.5", "io.quasidock.private-listener.fastcgi": "true"},
+  "labels": {
+    "com.ddev.image-tag": "v1.25.5",
+    "io.quasidock.private-listener.fastcgi": "true",
+    "io.quasidock.private-listener.smtp": "true"
+  },
   "permissions": {
     "sandbox": "low",
     "network": true,
-    "services": [{"name": "http", "port": 80}, {"name": "fastcgi", "port": 19000}]
+    "services": [
+      {"name": "http", "port": 80},
+      {"name": "mailpit", "port": 8025},
+      {"name": "smtp", "port": 1025},
+      {"name": "fastcgi", "port": 19000}
+    ]
   },
   "builds": [
     {
@@ -52,7 +69,40 @@
             {
               "url": "https://repo.msys2.org/msys/x86_64/unzip-6.0-7-x86_64.pkg.tar.zst",
               "sha256": "24b1db2c9511a002f500666b8077262e9c0f3f7fccc2bf5ccefa02095ece16fd"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/zip-3.0-5-x86_64.pkg.tar.zst",
+              "sha256": "874e20bf625fbe577949444faf30ab9a725dbd4886ec9bff26459152da7f831c"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/jq-1.8.2-1-x86_64.pkg.tar.zst",
+              "sha256": "7098e1aaad9e714af62e0db9ffdd835d039a172c5759f879f19e2eb4d4f5b3ba"
             }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "gulp-cli",
+      "sdk": {
+        "node": "node:24.22.2@sha256:2a86a90b9beab4b7894fc1d0d76e015220c1c4243858a6118ad0066c772a07a8"
+      },
+      "stages": [
+        {
+          "name": "gulp-cli",
+          "sources": [
+            {"path": "gulp-cli"}
+          ],
+          "shell": "cmd",
+          "vendor": {
+            "commands": [
+              "call npm.cmd install --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund --package-lock=false"
+            ],
+            "dir": "node_modules",
+            "sha256": "a2f203f6cc2d36e4a86184b4dece75b85b4db8b5f5dd0b992ed489c2d74937d2"
+          },
+          "build": [
+            "xcopy /e /i /q node_modules \"%PREFIX%\\node_modules\""
           ]
         }
       ]
@@ -79,7 +129,12 @@
               "usr/bin/ssh-keygen.exe",
               "usr/bin/msys-*.dll",
               "usr/bin/rsync.exe",
-              "usr/bin/unzip.exe"
+              "usr/bin/unzip.exe",
+              "usr/bin/zip.exe",
+              "usr/bin/zipcloak.exe",
+              "usr/bin/zipnote.exe",
+              "usr/bin/zipsplit.exe",
+              "usr/bin/jq.exe"
             ]
           },
           "dest": "usr/bin/"
@@ -89,11 +144,54 @@
         {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/popt"]}, "dest": "usr/share/licenses/popt"},
         {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/libxxhash"]}, "dest": "usr/share/licenses/libxxhash"},
         {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/unzip"]}, "dest": "usr/share/licenses/unzip"},
+        {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/zip"]}, "dest": "usr/share/licenses/zip"},
+        {
+          "url": "https://repo.msys2.org/msys/x86_64/git-2.56.1-1-x86_64.pkg.tar.zst",
+          "sha256": "f3c1fbab8bbf24ba48d9145a9909ea4f2080dd95056c6b25485bc9a6f521104d",
+          "type": "file",
+          "dest": "var/cache/quasidock-pkgs/git-2.56.1-1-x86_64.pkg.tar.zst"
+        },
         {
           "url": "https://getcomposer.org/download/2.11.3/composer.phar",
           "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
           "type": "file",
           "dest": "usr/local/bin/composer"
+        },
+        {
+          "url": "https://github.com/phar-io/phive/releases/download/0.16.0/phive-0.16.0.phar",
+          "sha256": "1525f25afec4bcdc0aa8db7bb4b0063851332e916698daf90c747461642a42ed",
+          "type": "file",
+          "dest": "usr/local/bin/phive"
+        },
+        {
+          "image": "mailpit:1.34.0@sha256:14109137bdf12274c928705ad80aa1df6988aa8dac52dd619fb22efdfdf6c81d",
+          "image_context": "mailpit",
+          "image_paths": ["mailpit.exe"],
+          "dest": "usr/local/bin/"
+        },
+        {
+          "image": "mailpit:1.34.0@sha256:14109137bdf12274c928705ad80aa1df6988aa8dac52dd619fb22efdfdf6c81d",
+          "image_context": "mailpit",
+          "image_paths": ["LICENSE"],
+          "dest": "usr/share/licenses/mailpit/"
+        },
+        {
+          "image": "yq:4.55.1@sha256:2f6855c00e3a573d288998076e58ab09dd51a3b862afbcd445a320f68f86ff65",
+          "image_context": "yq",
+          "image_paths": ["yq.exe"],
+          "dest": "usr/local/bin/"
+        },
+        {
+          "image": "yq:4.55.1@sha256:2f6855c00e3a573d288998076e58ab09dd51a3b862afbcd445a320f68f86ff65",
+          "image_context": "yq",
+          "image_paths": ["LICENSE"],
+          "dest": "usr/share/licenses/yq/"
+        },
+        {
+          "image": "sqlite:3.53.4@sha256:9119412617c247d637744cc19eb4d71854a3f4d10fbeeacab9832eae1e71fb9d",
+          "image_context": "sqlite",
+          "image_paths": ["bin/sqlite3.exe"],
+          "dest": "usr/local/bin/"
         },
         {
           "url": "https://github.com/longxinH/xhprof/archive/refs/tags/v2.3.10.tar.gz",
@@ -136,6 +234,34 @@
         {"path": "web-xhprof", "dest": "opt/ddev/bin/enable_xhprof"},
         {"path": "web-xhprof", "dest": "opt/ddev/bin/disable_xhprof"},
         {"path": "collector.php", "dest": "opt/ddev/collector.php"},
+        {"path": "web-sendmail", "dest": "opt/ddev/bin/sendmail"},
+        {
+          "image": "mkcert:1.4.4@sha256:ee02efe620ec1ac7a625b59a980b4dca5c34839c5d51378ae15617cb6ba55612",
+          "image_context": "mkcert",
+          "image_paths": ["mkcert.exe", "LICENSE"],
+          "dest": "opt/mkcert/"
+        },
+        {"path": "web-mkcert", "dest": "opt/ddev/bin/mkcert"},
+        {
+          "image": "node:24.22.2@sha256:2a86a90b9beab4b7894fc1d0d76e015220c1c4243858a6118ad0066c772a07a8",
+          "image_context": "node",
+          "dest": "opt/node"
+        },
+        {
+          "url": "https://registry.npmjs.org/yarn/-/yarn-1.22.22.tgz",
+          "sha256": "c17d3797fb9a9115bf375e31bfd30058cac6bc9c3b8807a3d8cb2094794b51ca",
+          "strip": 1,
+          "dest": "opt/yarn"
+        },
+        {
+          "build": {"name": "gulp-cli", "paths": ["node_modules"]},
+          "dest": "opt/gulp-cli/node_modules/"
+        },
+        {"path": "web-node-tool", "dest": "opt/ddev/bin/node"},
+        {"path": "web-node-tool", "dest": "opt/ddev/bin/npm"},
+        {"path": "web-node-tool", "dest": "opt/ddev/bin/npx"},
+        {"path": "web-node-tool", "dest": "opt/ddev/bin/yarn"},
+        {"path": "web-node-tool", "dest": "opt/ddev/bin/gulp"},
         {
           "image": "mariadb:11.8@sha256:054157e867a9e2b18791f8efb035f008d8b79b621431181f308e19cde01c3465",
           "image_context": "mariadb",
@@ -152,7 +278,40 @@
         {"path": "web-db-client", "dest": "opt/ddev/bin/mysql"},
         {"path": "web-db-client", "dest": "opt/ddev/bin/mariadb"},
         {"path": "web-db-client", "dest": "opt/ddev/bin/mysqldump"},
-        {"path": "web-db-client", "dest": "opt/ddev/bin/mariadb-dump"}
+        {"path": "web-db-client", "dest": "opt/ddev/bin/mariadb-dump"},
+        {
+          "image": "postgresql:18.6@sha256:9bcf3f249546987afe68376b43df904763ee9a512371679e1c21d1158fd7e71f",
+          "image_context": "postgresql",
+          "image_paths": [
+            "bin/psql.exe",
+            "bin/pg_dump.exe",
+            "bin/pg_dumpall.exe",
+            "bin/pg_restore.exe",
+            "bin/pg_isready.exe",
+            "bin/libpq.dll",
+            "COPYRIGHT"
+          ],
+          "dest": "opt/postgresql/bin/"
+        },
+        {"path": "web-pg-client", "dest": "opt/ddev/bin/psql"},
+        {"path": "web-pg-client", "dest": "opt/ddev/bin/pg_dump"},
+        {"path": "web-pg-client", "dest": "opt/ddev/bin/pg_dumpall"},
+        {"path": "web-pg-client", "dest": "opt/ddev/bin/pg_restore"},
+        {"path": "web-pg-client", "dest": "opt/ddev/bin/pg_isready"},
+        {
+          "image": "python:3.14.10@sha256:3d18034b1becc9bb3b4a36fd212662db33015bbb510b3cf78fd3776d6e9fa274",
+          "image_context": "python",
+          "dest": "opt/python"
+        },
+        {"path": "web-python", "dest": "opt/ddev/bin/python"},
+        {"path": "web-python", "dest": "opt/ddev/bin/python3"},
+        {
+          "image": "ghostscript:10.08.0@sha256:54970c331bab95b9224e51bf1ed0857746030a7a7db01d4260aa946d19b5df74",
+          "image_context": "ghostscript",
+          "image_paths": ["bin/gswin64c.exe"],
+          "dest": "opt/ghostscript/bin/"
+        },
+        {"path": "web-gs", "dest": "opt/ddev/bin/gs"}
       ]
     }
   ]

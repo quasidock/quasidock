@@ -51,9 +51,40 @@ cp /usr/src/php/ext/mysqli/php_mysqli_structs.h /usr/src/php/ext/mysqli/mysqli_m
     /usr/local/include/php/ext/mysqli/
 
 docker-php-ext-enable pdo_mysql mysqli quasidock_ddev_mysql
+
+printf '[options]\nArchitecture = auto\nSigLevel = Never\n' > /tmp/pacman-offline.conf
+pacman --config /tmp/pacman-offline.conf -U -dd --noconfirm /var/cache/quasidock-pkgs/git-*.pkg.tar.zst
+for f in /usr/lib/git-core/git-*.exe /usr/lib/git-core/git.exe /usr/bin/git-*.exe; do
+    [ -f "$f" ] || continue
+    if [ "$f" -ef /usr/bin/git.exe ] || cmp -s "$f" /usr/bin/git.exe; then
+        base="${f%.exe}"
+        rm -f "$f"
+        if [ "${base##*/}" = "git" ]; then
+            printf '#!/bin/sh\nexec /usr/bin/git "$@"\n' > "$base"
+        else
+            sub="${base##*/git-}"
+            printf '#!/bin/sh\nexec /usr/bin/git "%s" "$@"\n' "$sub" > "$base"
+        fi
+        chmod +x "$base"
+    fi
+done
+rm -rf /var/cache/quasidock-pkgs /var/cache/pacman/pkg/* /var/log/pacman.log /tmp/pacman-offline.conf
+for desc in /var/lib/pacman/local/*/desc; do
+    [ -f "$desc" ] && sed -i '/^%INSTALLDATE%$/{n;s/^[0-9][0-9]*$/315532800/;}' "$desc"
+done
+
+chmod +x /usr/local/bin/composer /usr/local/bin/phive /usr/local/bin/mailpit
+
 rm -rf /usr/src/php /usr/src/xhprof /usr/src/build-web-extensions.sh
 
 php --ri pdo_mysql
 php --ri mysqli
 php --ri quasidock_ddev_mysql
 php -d extension=xhprof --ri xhprof
+git --version
+PHIVE_HOME=/tmp/phive phive --version
+jq --version
+zip -v >/dev/null
+yq --version
+mailpit version --no-release-check
+sqlite3 --version

@@ -1,6 +1,6 @@
 # Published recipes
 
-Seventy-eight recipes in [recipes/](../recipes) are registered for publication as
+Eighty-eight recipes in [recipes/](../recipes) are registered for publication as
 OCI images in `ghcr.io/quasidock/quasidock`, listed in dependency order in
 [published-recipes.txt](../scripts/published-recipes.txt). `quasidock search`
 queries the published catalog, and `quasidock run --rm <id>` pulls an image on
@@ -27,6 +27,8 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`golangci-lint`](../recipes/golangci-lint.json) | `2.15.0` | `golangci-lint.exe` | Go linters built from source (`from: go`, persistent caches, `soft` sandbox); registered for publication |
 | [`fzf`](../recipes/fzf.json) | `0.74.5` | `fzf.exe` | Command-line fuzzy finder |
 | [`mailpit`](../recipes/mailpit.json) | `1.34.0` | `mailpit.exe` | SMTP capture server with a web inbox and API (`smtp` on `1025`, `http` on `8025`) |
+| [`yq`](../recipes/yq.json) | `4.55.1` | `yq.exe` | Portable command-line YAML, JSON, XML, CSV, TOML, and properties processor |
+| [`mkcert`](../recipes/mkcert.json) | `1.4.4` | `mkcert.exe` | Zero-config tool to make locally trusted development certificates |
 | [`traefik:3.8`](../recipes/traefik/3.8.json) | `3.8.0` | `traefik.exe` | [Reverse proxy with container discovery](traefik.md) (`http` on `8080`, `https` on `8443`), also tagged `3` and `latest` |
 | [`zot`](../recipes/zot.json) | `2.1.23` | `zot.exe` | OCI image registry server (minimal build) |
 | [`oras`](../recipes/oras.json) | `1.3.6` | `oras.exe` | Push and pull files in OCI registries |

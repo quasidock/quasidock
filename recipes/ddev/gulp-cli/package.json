@@ -1,0 +1,7 @@
+{
+  "name": "quasidock-ddev-gulp-cli",
+  "private": true,
+  "dependencies": {
+    "gulp-cli": "3.1.0"
+  }
+}

@@ -308,6 +308,10 @@ fzf git https://github.com/junegunn/fzf v{version} osv=Go:github.com/junegunn/fz
   https://proxy.golang.org/github.com/junegunn/fzf/@v/v{version}.zip
 mailpit git https://github.com/axllent/mailpit v{version} osv=Go:github.com/axllent/mailpit osv=https://github.com/axllent/mailpit,v{version}
   https://github.com/axllent/mailpit/archive/refs/tags/v{version}.tar.gz
+yq git https://github.com/mikefarah/yq v{version} osv=Go:github.com/mikefarah/yq/v4 osv=https://github.com/mikefarah/yq,v{version}
+  https://proxy.golang.org/github.com/mikefarah/yq/v4/@v/v{version}.zip
+mkcert git https://github.com/FiloSottile/mkcert v{version} osv=Go:filippo.io/mkcert osv=https://github.com/FiloSottile/mkcert,v{version}
+  https://proxy.golang.org/filippo.io/mkcert/@v/v{version}.zip
 traefik git https://github.com/traefik/traefik v{version} osv=Go:github.com/traefik/traefik/v3 osv=https://github.com/traefik/traefik,v{version}
   https://github.com/traefik/traefik/releases/download/v{version}/traefik-v{version}.src.tar.gz
 golangci-lint git https://github.com/golangci/golangci-lint v{version} osv=Go:github.com/golangci/golangci-lint/v2 osv=https://github.com/golangci/golangci-lint,v{version}

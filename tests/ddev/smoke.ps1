@@ -123,6 +123,69 @@ function Assert-Profiling([string]$Name) {
     if (@(Get-ProfileIds $Name).Count -ne 1) { throw 'Profiling continued after xhgui off' }
 }
 
+function Assert-Mailpit([string]$Name) {
+    $httpPort = Get-ProjectHttpPort $Name
+    $subject = "mailpit-smoke-$Name"
+    $send = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$httpPort/mail.php?subject=$subject" -TimeoutSec 10
+    if ($send.Content.Trim() -cne 'sent') { throw "PHP mail() failed for $Name" }
+
+    $mp = @(Invoke-Checked $Quasidock @('port', "ddev-$Name-web", '8025'))[0]
+    if ($mp -notmatch '^127\.0\.0\.1:\d+$') { throw "Invalid Mailpit binding $mp" }
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $messages = ''
+    do {
+        $messages = (Invoke-WebRequest -UseBasicParsing -Uri "http://$mp/api/v1/messages" -TimeoutSec 10).Content
+        if ($messages.Contains($subject)) { break }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (!$messages.Contains($subject)) { throw "Mailpit did not capture $subject for $Name" }
+    $ui = Invoke-WebRequest -UseBasicParsing -Uri "http://$mp/" -TimeoutSec 10
+    if ($ui.Content -notmatch '<title>Mailpit</title>') { throw "Direct Mailpit UI failed for $Name" }
+
+    if (!$DirectOnly) {
+        foreach ($scheme in 'http', 'https') {
+            $routePort = if ($scheme -eq 'https') { $mailpitHTTPS } else { $mailpitHTTP }
+            $uiRoute = Invoke-Route $scheme "$Name.ddev.site" -Port $routePort
+            if ($uiRoute -notmatch '<title>Mailpit</title>') { throw "Mailpit $scheme UI route failed for $Name" }
+            $apiRoute = Invoke-Route $scheme "$Name.ddev.site" 'api/v1/messages' -Port $routePort
+            if (!$apiRoute.Contains($subject)) { throw "Mailpit $scheme API route missing $subject for $Name" }
+        }
+    }
+}
+
+function Assert-EmbeddedTools {
+    Invoke-Checked $Ddev @('exec', 'phive', '--version')
+    Invoke-Checked $Ddev @('exec', 'yq', '--version')
+    if ((Invoke-Checked $Ddev @('exec', 'bash', '-c', "printf 'a: 1\n' | yq '.a'")) -cne '1') {
+        throw 'yq failed to parse YAML'
+    }
+    Invoke-Checked $Ddev @('exec', 'jq', '--version')
+    if ((Invoke-Checked $Ddev @('exec', 'bash', '-c', 'printf ''{\042a\042:1}\n'' | jq -r ''.a''')) -cne '1') {
+        throw 'jq failed to parse JSON'
+    }
+    Invoke-Checked $Ddev @('exec', 'mkcert', '--version')
+    $caRoot = Invoke-Checked $Ddev @('exec', 'mkcert', '-CAROOT')
+    if ($caRoot -notmatch 'mkcert') { throw "Unexpected mkcert CAROOT: $caRoot" }
+    Invoke-Checked $Ddev @('exec', 'git', '--version')
+    Invoke-Checked $Ddev @('exec', 'bash', '-c', 'rm -rf /tmp/git-smoke && mkdir -p /tmp/git-smoke && git -C /tmp/git-smoke init -q && rm -rf /tmp/git-smoke')
+    $zipOut = Invoke-Checked $Ddev @('exec', 'bash', '-c', 'rm -rf /tmp/zip-smoke && mkdir -p /tmp/zip-smoke && printf ok >/tmp/zip-smoke/a.txt && (cd /tmp/zip-smoke && zip -q out.zip a.txt && unzip -p out.zip a.txt) && rm -rf /tmp/zip-smoke')
+    if ($zipOut -cne 'ok') { throw "zip/unzip roundtrip failed: $zipOut" }
+    Invoke-Checked $Ddev @('exec', 'node', '--version')
+    Invoke-Checked $Ddev @('exec', 'npm', '--version')
+    Invoke-Checked $Ddev @('exec', 'yarn', '--version')
+    Invoke-Checked $Ddev @('exec', 'gulp', '--version')
+    Invoke-Checked $Ddev @('exec', 'sqlite3', '--version')
+    if ((Invoke-Checked $Ddev @('exec', 'sqlite3', ':memory:', 'select 1;')) -cne '1') {
+        throw 'sqlite3 query failed'
+    }
+    foreach ($pg in 'psql', 'pg_dump', 'pg_dumpall', 'pg_restore', 'pg_isready') {
+        Invoke-Checked $Ddev @('exec', $pg, '--version')
+    }
+    Invoke-Checked $Ddev @('exec', 'python', '--version')
+    Invoke-Checked $Ddev @('exec', 'python3', '--version')
+    Invoke-Checked $Ddev @('exec', 'gs', '--version')
+}
+
 function Assert-StandaloneMySQL {
     # Read the same profile with the published recipe and an explicit PDO DSN.
     & $Quasidock image inspect 'xhgui:0.23.7' *> $null
@@ -200,10 +263,11 @@ xhprof_mode: xhgui
         $listener.Stop()
         $globalConfig += "`nomit_containers: [ddev-router, ddev-ssh-agent]"
     } else {
-        $routerPorts = @(1..5 | ForEach-Object { New-LoopbackListener })
-        $routerHTTP, $routerHTTPS, $monitor, $xhguiHTTP, $xhguiHTTPS = $routerPorts | ForEach-Object { $_.LocalEndpoint.Port }
+        $routerPorts = @(1..7 | ForEach-Object { New-LoopbackListener })
+        $routerHTTP, $routerHTTPS, $monitor, $xhguiHTTP, $xhguiHTTPS, $mailpitHTTP, $mailpitHTTPS = $routerPorts | ForEach-Object { $_.LocalEndpoint.Port }
         $routerPorts | ForEach-Object { $_.Stop() }
         $globalConfig += "`nxhgui_http_port: `"$xhguiHTTP`"`nxhgui_https_port: `"$xhguiHTTPS`""
+        $globalConfig += "`nmailpit_http_port: `"$mailpitHTTP`"`nmailpit_https_port: `"$mailpitHTTPS`""
         $globalConfig += "`nrouter_http_port: `"$routerHTTP`"`nrouter_https_port: `"$routerHTTPS`"`ntraefik_monitor_port: `"$monitor`""
         Copy-Item "$repo/recipes/ddev/router-compose.quasidock.yaml", "$repo/recipes/ddev/ssh-auth-compose.quasidock.yaml" $configDir
         $env:CAROOT = Join-Path $runtime 'ca'
@@ -253,6 +317,8 @@ echo 'composer-drush ', ini_get('memory_limit'), PHP_EOL;
     }
 
     $null = Invoke-Checked $Ddev @('exec', 'unzip', '-v')
+    Assert-EmbeddedTools
+    Assert-Mailpit $site
     $composerCache = Invoke-Checked $Ddev @('exec', 'composer', 'config', '--global', 'cache-dir')
     Invoke-Checked $Ddev @('exec', 'mkdir', '-p', $composerCache)
     Invoke-Checked $Ddev @('exec', 'test', '-w', $composerCache)
@@ -332,6 +398,15 @@ echo 'composer-drush ', ini_get('memory_limit'), PHP_EOL;
             Invoke-Checked $Ddev @('start', '-y')
             if ((Invoke-Route 'https' "$other.ddev.site" '?seed=1') -cne $other) { throw 'The second project reached the wrong database or web service' }
             Invoke-Checked $Ddev @('exec', 'bash', 'db-client.sh')
+            Assert-Mailpit $other
+            $otherMp = @(Invoke-Checked $Quasidock @('port', "ddev-$other-web", '8025'))[0]
+            $siteMp = @(Invoke-Checked $Quasidock @('port', "ddev-$site-web", '8025'))[0]
+            if ((Invoke-WebRequest -UseBasicParsing -Uri "http://$otherMp/api/v1/messages" -TimeoutSec 10).Content.Contains("mailpit-smoke-$site")) {
+                throw 'The second project Mailpit received the first project email'
+            }
+            if ((Invoke-WebRequest -UseBasicParsing -Uri "http://$siteMp/api/v1/messages" -TimeoutSec 10).Content.Contains("mailpit-smoke-$other")) {
+                throw 'The first project Mailpit received the second project email'
+            }
             Assert-Profiling $other
             if (@(Get-ProfileIds $site).Count -ne 1) { throw 'The first project lost its profile' }
             $sql = "SELECT COUNT(*) FROM xhgui.results WHERE url LIKE '%site=$site'"

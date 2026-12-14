@@ -16,6 +16,8 @@ go.json
 golangci-lint.json
 fzf.json
 mailpit.json
+yq.json
+mkcert.json
 traefik/3.8.json
 zot.json
 oras.json

@@ -1,0 +1,35 @@
+{
+  "id": "mkcert",
+  "version": "1.4.4",
+  "name": "mkcert",
+  "summary": "Zero-config tool to make locally trusted development certificates",
+  "homepage": "https://github.com/FiloSottile/mkcert",
+  "license": "BSD-3-Clause",
+  "entrypoint": "mkcert.exe",
+  "permissions": {
+    "filesystem": ["cwd"]
+  },
+  "sdk": {
+    "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc"
+  },
+  "stages": [
+    {
+      "name": "mkcert",
+      "sources": [
+        { "url": "https://proxy.golang.org/filippo.io/mkcert/@v/v1.4.4.zip", "sha256": "abe23e76c2a9f5288a2d84a83b609b927982e85eb50ee633f03cce15a2ac12c5", "strip": 2 }
+      ],
+      "shell": "cmd",
+      "env": { "CGO_ENABLED": "0" },
+      "vendor": {
+        "commands": ["go mod vendor"],
+        "dir": "vendor",
+        "sha256": "910b10091e361f8a4384f7fb006722f041e3fa473e91477e1d51e93ee6616132"
+      },
+      "build": [
+        "go build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w -X main.Version=v1.4.4\" -o \"%PREFIX%\\mkcert.exe\" .",
+        "copy LICENSE \"%PREFIX%\\LICENSE\"",
+        "copy README.md \"%PREFIX%\\README.md\""
+      ]
+    }
+  ]
+}

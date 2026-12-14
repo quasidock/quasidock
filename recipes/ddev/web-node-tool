@@ -1,0 +1,23 @@
+#!/usr/bin/sh
+set -eu
+
+to_win() {
+    case "$1" in
+        /*) cygpath -w "$1" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+NPM_CONFIG_CACHE=$(to_win "${NPM_CONFIG_CACHE:-/tmp/npm-cache}")
+NPM_CONFIG_PREFIX=$(to_win "${NPM_CONFIG_PREFIX:-/tmp/npm}")
+YARN_CACHE_FOLDER=$(to_win "${YARN_CACHE_FOLDER:-/tmp/yarn-cache}")
+export NPM_CONFIG_CACHE NPM_CONFIG_PREFIX YARN_CACHE_FOLDER
+
+case "${0##*/}" in
+    node) exec /opt/node/node.exe "$@" ;;
+    npm)  exec /opt/node/node.exe "$(cygpath -w /opt/node/node_modules/npm/bin/npm-cli.js)" "$@" ;;
+    npx)  exec /opt/node/node.exe "$(cygpath -w /opt/node/node_modules/npm/bin/npx-cli.js)" "$@" ;;
+    yarn) exec /opt/node/node.exe "$(cygpath -w /opt/yarn/bin/yarn.js)" "$@" ;;
+    gulp) exec /opt/node/node.exe "$(cygpath -w /opt/gulp-cli/node_modules/gulp-cli/bin/gulp.js)" "$@" ;;
+    *) echo "Unknown node tool wrapper: ${0##*/}" >&2; exit 2 ;;
+esac
