@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -423,5 +425,45 @@ func TestPipeMessageModeCloseWriteAndHTTP(t *testing.T) {
 	got, err := io.ReadAll(br)
 	if err != nil || string(got) != "echo:hello-stdin" {
 		t.Fatalf("hijack body = %q, %v", got, err)
+	}
+}
+
+func TestPipeReadSurvivesLockedThreadExit(t *testing.T) {
+	srv, cli := dialPipePair(t)
+
+	type readResult struct {
+		data string
+		err  error
+	}
+	readDone := make(chan readResult, 1)
+	go func() {
+		buf := make([]byte, 32)
+		n, err := cli.Read(buf)
+		readDone <- readResult{data: string(buf[:n]), err: err}
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Exit without UnlockOSThread so the Go runtime terminates the OS thread.
+			runtime.LockOSThread()
+		}()
+	}
+	wg.Wait()
+	time.Sleep(30 * time.Millisecond)
+
+	if _, err := srv.Write([]byte("survives")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-readDone:
+		if res.err != nil || res.data != "survives" {
+			t.Fatalf("Read after locked thread exits = (%q, %v), want (%q, nil)", res.data, res.err, "survives")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Read timed out waiting for peer write")
 	}
 }

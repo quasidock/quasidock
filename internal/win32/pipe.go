@@ -180,6 +180,9 @@ func (p *Pipe) CloseWrite() error {
 }
 
 func (p *Pipe) transferLocked(h *pipeHalf, op string, buf []byte, isRead, allowZero bool) (int, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	var ov syscall.Overlapped
 	var qty uint32
 	var pins runtime.Pinner
@@ -229,7 +232,7 @@ func (p *Pipe) transferLocked(h *pipeHalf, op string, buf []byte, isRead, allowZ
 		err = syscall.WriteFile(syscall.Handle(p.handle), buf, &qty, &ov)
 	}
 	if !errors.Is(err, syscall.ERROR_IO_PENDING) {
-		if isRead && errors.Is(err, errorMoreData) && qty == 0 {
+		if (err == nil || (isRead && errors.Is(err, errorMoreData))) && qty == 0 {
 			// On overlapped handles, synchronous ReadFile returning FALSE with
 			// ERROR_MORE_DATA does not write lpNumberOfBytesRead; query the
 			// completed byte count from the overlapped structure.
@@ -245,11 +248,8 @@ func (p *Pipe) transferLocked(h *pipeHalf, op string, buf []byte, isRead, allowZ
 	}
 	p.mu.Unlock()
 
-	var waitFlag uintptr
-	if WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0 {
-		waitFlag = 1
-	}
-	ok, _, waitErr := procGetOverlappedResult.Call(p.handle, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&qty)), waitFlag)
+	WaitForSingleObject(event, INFINITE)
+	ok, _, waitErr := procGetOverlappedResult.Call(p.handle, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&qty)), 1)
 	if ok != 0 {
 		err = nil
 	} else {
@@ -629,6 +629,9 @@ func allowMediumOrAppContainerClient(pipe HANDLE) bool {
 
 // Accept must be called by only one goroutine. Close may run concurrently.
 func (l *PipeListener) Accept() (*Pipe, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	event, err := CreateEvent("", true, false)
 	if err != nil {
 		return nil, err

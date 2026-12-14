@@ -232,6 +232,7 @@ func (s *ExecStream) Pump(cancel stdcontext.Context, stdin io.Reader, onStdout, 
 				n, err := stdin.Read(buf)
 				if n > 0 {
 					if sendErr := s.c.send(execStdin, buf[:n]); sendErr != nil {
+						_ = s.c.Close()
 						return
 					}
 					select {
@@ -246,7 +247,11 @@ func (s *ExecStream) Pump(cancel stdcontext.Context, stdin io.Reader, onStdout, 
 						return
 					default:
 					}
-					_ = s.c.send(execEOF, nil)
+					if errors.Is(err, io.EOF) {
+						_ = s.c.send(execEOF, nil)
+					} else {
+						_ = s.c.Close()
+					}
 					return
 				}
 			}
@@ -520,6 +525,7 @@ func (a *AttachStream) Pump(cancel stdcontext.Context, stdin io.Reader, onStdout
 				n, readErr := stdin.Read(buf)
 				if n > 0 {
 					if err := a.c.sendWithTimeout(attachStdin, buf[:n], attachWriteTimeout); err != nil {
+						_ = a.c.Close()
 						return
 					}
 					select {
@@ -538,7 +544,11 @@ func (a *AttachStream) Pump(cancel stdcontext.Context, stdin io.Reader, onStdout
 						return
 					default:
 					}
-					_ = a.c.sendWithTimeout(attachEOF, nil, attachWriteTimeout)
+					if errors.Is(readErr, io.EOF) {
+						_ = a.c.sendWithTimeout(attachEOF, nil, attachWriteTimeout)
+					} else {
+						_ = a.c.Close()
+					}
 					return
 				}
 			}
