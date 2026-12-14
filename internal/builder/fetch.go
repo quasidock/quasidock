@@ -34,6 +34,8 @@ func NewFetcher(ctx *context.Context, baseDir, app string, mirrors ...string) *F
 	}
 }
 
+var fetchFlights singleFlight
+
 func (f *Fetcher) Fetch(src recipe.Source) (string, error) {
 	if src.Path != nil {
 		full := *src.Path
@@ -52,14 +54,23 @@ func (f *Fetcher) Fetch(src recipe.Source) (string, error) {
 		return full, nil
 	}
 
-	url := *src.URL
 	if src.Sha256 != nil {
 		cached := f.ctx.Store.Path("cache", "downloads", *src.Sha256)
 		if store.Exists(cached) {
 			return cached, nil
 		}
+		return fetchFlights.Do(strings.ToLower(cached), func() (string, error) {
+			if store.Exists(cached) {
+				return cached, nil
+			}
+			return f.fetchURL(src)
+		})
 	}
+	return f.fetchURL(src)
+}
 
+func (f *Fetcher) fetchURL(src recipe.Source) (string, error) {
+	url := *src.URL
 	tmp := f.ctx.Store.TmpPath("download")
 	defer func() { _ = os.Remove(tmp) }()
 
@@ -75,7 +86,7 @@ func (f *Fetcher) Fetch(src recipe.Source) (string, error) {
 
 	cached := f.ctx.Store.Path("cache", "downloads", got.Hex)
 	_ = os.MkdirAll(filepath.Dir(cached), 0755)
-	if err := store.RenameRetrying(tmp, cached, 5000); err != nil {
+	if _, err := store.RenameOrExistsRetrying(tmp, cached, 30_000); err != nil {
 		return "", err
 	}
 

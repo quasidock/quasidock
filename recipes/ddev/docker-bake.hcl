@@ -22,14 +22,11 @@ target "xhgui" {
 
 target "ddev-xhgui" {
   x-quasidock-recipe = "xhgui.json"
-  contexts = { xhgui = "target:xhgui" }
   tags = ["ddev/ddev-xhgui:v1.25.5"]
 }
 
 target "web" {
   x-quasidock-recipe = "web.json"
-  # Use the PHP base and MariaDB clients produced by this bake.
-  contexts = { php = "target:php-fpm", db = "target:db" }
   tags = ["ddev/ddev-webserver:v1.25.5"]
 }
 

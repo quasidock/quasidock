@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/quasidock/quasidock/internal/acl"
@@ -55,15 +56,36 @@ type Store struct {
 	// EventWarnings receives best-effort journal failures; nil uses os.Stderr.
 	EventWarnings io.Writer
 	// Env optionally provides command environment overrides for mirror/redirect settings.
-	Env map[string]string
+	Env    map[string]string
+	diagMu *sync.Mutex
+}
+
+var fallbackDiagMu sync.Mutex
+
+type syncWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
 }
 
 // DiagnosticWriter returns the store's diagnostics destination, defaulting to stderr.
 func (s *Store) DiagnosticWriter() io.Writer {
-	if s != nil && s.Diagnostics != nil {
-		return s.Diagnostics
+	var w io.Writer = os.Stderr
+	mu := &fallbackDiagMu
+	if s != nil {
+		if s.Diagnostics != nil {
+			w = s.Diagnostics
+		}
+		if s.diagMu != nil {
+			mu = s.diagMu
+		}
 	}
-	return os.Stderr
+	return &syncWriter{mu: mu, w: w}
 }
 
 var subdirs = []string{
@@ -112,6 +134,7 @@ func Open(root string, verbose bool, ledgerKey string) (*Store, error) {
 		Root:      filepath.Clean(root),
 		Verbose:   verbose,
 		LedgerKey: ledgerKey,
+		diagMu:    &sync.Mutex{},
 	}
 
 	for _, sub := range subdirs {
@@ -751,6 +774,22 @@ func (s *Store) DeployPath(layerDigest string) (string, error) {
 	return s.Path("deploy", hexDig), nil
 }
 
+type deployFlight struct {
+	done chan struct{}
+	dest string
+	err  error
+}
+
+var deployFlights struct {
+	mu     sync.Mutex
+	active map[string]*deployFlight
+}
+
+// deploySem serializes uncached layer extractions so concurrent builds don't
+// flood Windows Defender with parallel file creation and trigger transient
+// Access denied errors when renaming extracted layer trees.
+var deploySem = make(chan struct{}, 1)
+
 func (s *Store) Deploy(desc oci.Descriptor) (string, error) {
 	if _, ok := format.FormatOfDescriptor(desc); !ok {
 		return "", fmt.Errorf("layer type %s is not supported", desc.MediaType)
@@ -759,7 +798,33 @@ func (s *Store) Deploy(desc oci.Descriptor) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(dest); err == nil {
+
+	key := strings.ToLower(dest)
+	deployFlights.mu.Lock()
+	if deployFlights.active == nil {
+		deployFlights.active = make(map[string]*deployFlight)
+	}
+	if fl, exists := deployFlights.active[key]; exists {
+		deployFlights.mu.Unlock()
+		<-fl.done
+		return fl.dest, fl.err
+	}
+	fl := &deployFlight{done: make(chan struct{})}
+	deployFlights.active[key] = fl
+	deployFlights.mu.Unlock()
+
+	outDest, outErr := s.deployOnce(desc, dest)
+	fl.dest, fl.err = outDest, outErr
+	close(fl.done)
+
+	deployFlights.mu.Lock()
+	delete(deployFlights.active, key)
+	deployFlights.mu.Unlock()
+	return outDest, outErr
+}
+
+func (s *Store) deployOnce(desc oci.Descriptor, dest string) (string, error) {
+	finishExisting := func() (string, error) {
 		// Loading another cached version can encounter layers already used by a
 		// running AppContainer. Only reset an idle deployment's sandbox ACLs.
 		idle, err := TryLock(LockPathFor(dest), true)
@@ -772,6 +837,17 @@ func (s *Store) Deploy(desc oci.Descriptor) (string, error) {
 			_, _ = acl.RevokeAccess(dest, acl.Revoke{Kind: acl.RevokePackageSids})
 		}
 		return dest, nil
+	}
+
+	if _, err := os.Stat(dest); err == nil {
+		return finishExisting()
+	}
+
+	deploySem <- struct{}{}
+	defer func() { <-deploySem }()
+
+	if _, err := os.Stat(dest); err == nil {
+		return finishExisting()
 	}
 
 	work, err := s.MakeTmpDir("deploy")
@@ -789,8 +865,12 @@ func (s *Store) Deploy(desc oci.Descriptor) (string, error) {
 	}
 
 	// Windows scanners can briefly hold newly extracted tool executables open.
-	if err := RenameRetrying(tree, dest, 5000); err != nil {
+	existed, err := RenameOrExistsRetrying(tree, dest, 60_000)
+	if err != nil {
 		return "", err
+	}
+	if existed {
+		return finishExisting()
 	}
 
 	_ = acl.Protect(dest)
@@ -867,7 +947,21 @@ func (s *Store) MarkBuildImage(manifestDigest string) error {
 	if hexDig == "" {
 		return fmt.Errorf("%w: %s", ErrMalformedDig, manifestDigest)
 	}
-	return os.WriteFile(s.Path("cache", "images", hexDig), nil, 0o644)
+	dest := s.Path("cache", "images", hexDig)
+	if Exists(dest) {
+		return nil
+	}
+	tmp := s.TmpPath("build-img")
+	if err := os.WriteFile(tmp, nil, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		if !Exists(dest) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ListBuildImages() ([]string, error) {
@@ -1140,6 +1234,40 @@ func RenameRetrying(from, to string, maxWaitMs int) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 		waited += 100
+	}
+}
+
+// RenameOrExistsRetrying renames from to to, retrying with bounded backoff when
+// Windows scanners temporarily hold extracted files open. It returns (true, nil)
+// immediately if to already exists (e.g., published by another process).
+func RenameOrExistsRetrying(from, to string, maxWaitMs int) (bool, error) {
+	deadline := time.Now().Add(time.Duration(maxWaitMs) * time.Millisecond)
+	delay := 50 * time.Millisecond
+	for {
+		err := os.Rename(from, to)
+		if err == nil {
+			return false, nil
+		}
+		if _, statErr := os.Stat(to); statErr == nil {
+			return true, nil
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return false, err
+		}
+		if delay > rem {
+			delay = rem
+		}
+		time.Sleep(delay)
+		if delay < 250*time.Millisecond {
+			delay += 50 * time.Millisecond
+			if delay > 250*time.Millisecond {
+				delay = 250 * time.Millisecond
+			}
+		}
 	}
 }
 

@@ -253,3 +253,107 @@ func hashSha256(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+func TestExtractGzipEdgeCases(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Build a single valid tar stream with empty, small, duplicate overwrite, and >256 KiB large files,
+	// then split it across two concatenated gzip members + trailing zero padding.
+	var tarBuf bytes.Buffer
+	lw := NewLayerWriter(&tarBuf)
+	if err := lw.AddDir("bin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lw.AddFile("bin/empty.txt", 0, bytes.NewReader(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := lw.AddFile("bin/dup.txt", 3, strings.NewReader("old")); err != nil {
+		t.Fatal(err)
+	}
+	large := bytes.Repeat([]byte("LARGE_BLOCK_DATA_"), 20000) // ~340 KiB
+	if err := lw.AddFile("bin/large.bin", int64(len(large)), bytes.NewReader(large)); err != nil {
+		t.Fatal(err)
+	}
+	if err := lw.AddFile("bin/dup.txt", 3, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := lw.AddFile("bin/small.txt", 5, strings.NewReader("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := lw.Finish(); err != nil {
+		t.Fatal(err)
+	}
+
+	tarBytes := tarBuf.Bytes()
+	split := len(tarBytes) / 2
+	var gzBuf bytes.Buffer
+	for _, chunk := range [][]byte{tarBytes[:split], tarBytes[split:]} {
+		gw, err := GzipWriter(&gzBuf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gw.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	validGz := filepath.Join(tmpDir, "valid.tar.gz")
+	if err := os.WriteFile(validGz, append(gzBuf.Bytes(), make([]byte, 32)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(tmpDir, "dest")
+	if err := ExtractGzip(validGz, dest); err != nil {
+		t.Fatalf("ExtractGzip valid failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "bin", "empty.txt")); err != nil || len(got) != 0 {
+		t.Fatalf("empty.txt = %q, err=%v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "bin", "dup.txt")); err != nil || string(got) != "new" {
+		t.Fatalf("dup.txt = %q, err=%v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "bin", "small.txt")); err != nil || string(got) != "hello" {
+		t.Fatalf("small.txt = %q, err=%v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "bin", "large.bin")); err != nil || !bytes.Equal(got, large) {
+		t.Fatalf("large.bin mismatch (len=%d, want=%d, err=%v)", len(got), len(large), err)
+	}
+
+	// Trailing non-zero garbage must return ErrGzipTrailingGarbage.
+	garbageGz := filepath.Join(tmpDir, "garbage.tar.gz")
+	if err := os.WriteFile(garbageGz, append(gzBuf.Bytes(), 0, 'x'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExtractGzip(garbageGz, filepath.Join(tmpDir, "dest-garbage")); !errors.Is(err, ErrGzipTrailingGarbage) {
+		t.Fatalf("expected ErrGzipTrailingGarbage, got %v", err)
+	}
+
+	// Bad path traversal must return ErrTarBadPath.
+	var badBuf bytes.Buffer
+	bgw, _ := GzipWriter(&badBuf)
+	blw := NewLayerWriter(bgw)
+	_ = blw.tw.WriteHeader(&tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Size: 1})
+	_, _ = blw.tw.Write([]byte("a"))
+	_ = blw.Finish()
+	_ = bgw.Close()
+	badGz := filepath.Join(tmpDir, "badpath.tar.gz")
+	_ = os.WriteFile(badGz, badBuf.Bytes(), 0o644)
+	if err := ExtractGzip(badGz, filepath.Join(tmpDir, "dest-badpath")); !errors.Is(err, ErrTarBadPath) {
+		t.Fatalf("expected ErrTarBadPath, got %v", err)
+	}
+
+	// Symlink must return ErrTarSymlinkUnsupported.
+	var symBuf bytes.Buffer
+	sgw, _ := GzipWriter(&symBuf)
+	slw := NewLayerWriter(sgw)
+	_ = slw.tw.WriteHeader(&tar.Header{Name: "bin/link", Typeflag: tar.TypeSymlink, Linkname: "target"})
+	_ = slw.Finish()
+	_ = sgw.Close()
+	symGz := filepath.Join(tmpDir, "symlink.tar.gz")
+	_ = os.WriteFile(symGz, symBuf.Bytes(), 0o644)
+	if err := ExtractGzip(symGz, filepath.Join(tmpDir, "dest-symlink")); !errors.Is(err, ErrTarSymlinkUnsupported) {
+		t.Fatalf("expected ErrTarSymlinkUnsupported, got %v", err)
+	}
+}

@@ -19,7 +19,7 @@
   "stages": [
     {
       "name": "base",
-      "sources": [{"image": "xhgui:0.23.7@sha256:f6cf0e13250c3ed2b4291143b2fe991f4ddecfdc128398139885451646869304", "image_context": "xhgui"}]
+      "sources": [{"image": "xhgui:0.23.7@sha256:a6172d9564e677ead524f5e4c9febe13ddb5b968dda567423ae749d8f6e5790c", "image_context": "xhgui"}]
     },
     {
       "name": "ddev",

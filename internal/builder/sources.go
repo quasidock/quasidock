@@ -341,6 +341,8 @@ func (s *Sources) destinationIsDirectory(t *tree.Tree, dest string) bool {
 	return false
 }
 
+var untarFlights singleFlight
+
 func (s *Sources) plainTar(file string, kind recipe.Kind, hash string) (string, error) {
 	if kind == recipe.KindTar {
 		return file, nil
@@ -349,29 +351,33 @@ func (s *Sources) plainTar(file string, kind recipe.Kind, hash string) (string, 
 	if store.Exists(dest) {
 		return dest, nil
 	}
+	return untarFlights.Do(strings.ToLower(dest), func() (string, error) {
+		if store.Exists(dest) {
+			return dest, nil
+		}
+		tmp := s.ctx.Store.TmpPath("untar")
+		defer func() { _ = os.Remove(tmp) }()
 
-	tmp := s.ctx.Store.TmpPath("untar")
-	defer func() { _ = os.Remove(tmp) }()
-
-	var err error
-	switch kind {
-	case recipe.KindTarGz:
-		err = format.Inflate(file, tmp)
-	case recipe.KindTarXz:
-		err = inflateXZ(file, tmp)
-	case recipe.KindTarZst:
-		err = inflateZst(file, tmp)
-	default:
-		return "", fmt.Errorf("unsupported tar compression: %s", kind)
-	}
-	if err != nil {
-		return "", err
-	}
-	_ = os.MkdirAll(filepath.Dir(dest), 0755)
-	if err := store.RenameRetrying(tmp, dest, 5000); err != nil {
-		return "", err
-	}
-	return dest, nil
+		var err error
+		switch kind {
+		case recipe.KindTarGz:
+			err = format.Inflate(file, tmp)
+		case recipe.KindTarXz:
+			err = inflateXZ(file, tmp)
+		case recipe.KindTarZst:
+			err = inflateZst(file, tmp)
+		default:
+			return "", fmt.Errorf("unsupported tar compression: %s", kind)
+		}
+		if err != nil {
+			return "", err
+		}
+		_ = os.MkdirAll(filepath.Dir(dest), 0755)
+		if _, err := store.RenameOrExistsRetrying(tmp, dest, 60_000); err != nil {
+			return "", err
+		}
+		return dest, nil
+	})
 }
 
 func inflateXZ(file, dest string) error {

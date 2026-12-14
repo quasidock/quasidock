@@ -1,6 +1,7 @@
 package mounts
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -198,5 +199,39 @@ func TestAttachRejectsExistingContentAndReparseAncestors(t *testing.T) {
 	}
 	if err := RemoveTree(filepath.Dir(data)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRemoveTreeParallelFilesAndJunctionSafety(t *testing.T) {
+	base := t.TempDir()
+	backing := filepath.Join(base, "backing")
+	root := filepath.Join(base, "root")
+	nested := filepath.Join(root, "usr", "bin")
+	if err := os.MkdirAll(backing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backing, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Exceed parallel unlink threshold (32).
+	for i := 0; i < 48; i++ {
+		if err := os.WriteFile(filepath.Join(nested, fmt.Sprintf("f-%02d.txt", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Attach(root, Mount{Source: backing, Destination: filepath.Join(root, "mnt"), RW: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveTree(root); err != nil {
+		t.Fatalf("RemoveTree failed: %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("expected root to be deleted, stat err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(backing, "keep.txt")); err != nil || string(got) != "keep" {
+		t.Fatalf("backing data damaged: %q (err=%v)", got, err)
 	}
 }

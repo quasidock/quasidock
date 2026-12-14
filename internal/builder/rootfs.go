@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode/utf16"
 
 	"github.com/quasidock/quasidock/internal/buildcontext"
@@ -845,8 +846,21 @@ func cleanMSYS2BuildPrefix(prefix string) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
-		attrs, err := win32.GetFileAttributes(full)
-		if err != nil || attrs&win32.FILE_ATTRIBUTE_SYSTEM == 0 {
+		var attrs win32.DWORD
+		if info, infoErr := d.Info(); infoErr == nil {
+			if fad, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
+				attrs = win32.DWORD(fad.FileAttributes)
+			} else if a, aErr := win32.GetFileAttributes(full); aErr == nil {
+				attrs = a
+			} else {
+				return nil
+			}
+		} else if a, aErr := win32.GetFileAttributes(full); aErr == nil {
+			attrs = a
+		} else {
+			return nil
+		}
+		if attrs&win32.FILE_ATTRIBUTE_SYSTEM == 0 {
 			return nil
 		}
 		data, err := os.ReadFile(full)

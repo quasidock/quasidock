@@ -125,6 +125,10 @@ function Assert-Profiling([string]$Name) {
 
 function Assert-StandaloneMySQL {
     # Read the same profile with the published recipe and an explicit PDO DSN.
+    & $Quasidock image inspect 'xhgui:0.23.7' *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Invoke-Checked $Quasidock @('pull', 'xhgui:0.23.7')
+    }
     $db = Invoke-Checked $Quasidock @('port', "ddev-$site-db", '3306')
     if ($db -notmatch '^127\.0\.0\.1:(\d+)$') { throw "Invalid MariaDB binding $db" }
     $dsn = "mysql:host=127.0.0.1;port=$($Matches[1]);dbname=xhgui"
@@ -145,7 +149,7 @@ function Assert-StandaloneMySQL {
 $server = $null
 $project = Join-Path $runtime 'project'
 $images = @('ddev/ddev-utilities:latest', 'ddev/ddev-dbserver-mariadb-11.8:v1.25.5', 'ddev/ddev-webserver:v1.25.5',
-    'ddev/ddev-ssh-agent:v1.25.5', 'ddev/ddev-traefik-router:v1.25.5', 'ddev/ddev-xhgui:v1.25.5', 'xhgui:0.23.7')
+    'ddev/ddev-ssh-agent:v1.25.5', 'ddev/ddev-traefik-router:v1.25.5', 'ddev/ddev-xhgui:v1.25.5')
 $saved = @{}
 foreach ($name in 'QUASIDOCK_HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DDEV_XDG_CONFIG_HOME', 'DDEV_NONINTERACTIVE', 'CAROOT', 'PATH') {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -163,13 +167,8 @@ try {
         Invoke-Checked $Quasidock @('buildx', 'bake', '-f', 'recipes/ddev/docker-bake.hcl')
         $first = Invoke-Checked $Quasidock (@('image', 'inspect', '--format', '{{.Id}}') + $images)
         $firstStore = $env:QUASIDOCK_HOME
-        # Rebuild the DDEV images with the PHP base produced by the first bake.
-        $phpDigest = Invoke-Checked $Quasidock @('image', 'inspect', '--format', '{{.Id}}', 'php:8.4-fpm')
-        $phpArchive = Join-Path $work 'php-base.tar'
-        Invoke-Checked $Quasidock @('image', 'save', '-o', $phpArchive, 'php:8.4-fpm')
         $env:QUASIDOCK_HOME = Join-Path $work 'reproduction'
-        Invoke-Checked $Quasidock @('image', 'load', '-i', $phpArchive)
-        Invoke-Checked $Quasidock @('buildx', 'bake', '-f', 'recipes/ddev/docker-bake.hcl', '--set', "web.contexts.php=docker-image://php@$phpDigest")
+        Invoke-Checked $Quasidock @('buildx', 'bake', '-f', 'recipes/ddev/docker-bake.hcl')
         $second = Invoke-Checked $Quasidock (@('image', 'inspect', '--format', '{{.Id}}') + $images)
         if (Compare-Object @($first) @($second) -SyncWindow 0) { throw 'DDEV manifest digests differ' }
         $env:QUASIDOCK_HOME = $firstStore

@@ -1,11 +1,11 @@
 package format
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/quasidock/quasidock/internal/estargz"
@@ -32,8 +32,9 @@ func WriteLayer(tmpPath, tarTmpPath string, f Format, writeTar TarWriterFunc, pr
 	}
 	defer func() { _ = out.Close() }()
 
+	bw := bufio.NewWriterSize(out, 256*1024)
 	hasher := sha256.New()
-	mw := io.MultiWriter(out, hasher)
+	mw := io.MultiWriter(bw, hasher)
 	var written int64
 	var annotations map[string]string
 
@@ -65,7 +66,13 @@ func WriteLayer(tmpPath, tarTmpPath string, f Format, writeTar TarWriterFunc, pr
 		if err != nil {
 			return nil, err
 		}
-		if err := writeTar(tarFile); err != nil {
+		tarBW := bufio.NewWriterSize(tarFile, 256*1024)
+		if err := writeTar(tarBW); err != nil {
+			_ = tarFile.Close()
+			_ = os.Remove(tarTmpPath)
+			return nil, err
+		}
+		if err := tarBW.Flush(); err != nil {
 			_ = tarFile.Close()
 			_ = os.Remove(tarTmpPath)
 			return nil, err
@@ -97,6 +104,9 @@ func WriteLayer(tmpPath, tarTmpPath string, f Format, writeTar TarWriterFunc, pr
 		return nil, fmt.Errorf("unknown layer format: %v", f)
 	}
 
+	if err := bw.Flush(); err != nil {
+		return nil, err
+	}
 	if err := out.Sync(); err != nil {
 		return nil, err
 	}
@@ -211,11 +221,7 @@ func Deploy(verbose bool, desc oci.Descriptor, blobPath, workDir, destPath strin
 	case FormatTar:
 		return Extract(blobPath, destPath)
 	case FormatGzip:
-		tarPath := filepath.Join(workDir, "layer.tar")
-		if err := Inflate(blobPath, tarPath); err != nil {
-			return err
-		}
-		return Extract(tarPath, destPath)
+		return ExtractGzip(blobPath, destPath)
 	case FormatEstargz:
 		return deployEstargz(desc, blobPath, destPath)
 	default:

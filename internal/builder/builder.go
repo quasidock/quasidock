@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/quasidock/quasidock/internal/buildcontext"
 	"github.com/quasidock/quasidock/internal/context"
@@ -310,6 +311,23 @@ func inputHash(ctx *context.Context, r *recipe.Recipe, bytesRead []byte, recipeP
 	return inputHashWithMetadata(ctx, r, bytesRead, recipePath, projects, withProjects, nil, nil, true)
 }
 
+var (
+	selfExeOnce sync.Once
+	selfExeHex  string
+)
+
+func cachedSelfExeHash() string {
+	selfExeOnce.Do(func() {
+		selfExe, err := os.Executable()
+		if err == nil {
+			if fh, err := store.Sha256File(selfExe); err == nil {
+				selfExeHex = fh.Hex
+			}
+		}
+	})
+	return selfExeHex
+}
+
 func inputHashWithMetadata(ctx *context.Context, r *recipe.Recipe, bytesRead []byte, recipePath string, projects *Snapshots, withProjects bool, labels, annotations map[string]string, includeSelfExe bool) (string, error) {
 	h := sha256.New()
 	switch {
@@ -322,11 +340,8 @@ func inputHashWithMetadata(ctx *context.Context, r *recipe.Recipe, bytesRead []b
 	}
 
 	if includeSelfExe {
-		selfExe, err := os.Executable()
-		if err == nil {
-			if fh, err := store.Sha256File(selfExe); err == nil {
-				h.Write([]byte(fh.Hex))
-			}
+		if exeHex := cachedSelfExeHash(); exeHex != "" {
+			h.Write([]byte(exeHex))
 		}
 	}
 	h.Write(bytesRead)
@@ -685,17 +700,18 @@ func runtimeDirs(c oci.AppConfig, dirs []string) []oci.DirPlaceholder {
 }
 
 type BuildRoot struct {
-	path         string
-	drive        *Drive
-	id           string
-	profile      environment.Profile
-	pathDirs     []string
-	toolVars     []environment.Var
-	msvc         *MSVCToolchain
-	caches       []string
-	secrets      map[string][]byte
-	secretLookup func(id string) ([]byte, bool, error)
-	work         *Work
+	path          string
+	drive         *Drive
+	driveReleased bool
+	id            string
+	profile       environment.Profile
+	pathDirs      []string
+	toolVars      []environment.Var
+	msvc          *MSVCToolchain
+	caches        []string
+	secrets       map[string][]byte
+	secretLookup  func(id string) ([]byte, bool, error)
+	work          *Work
 }
 
 func initBuildRoot(ctx *context.Context, r *recipe.Recipe, tools []Tool, secrets map[string][]byte, secretLookup func(id string) ([]byte, bool, error)) (*BuildRoot, error) {
@@ -845,17 +861,32 @@ func (b *BuildRoot) takeCache(ctx *context.Context, id string) {
 	_ = os.MkdirAll(here, 0755)
 }
 
-func (b *BuildRoot) Finish(ctx *context.Context, keep bool) {
-	b.drive.Release()
+// ReleaseBuildDrive returns persistent caches/workdirs and releases B: without
+// deleting b.path, so subsequent packaging and deployment can run concurrently.
+func (b *BuildRoot) ReleaseBuildDrive(ctx *context.Context, keep bool) {
+	if b == nil || b.driveReleased {
+		return
+	}
+	b.driveReleased = true
+	if b.drive != nil {
+		b.drive.Release()
+		b.drive = nil
+	}
 	_ = mounts.RemoveTree(filepath.Join(b.path, "secrets"))
 	for _, id := range b.caches {
 		b.keepCache(ctx, id)
 	}
+	b.caches = nil
 	if b.work != nil && !keep {
 		for _, mName := range b.work.taken {
 			_ = b.work.put(b.path, mName)
 		}
+		b.work = nil
 	}
+}
+
+func (b *BuildRoot) Finish(ctx *context.Context, keep bool) {
+	b.ReleaseBuildDrive(ctx, keep)
 	if keep {
 		ctx.Note("kept the build directory: %s", b.path)
 		if b.work != nil {

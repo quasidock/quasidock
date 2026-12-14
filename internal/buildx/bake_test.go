@@ -295,3 +295,95 @@ target "recipe-app" {
 		t.Fatal("native recipe reused its cached image after the source target changed")
 	}
 }
+
+func TestRunBakeConcurrentDAGAndErrorPropagation(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"left", "right", "top"} {
+		sub := filepath.Join(dir, name)
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		exe := name + ".exe"
+		if err := os.WriteFile(filepath.Join(sub, exe), []byte("MZ-"+name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, name+".txt"), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var df string
+		if name == "top" {
+			df = "FROM scratch\nCOPY --from=left /left.txt /left.txt\nCOPY --from=right /right.txt /right.txt\nCOPY top.exe /top.exe\nCMD [\"top.exe\"]\n"
+		} else {
+			df = "FROM scratch\nCOPY " + name + ".txt /" + name + ".txt\nCOPY " + exe + " /" + exe + "\nCMD [\"" + exe + "\"]\n"
+		}
+		if err := os.WriteFile(filepath.Join(sub, "Dockerfile"), []byte(df), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	exportDir := filepath.Join(t.TempDir(), "top-local")
+	bakeHCL := filepath.Join(dir, "docker-bake.hcl")
+	if err := os.WriteFile(bakeHCL, []byte(`
+group "default" {
+  targets = ["top"]
+}
+
+target "left" {
+  context = "./left"
+}
+
+target "right" {
+  context = "./right"
+}
+
+target "top" {
+  context = "./top"
+  contexts = {
+    left = "target:left"
+    right = "target:right"
+  }
+  output = ["type=docker", "type=local,dest=`+filepath.ToSlash(exportDir)+`"]
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanStoreDeployments(t, st) })
+
+	ctx := context.New()
+	ctx.Store = st
+	ctx.Stdout = &bytes.Buffer{}
+	ctx.Stderr = &bytes.Buffer{}
+
+	outcomes, err := RunBake(ctx, BakeOptions{Files: []string{bakeHCL}})
+	if err != nil {
+		t.Fatalf("concurrent diamond RunBake failed: %v", err)
+	}
+	if outcomes["left"] == nil || outcomes["right"] == nil || outcomes["top"] == nil {
+		t.Fatalf("expected all diamond outcomes, got %+v", outcomes)
+	}
+	for _, f := range []string{"left.txt", "right.txt"} {
+		if _, err := os.Stat(filepath.Join(exportDir, f)); err != nil {
+			t.Fatalf("missing merged file %s: %v", f, err)
+		}
+	}
+
+	// Verify failing target stops bake cleanly without racing on shared buffers.
+	failHCL := filepath.Join(dir, "fail-bake.hcl")
+	if err := os.WriteFile(failHCL, []byte(`
+group "default" {
+  targets = ["good", "bad"]
+}
+target "good" { context = "./left" }
+target "bad" { context = "./missing-dir" }
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunBake(ctx, BakeOptions{Files: []string{failHCL}}); err == nil || !strings.Contains(err.Error(), `target "bad"`) {
+		t.Fatalf("expected error from target bad, got %v", err)
+	}
+}

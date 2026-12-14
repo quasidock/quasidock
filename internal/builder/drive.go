@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/quasidock/quasidock/internal/context"
@@ -18,12 +19,18 @@ const (
 	removeFlags = win32.DDD_REMOVE_DEFINITION | win32.DDD_EXACT_MATCH_ON_REMOVE | win32.DDD_RAW_TARGET_PATH | win32.DDD_NO_BROADCAST_SYSTEM
 )
 
+var localDriveMu sync.Mutex
+
 type Drive struct {
 	Mutex     syscall.Handle
 	RawTarget string
+	localHeld bool
 }
 
 func (d *Drive) Release() {
+	if d == nil {
+		return
+	}
 	if d.RawTarget != "" {
 		_ = win32.DefineDosDevice(removeFlags, DriveLetter, d.RawTarget)
 		d.RawTarget = ""
@@ -34,9 +41,16 @@ func (d *Drive) Release() {
 		d.Mutex = 0
 		runtime.UnlockOSThread()
 	}
+	if d.localHeld {
+		d.localHeld = false
+		localDriveMu.Unlock()
+	}
 }
 
 func AcquireDrive(ctx *context.Context, dir string) (*Drive, error) {
+	// Serialize local goroutines before locking an OS thread so waiting
+	// callers park cheaply in Go rather than blocking OS threads.
+	localDriveMu.Lock()
 	// Windows assigns mutex ownership to a thread. Keep B: protected until
 	// Release removes the mapping and releases the mutex on that same thread.
 	runtime.LockOSThread()
@@ -44,6 +58,7 @@ func AcquireDrive(ctx *context.Context, dir string) (*Drive, error) {
 	defer func() {
 		if !keepThread {
 			runtime.UnlockOSThread()
+			localDriveMu.Unlock()
 		}
 	}()
 	mutex, err := win32.CreateMutex(mutexName)
@@ -95,6 +110,7 @@ func AcquireDrive(ctx *context.Context, dir string) (*Drive, error) {
 	return &Drive{
 		Mutex:     syscall.Handle(mutex),
 		RawTarget: rawTarget,
+		localHeld: true,
 	}, nil
 }
 

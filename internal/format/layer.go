@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	kgzip "github.com/klauspost/compress/gzip"
 	"github.com/quasidock/quasidock/internal/oci"
 )
 
@@ -41,37 +42,264 @@ func GzipWriter(w io.Writer) (*gzip.Writer, error) {
 	return gw, nil
 }
 
+type multiGzipReader struct {
+	br  *bufio.Reader
+	zr  *kgzip.Reader
+	eof bool
+	err error
+}
+
+func newMultiGzipReader(in io.Reader) (*multiGzipReader, error) {
+	br := bufio.NewReaderSize(in, 256*1024)
+	zr, err := kgzip.NewReader(br)
+	if err != nil {
+		return nil, err
+	}
+	zr.Multistream(false)
+	return &multiGzipReader{br: br, zr: zr}, nil
+}
+
+func (r *multiGzipReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	if r.eof {
+		return 0, io.EOF
+	}
+	for {
+		n, err := r.zr.Read(p)
+		if !errors.Is(err, io.EOF) {
+			if err != nil && n > 0 {
+				r.err = err
+				return n, nil
+			}
+			return n, err
+		}
+		hasMore, mErr := checkAnotherGzipMember(r.br)
+		if mErr != nil {
+			r.err = mErr
+			if n > 0 {
+				return n, nil
+			}
+			return 0, mErr
+		}
+		if !hasMore {
+			r.eof = true
+			if n > 0 {
+				return n, nil
+			}
+			return 0, io.EOF
+		}
+		if err := r.zr.Reset(r.br); err != nil {
+			if errors.Is(err, io.EOF) {
+				r.eof = true
+				if n > 0 {
+					return n, nil
+				}
+				return 0, io.EOF
+			}
+			r.err = err
+			if n > 0 {
+				return n, nil
+			}
+			return 0, err
+		}
+		r.zr.Multistream(false)
+		if n > 0 {
+			return n, nil
+		}
+	}
+}
+
+func (r *multiGzipReader) Close() error {
+	if r.zr != nil {
+		return r.zr.Close()
+	}
+	return nil
+}
+
 // Gunzip decompresses all concatenated gzip members from in to out,
 // tolerating trailing zero-byte padding, but rejecting trailing non-zero garbage.
 func Gunzip(in io.Reader, out io.Writer) error {
-	br := bufio.NewReaderSize(in, 64*1024)
-	zr, err := gzip.NewReader(br)
+	r, err := newMultiGzipReader(in)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = r.Close() }()
 
-	for {
-		zr.Multistream(false)
-		if _, err := io.Copy(out, zr); err != nil { //nolint:gosec // G110: decompresses digest-verified image layer
-			return err
-		}
+	buf := make([]byte, 256*1024)
+	_, err = io.CopyBuffer(out, r, buf) //nolint:gosec // G110: decompresses digest-verified image layer
+	return err
+}
 
-		// Check for another member or padding.
-		hasMore, err := checkAnotherGzipMember(br)
+// ExtractGzip streams a gzip-compressed tar layer directly into destPath without
+// writing an intermediate layer.tar to disk.
+func ExtractGzip(gzPath, destPath string) error {
+	if err := os.MkdirAll(destPath, 0o755); err != nil {
+		return err
+	}
+
+	in, err := os.Open(gzPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	mgzr, err := newMultiGzipReader(in)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mgzr.Close() }()
+
+	const maxBufferedFileSize = 256 * 1024
+	type extractJob struct {
+		path string
+		data []byte
+	}
+
+	numWorkers := runtime.NumCPU()
+	if numWorkers < MaxExtractWorkers {
+		numWorkers = MaxExtractWorkers
+	}
+	if numWorkers > 8 {
+		numWorkers = 8
+	}
+
+	jobs := make(chan extractJob, 64)
+	var workersWG sync.WaitGroup
+	var jobWG sync.WaitGroup
+	var firstErr error
+	var errOnce sync.Once
+	var stopped atomic.Bool
+
+	setErr := func(err error) {
 		if err != nil {
-			return err
-		}
-		if !hasMore {
-			return nil
-		}
-
-		if err := zr.Reset(br); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
+			errOnce.Do(func() {
+				firstErr = err
+				stopped.Store(true)
+			})
 		}
 	}
+
+	workersWG.Add(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		go func() {
+			defer workersWG.Done()
+			for job := range jobs {
+				if !stopped.Load() {
+					out, err := os.OpenFile(job.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+					if err != nil {
+						setErr(err)
+					} else {
+						_, writeErr := out.Write(job.data)
+						closeErr := out.Close()
+						if writeErr != nil {
+							setErr(writeErr)
+						} else if closeErr != nil {
+							setErr(closeErr)
+						}
+					}
+				}
+				jobWG.Done()
+			}
+		}()
+	}
+
+	tr := tar.NewReader(mgzr)
+	createdDirs := make(map[string]struct{})
+	seenPaths := make(map[string]struct{})
+	streamBuf := make([]byte, 256*1024)
+
+	var loopErr error
+	for {
+		if stopped.Load() {
+			break
+		}
+		hdr, err := tr.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				// Drain remaining tar padding and verify gzip trailers/garbage.
+				if _, drainErr := io.CopyBuffer(io.Discard, mgzr, streamBuf); drainErr != nil {
+					loopErr = drainErr
+				}
+				break
+			}
+			loopErr = err
+			break
+		}
+
+		cleanName := strings.Trim(hdr.Name, "/")
+		if !oci.IsSafeRelPath(cleanName) {
+			loopErr = ErrTarBadPath
+			break
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := createDirOnce(destPath, createdDirs, cleanName); err != nil {
+				loopErr = err
+			}
+		case tar.TypeReg:
+			parent := filepath.ToSlash(filepath.Dir(cleanName))
+			if parent != "" && parent != "." {
+				if err := createDirOnce(destPath, createdDirs, parent); err != nil {
+					loopErr = err
+					break
+				}
+			}
+			targetPath := filepath.Join(destPath, filepath.FromSlash(cleanName))
+			lowerKey := strings.ToLower(cleanName)
+			if _, dup := seenPaths[lowerKey]; dup {
+				jobWG.Wait()
+				if stopped.Load() {
+					break
+				}
+			}
+			seenPaths[lowerKey] = struct{}{}
+
+			if hdr.Size <= maxBufferedFileSize {
+				var data []byte
+				if hdr.Size > 0 {
+					data = make([]byte, hdr.Size)
+					if _, err := io.ReadFull(tr, data); err != nil { //nolint:gosec // G110: extracts digest-verified image layer
+						loopErr = err
+						break
+					}
+				}
+				jobWG.Add(1)
+				jobs <- extractJob{path: targetPath, data: data}
+			} else {
+				jobWG.Wait()
+				if stopped.Load() {
+					break
+				}
+				out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+				if err != nil {
+					loopErr = err
+					break
+				}
+				_, copyErr := io.CopyBuffer(out, tr, streamBuf) //nolint:gosec // G110: extracts digest-verified image layer
+				closeErr := out.Close()
+				if copyErr != nil {
+					loopErr = copyErr
+				} else if closeErr != nil {
+					loopErr = closeErr
+				}
+			}
+		case tar.TypeSymlink:
+			loopErr = ErrTarSymlinkUnsupported
+		}
+		if loopErr != nil {
+			break
+		}
+	}
+
+	if loopErr != nil {
+		setErr(loopErr)
+	}
+	close(jobs)
+	workersWG.Wait()
+	return firstErr
 }
 
 func checkAnotherGzipMember(br *bufio.Reader) (bool, error) {
@@ -125,11 +353,15 @@ func Inflate(gzPath, tarPath string) error {
 
 // LayerWriter writes layer entries with canonical metadata.
 type LayerWriter struct {
-	tw *tar.Writer
+	tw  *tar.Writer
+	buf []byte
 }
 
 func NewLayerWriter(w io.Writer) *LayerWriter {
-	return &LayerWriter{tw: tar.NewWriter(w)}
+	return &LayerWriter{
+		tw:  tar.NewWriter(w),
+		buf: make([]byte, 64*1024),
+	}
 }
 
 // AddDir adds a directory entry with mode 0755 and zero timestamp.
@@ -158,7 +390,7 @@ func (w *LayerWriter) AddFile(path string, size int64, content io.Reader) error 
 	if err := w.tw.WriteHeader(hdr); err != nil {
 		return err
 	}
-	written, err := io.Copy(w.tw, content)
+	written, err := io.CopyBuffer(w.tw, content, w.buf)
 	if err != nil {
 		return err
 	}

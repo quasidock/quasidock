@@ -7,6 +7,28 @@
   "path": ["opt/ddev/bin", "usr/bin"],
   "permissions": {"sandbox": "low", "network": true},
   "labels": {"io.quasidock.dynamic-listeners": "true"},
+  "builds": [
+    {
+      "name": "router",
+      "sdk": {
+        "go": "go:1.27.3@sha256:7ce8afd12dc7371e8f546f455036b941fdfdcbbaa81cefb3c320ea693d951ccc"
+      },
+      "stages": [
+        {
+          "name": "router",
+          "sources": [{"path": "router"}],
+          "shell": "cmd",
+          "env": {"CGO_ENABLED": "0", "GOWORK": "off"},
+          "vendor": {
+            "commands": ["go mod vendor"],
+            "dir": "vendor",
+            "sha256": "2517229de771b47318039b13e770cae73603f3067d52aef0da56ed5b404172cd"
+          },
+          "build": ["go build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w\" -o \"%PREFIX%\\ddev-router.exe\" ."]
+        }
+      ]
+    }
+  ],
   "stages": [
     {
       "name": "base",
@@ -16,34 +38,17 @@
       "name": "traefik",
       "sources": [
         {
-          "url": "https://github.com/traefik/traefik/releases/download/v3.8.0/traefik_v3.8.0_windows_amd64.zip",
-          "sha256": "bcbd077402cf4a1fbc638c594252a8881e6839fc37e11240d691d61c458025af",
+          "image": "traefik:3.8@sha256:578439e12b5f564e932c13f87477ca97fa6c12af1c9e4f94ac2f38741079eb95",
+          "dest": "opt/traefik"
+        },
+        {
+          "build": {"name": "router", "paths": ["ddev-router.exe"]},
           "dest": "opt/traefik/"
         },
         {"path": "router-start", "dest": "opt/ddev/router-start"},
         {"path": "router-health", "dest": "healthcheck.sh"},
         {"path": "volume-chown", "dest": "opt/ddev/bin/chown"}
       ]
-    },
-    {
-      "name": "router",
-      "sources": [
-        {"path": "router"},
-        {
-          "url": "https://go.dev/dl/go1.27.3.windows-amd64.zip",
-          "sha256": "f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff",
-          "strip": 1,
-          "dest": ".toolchain"
-        }
-      ],
-      "shell": "cmd",
-      "env": {"CGO_ENABLED": "0", "GOWORK": "off", "GOTOOLCHAIN": "local"},
-      "vendor": {
-        "commands": [".toolchain\\bin\\go.exe mod vendor"],
-        "dir": "vendor",
-        "sha256": "2517229de771b47318039b13e770cae73603f3067d52aef0da56ed5b404172cd"
-      },
-      "build": [".toolchain\\bin\\go.exe build -mod=vendor -trimpath -buildvcs=false -ldflags \"-s -w\" -o \"%PREFIX%\\opt\\traefik\\ddev-router.exe\" ."]
     }
   ]
 }

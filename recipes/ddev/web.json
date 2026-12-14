@@ -17,12 +17,47 @@
     "SSL_CERT_FILE": "${roots}"
   },
   "labels": {"com.ddev.image-tag": "v1.25.5", "io.quasidock.private-listener.fastcgi": "true"},
-  "cleanup": ["openssh.tar.zst", "heimdal-libs.tar.zst", "rsync.tar.zst", "popt.tar.zst", "libxxhash.tar.zst", "unzip.tar.zst"],
   "permissions": {
     "sandbox": "low",
     "network": true,
     "services": [{"name": "http", "port": 80}, {"name": "fastcgi", "port": 19000}]
   },
+  "builds": [
+    {
+      "name": "msys-packages",
+      "stages": [
+        {
+          "name": "packages",
+          "sources": [
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/openssh-10.6p2-3-x86_64.pkg.tar.zst",
+              "sha256": "e985cb85e42bf11d41bc5d1eb1ceced07e2d4f34214a31d94770107735769566"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/heimdal-libs-7.8.0-10-x86_64.pkg.tar.zst",
+              "sha256": "bee45d2c33382d421a952e57198a46280c404aa8578cdd7a989ffa50db63128b"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/rsync-3.5.2-2-x86_64.pkg.tar.zst",
+              "sha256": "e27c183d8af0ed250dc7502ba3b4aebe5c32086c4252fe4f16a4cff328c8e803"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/popt-1.19-2-x86_64.pkg.tar.zst",
+              "sha256": "ef164a2f0220c009e0cca30c1ab88c585e013db3e4b7752ed82ea7321f86ec72"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/libxxhash-0.8.4-1-x86_64.pkg.tar.zst",
+              "sha256": "ba784ad117626401cd5d3ec0cf70399f9de72a63755f96c28fa2032303f9c330"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/unzip-6.0-7-x86_64.pkg.tar.zst",
+              "sha256": "24b1db2c9511a002f500666b8077262e9c0f3f7fccc2bf5ccefa02095ece16fd"
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "stages": [
     {
       "name": "base",
@@ -36,52 +71,29 @@
           "dest": "opt/nginx"
         },
         {
-          "url": "https://repo.msys2.org/msys/x86_64/openssh-10.6p2-3-x86_64.pkg.tar.zst",
-          "sha256": "e985cb85e42bf11d41bc5d1eb1ceced07e2d4f34214a31d94770107735769566",
-          "type": "file",
-          "dest": "openssh.tar.zst"
+          "build": {
+            "name": "msys-packages",
+            "paths": [
+              "usr/bin/ssh.exe",
+              "usr/bin/ssh-add.exe",
+              "usr/bin/ssh-keygen.exe",
+              "usr/bin/msys-*.dll",
+              "usr/bin/rsync.exe",
+              "usr/bin/unzip.exe"
+            ]
+          },
+          "dest": "usr/bin/"
         },
-        {
-          "url": "https://repo.msys2.org/msys/x86_64/heimdal-libs-7.8.0-10-x86_64.pkg.tar.zst",
-          "sha256": "bee45d2c33382d421a952e57198a46280c404aa8578cdd7a989ffa50db63128b",
-          "type": "file",
-          "dest": "heimdal-libs.tar.zst"
-        },
-        {
-          "url": "https://repo.msys2.org/msys/x86_64/rsync-3.5.2-2-x86_64.pkg.tar.zst",
-          "sha256": "e27c183d8af0ed250dc7502ba3b4aebe5c32086c4252fe4f16a4cff328c8e803",
-          "type": "file",
-          "dest": "rsync.tar.zst"
-        },
-        {
-          "url": "https://repo.msys2.org/msys/x86_64/popt-1.19-2-x86_64.pkg.tar.zst",
-          "sha256": "ef164a2f0220c009e0cca30c1ab88c585e013db3e4b7752ed82ea7321f86ec72",
-          "type": "file",
-          "dest": "popt.tar.zst"
-        },
-        {
-          "url": "https://repo.msys2.org/msys/x86_64/libxxhash-0.8.4-1-x86_64.pkg.tar.zst",
-          "sha256": "ba784ad117626401cd5d3ec0cf70399f9de72a63755f96c28fa2032303f9c330",
-          "type": "file",
-          "dest": "libxxhash.tar.zst"
-        },
-        {
-          "url": "https://repo.msys2.org/msys/x86_64/unzip-6.0-7-x86_64.pkg.tar.zst",
-          "sha256": "24b1db2c9511a002f500666b8077262e9c0f3f7fccc2bf5ccefa02095ece16fd",
-          "type": "file",
-          "dest": "unzip.tar.zst"
-        },
+        {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/openssh"]}, "dest": "usr/share/licenses/openssh"},
+        {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/rsync"]}, "dest": "usr/share/licenses/rsync"},
+        {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/popt"]}, "dest": "usr/share/licenses/popt"},
+        {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/libxxhash"]}, "dest": "usr/share/licenses/libxxhash"},
+        {"build": {"name": "msys-packages", "paths": ["usr/share/licenses/unzip"]}, "dest": "usr/share/licenses/unzip"},
         {
           "url": "https://getcomposer.org/download/2.11.3/composer.phar",
           "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
           "type": "file",
           "dest": "usr/local/bin/composer"
-        },
-        {
-          "url": "https://www.php.net/distributions/php-8.4.28.tar.xz",
-          "sha256": "0c8ec360e5dd8154f270b2fd50cd44ecc824e6ee39c85f911312b80d4daecd72",
-          "type": "file",
-          "dest": "usr/src/php.tar.xz"
         },
         {
           "url": "https://github.com/longxinH/xhprof/archive/refs/tags/v2.3.10.tar.gz",
@@ -95,6 +107,10 @@
           "sha256": "8e527755441097094b1ad0c3be8034f157aed67939c2dc51bc3cc40447a38ede",
           "strip": 1,
           "dest": "opt/ddev/php-profiler"
+        },
+        {
+          "path": "build-web-extensions.sh",
+          "dest": "usr/src/build-web-extensions.sh"
         }
       ],
       "shell": "msys2",
@@ -105,15 +121,7 @@
         "PHP_LDFLAGS": "-Wl,-O1"
       },
       "build": [
-        "tar -xf /openssh.tar.zst -C / usr/bin/ssh.exe usr/bin/ssh-add.exe usr/bin/ssh-keygen.exe usr/share/licenses/openssh",
-        "tar -xf /heimdal-libs.tar.zst -C / --wildcards 'usr/bin/*.dll'",
-        "tar -xf /rsync.tar.zst -C / usr/bin/rsync.exe usr/share/licenses/rsync",
-        "tar -xf /popt.tar.zst -C / usr/bin/msys-popt-0.dll usr/share/licenses/popt",
-        "tar -xf /libxxhash.tar.zst -C / usr/bin/msys-xxhash-0.dll usr/share/licenses/libxxhash",
-        "tar -xf /unzip.tar.zst -C / usr/bin/unzip.exe usr/share/licenses/unzip",
-        "docker-php-source extract && cp -r /opt/ddev/mysql /usr/src/php/ext/quasidock_ddev_mysql && mv /usr/src/xhprof/extension /usr/src/php/ext/xhprof",
-        "docker-php-ext-install -j\"$(nproc)\" xhprof pdo_mysql mysqli quasidock_ddev_mysql && docker-php-source delete && php --ri pdo_mysql && php --ri mysqli && php --ri quasidock_ddev_mysql",
-        "php --ri xhprof && rm /usr/local/etc/php/conf.d/docker-php-ext-xhprof.ini && rm -rf /usr/src/xhprof"
+        "sh /usr/src/build-web-extensions.sh"
       ]
     },
     {
@@ -129,16 +137,15 @@
         {"path": "web-xhprof", "dest": "opt/ddev/bin/disable_xhprof"},
         {"path": "collector.php", "dest": "opt/ddev/collector.php"},
         {
-          "image": "ddev-dbserver-mariadb-11.8:1.25.5@sha256:ed33d177705bb1d0b17a13fa054c46a76926b9f656955f77f1697655d9d7f6e3",
-          "image_context": "db",
+          "image": "mariadb:11.8@sha256:054157e867a9e2b18791f8efb035f008d8b79b621431181f308e19cde01c3465",
+          "image_context": "mariadb",
           "image_paths": [
-            "opt/mariadb/bin/mariadb.exe",
-            "opt/mariadb/bin/mariadb-dump.exe",
-            "opt/mariadb/bin/msvcp140.dll",
-            "opt/mariadb/bin/vcruntime140.dll",
-            "opt/mariadb/bin/vcruntime140_1.dll",
-            "opt/mariadb/COPYING",
-            "opt/mariadb/THIRDPARTY"
+            "bin/mariadb.exe",
+            "bin/mariadb-dump.exe",
+            "bin/libmariadb.dll",
+            "LICENSE.mariadb",
+            "LICENSE.openssl",
+            "licenses/connector-c.txt"
           ],
           "dest": "opt/mariadb/bin/"
         },

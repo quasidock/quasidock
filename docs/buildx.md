@@ -77,9 +77,9 @@ quasidock buildx bake --set app.tags=ghcr.io/example/app:v2 --push
 - `x-quasidock-recipe` attribute in HCL/JSON/Compose targets to reference a native `quasidock.json` recipe
 - `--set TARGET_GLOB.ATTR=VALUE` overrides, `--print` (offline JSON plan without opening the store), `--load`, `--push`, `--no-cache`, `--pull`, `--metadata-file`, and `--progress`
 
-Targets run sequentially because Windows recipe builds exclusively mount `B:`.
+Independent Bake targets run concurrently (up to four at a time) respecting `target:` DAG edges, while recipe stages with build commands serialize around `B:` and release `B:` before layer packing and deployment.
 
-The [DDEV image group](ddev.md) builds the web, database, utilities, SSH agent, Traefik router and XHGui images with pinned Windows dependencies. To build just the standalone XHGui image and its DDEV derivative, run `quasidock buildx bake -f recipes/ddev/docker-bake.hcl ddev-xhgui`. The `ddev-xhgui` target takes the standalone image from `target:xhgui`.
+The [DDEV image group](ddev.md) builds the web, database, utilities, SSH agent, Traefik router and XHGui images with pinned Windows dependencies. By default `web` and `ddev-xhgui` use the published pinned `php:8.4-fpm` and `xhgui:0.23.7` images; pass `--set web.contexts.php=target:php-fpm` or `--set ddev-xhgui.contexts.xhgui=target:xhgui` to build those base targets locally as well.
 
 ## Out of Scope
 

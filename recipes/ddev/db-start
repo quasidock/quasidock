@@ -1,6 +1,7 @@
 #!/usr/bin/sh
 set -eu
 
+mkdir -p /var/lib/mysql
 marker=/var/lib/mysql/db_mariadb_version.txt
 if test -e "$marker" && test "$(cat "$marker")" != mariadb_11.8; then
     echo 'This volume belongs to a different DDEV database version' >&2

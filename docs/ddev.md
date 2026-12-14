@@ -2,7 +2,7 @@
 
 The Windows recipes target stock DDEV v1.25.5 and its Drupal 11 profile with PHP 8.4 FPM, NGINX, Composer 2, and MariaDB 11.8. Traefik serves project hostnames over HTTP and HTTPS on loopback. The DDEV SSH agent shares keys with the project's web container. Use an NTFS workspace and an isolated QuasiDock store.
 
-Build QuasiDock and the six DDEV images with `task ddev:images`. Bake also builds the PHP-FPM base for the web server and the standalone XHGui base for the profiler dashboard. For an existing QuasiDock executable, run this from the repository root.
+Build QuasiDock and the six DDEV images with `task ddev:images`. Bake uses the pinned published `php:8.4-fpm`, `xhgui:0.23.7`, `mariadb:11.8`, `traefik:3.8`, and `go:1.27.3` images by default, and still defines optional `php-fpm` and `xhgui` targets for local overrides (`--set web.contexts.php=target:php-fpm` or `--set ddev-xhgui.contexts.xhgui=target:xhgui`). For an existing QuasiDock executable, run this from the repository root.
 
 ```powershell
 .\out\bin\quasidock.exe buildx bake -f recipes/ddev/docker-bake.hcl
@@ -16,7 +16,7 @@ Use the stock [DDEV v1.25.5 Windows ZIP](https://github.com/ddev/ddev/releases/t
 .\tests\ddev\smoke.ps1 -Ddev C:\tools\ddev\ddev.exe
 ```
 
-The test compares DDEV image digests from two clean stores. It exports the PHP base built in the first store and pins the second build to that exact digest. It starts two disposable Drupal-profile projects with automatically assigned host ports and verifies that each project reaches its own database through DDEV's generated `db:3306` settings. It also checks HTTP, HTTPS, SSH signing, Composer, SQL persistence across restarts, and database snapshot creation. The PHP-FPM test generates and serves a WebP derivative from a JPEG. The Composer checks cover the writable cache, `unzip`, and the `rsync` transfer from `/tmp` to the project mount. The test uses an isolated certificate authority and curl hostname resolution. Pass `-DirectOnly` to test a single project over direct loopback HTTP.
+The test compares the six DDEV image digests from two clean stores. It starts two disposable Drupal-profile projects with automatically assigned host ports and verifies that each project reaches its own database through DDEV's generated `db:3306` settings. It also checks HTTP, HTTPS, SSH signing, Composer, SQL persistence across restarts, and database snapshot creation. The PHP-FPM test generates and serves a WebP derivative from a JPEG. The Composer checks cover the writable cache, `unzip`, and the `rsync` transfer from `/tmp` to the project mount. The test uses an isolated certificate authority and curl hostname resolution. Pass `-DirectOnly` to test a single project over direct loopback HTTP.
 
 ## Use a local Drupal project
 

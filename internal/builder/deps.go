@@ -41,6 +41,8 @@ func (d *Dependency) Runtime() oci.Runtime {
 	}
 }
 
+var depFlights singleFlight
+
 func ResolveDependency(ctx *context.Context, recipePath string, kind DependencyKind, alias, reference string) (*Dependency, error) {
 	envRegistry := ""
 	if ctx != nil && ctx.Env != nil {
@@ -66,21 +68,36 @@ func ResolveDependency(ctx *context.Context, recipePath string, kind DependencyK
 		manifest = usable.Manifest
 		config = usable.Config
 	} else {
-		fetched, err := remote.Fetch(ctx.Store, envRegistry, reference, ctx.Verbose)
-		if err != nil {
+		flightKey := strings.ToLower(ctx.Store.Root) + "\x00" + envRegistry + "\x00" + digest
+		if _, err := depFlights.Do(flightKey, func() (string, error) {
+			if cached, readErr := ctx.Store.ReadUsableImage(digest); readErr == nil && cached != nil {
+				_ = lazy.EnsureServed(ctx.Store, cached.Manifest.Layers, ctx.Verbose)
+				return "", nil
+			}
+			fetched, fetchErr := remote.Fetch(ctx.Store, envRegistry, reference, ctx.Verbose)
+			if fetchErr != nil {
+				return "", fetchErr
+			}
+			if fetched.ManifestDigest != digest {
+				atIdx := strings.IndexByte(reference, '@')
+				refPrefix := reference
+				if atIdx >= 0 {
+					refPrefix = reference[:atIdx]
+				}
+				return "", fmt.Errorf("%s: %s %s: %s is a multi-platform index; pin its image for windows/amd64:\n  %q@%s",
+					recipePath, kind, alias, digest, refPrefix, fetched.ManifestDigest)
+			}
+			return "", nil
+		}); err != nil {
 			return nil, err
 		}
-		if fetched.ManifestDigest != digest {
-			atIdx := strings.IndexByte(reference, '@')
-			refPrefix := reference
-			if atIdx >= 0 {
-				refPrefix = reference[:atIdx]
-			}
-			return nil, fmt.Errorf("%s: %s %s: %s is a multi-platform index; pin its image for windows/amd64:\n  %q@%s",
-				recipePath, kind, alias, digest, refPrefix, fetched.ManifestDigest)
+		usable, err := ctx.Store.ReadUsableImage(digest)
+		if err != nil || usable == nil {
+			return nil, fmt.Errorf("%s: %s %s: image %s missing after pull: %w", recipePath, kind, alias, digest, err)
 		}
-		manifest = fetched.Manifest
-		config = fetched.Config
+		_ = lazy.EnsureServed(ctx.Store, usable.Manifest.Layers, ctx.Verbose)
+		manifest = usable.Manifest
+		config = usable.Config
 	}
 
 	if target.AppID != nil && !strings.EqualFold(*target.AppID, config.ID) {

@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/quasidock/quasidock/internal/win32"
@@ -553,16 +556,107 @@ func RemoveTree(path string) error {
 	if attrs&win32.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return win32.RemoveDirectory(path)
 	}
-	entries, err := os.ReadDir(path)
+	return removeDirContents(path)
+}
+
+func removeDirContents(dir string) error {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
+
+	var files []string
+	var subdirs []string
+	var reparseDirs []string
+	var fallbacks []string
+
 	for _, entry := range entries {
-		if err := RemoveTree(filepath.Join(path, entry.Name())); err != nil {
+		child := filepath.Join(dir, entry.Name())
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			fallbacks = append(fallbacks, child)
+			continue
+		}
+		fad, ok := info.Sys().(*syscall.Win32FileAttributeData)
+		if !ok {
+			fallbacks = append(fallbacks, child)
+			continue
+		}
+		attrs := win32.DWORD(fad.FileAttributes)
+		switch {
+		case attrs&win32.FILE_ATTRIBUTE_DIRECTORY == 0:
+			files = append(files, child)
+		case attrs&win32.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+			reparseDirs = append(reparseDirs, child)
+		default:
+			subdirs = append(subdirs, child)
+		}
+	}
+
+	for _, p := range reparseDirs {
+		if err := win32.RemoveDirectory(p); err != nil {
 			return err
 		}
 	}
-	return win32.RemoveDirectory(path)
+	if err := unlinkFiles(files); err != nil {
+		return err
+	}
+	for _, sub := range subdirs {
+		if err := removeDirContents(sub); err != nil {
+			return err
+		}
+	}
+	for _, fb := range fallbacks {
+		if err := RemoveTree(fb); err != nil {
+			return err
+		}
+	}
+	return win32.RemoveDirectory(dir)
+}
+
+func unlinkFiles(files []string) error {
+	if len(files) < 32 {
+		for _, p := range files {
+			if err := win32.UnlinkFile(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	numWorkers := min(runtime.NumCPU(), 8, len(files))
+	if numWorkers < 1 {
+		numWorkers = 1
+	}
+	var next atomic.Int64
+	var firstErr error
+	var errOnce sync.Once
+
+	var wg sync.WaitGroup
+	wg.Add(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := next.Add(1) - 1
+				if idx >= int64(len(files)) {
+					return
+				}
+				if err := win32.UnlinkFile(files[idx]); err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						next.Store(int64(len(files)))
+					})
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func TreeSize(path string) uint64 {

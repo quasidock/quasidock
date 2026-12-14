@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStripComponentsAndNormalize(t *testing.T) {
@@ -241,5 +243,113 @@ func TestTreeWriteFilesAndSync(t *testing.T) {
 	}
 	if hexDigest == "" {
 		t.Fatalf("expected non-empty hex digest")
+	}
+}
+
+func TestTreeParallelWriteFilesAndPipelinedWriteTar(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcDir := filepath.Join(tmpDir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := New()
+	if err := tr.AddDir("empty_dir"); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := make(map[string][]byte)
+	// Add >100 files across nested dirs, mixing empty, small, and >256 KiB ContentFile plus ContentBytes.
+	for i := 0; i < 120; i++ {
+		var data []byte
+		switch {
+		case i == 0:
+			data = nil
+		case i == 50:
+			data = bytes.Repeat([]byte("BIG_TAR_PAYLOAD_"), 20000) // ~320 KiB (>256 KiB threshold)
+		default:
+			data = []byte(fmt.Sprintf("payload-%03d-%s", i, bytes.Repeat([]byte("x"), i%17)))
+		}
+		rel := fmt.Sprintf("sub/%02d/file-%03d.txt", i%5, i)
+		if i%11 == 0 {
+			if err := tr.AddFile(rel, Content{Kind: ContentBytes, Data: data}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			diskPath := filepath.Join(srcDir, fmt.Sprintf("f-%03d.bin", i))
+			if err := os.WriteFile(diskPath, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := tr.AddFile(rel, Content{
+				Kind:     ContentFile,
+				FilePath: diskPath,
+				FileSize: int64(len(data)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expected[rel] = data
+	}
+
+	// Verify WriteFiles writes every file cleanly in parallel.
+	outDir := filepath.Join(tmpDir, "out")
+	if err := tr.WriteFiles(outDir); err != nil {
+		t.Fatalf("WriteFiles failed: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(outDir, "empty_dir")); err != nil || !info.IsDir() {
+		t.Fatalf("expected empty_dir directory, got info=%v err=%v", info, err)
+	}
+	for rel, want := range expected {
+		got, err := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("reading %s: %v", rel, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s mismatch (got %d bytes, want %d bytes)", rel, len(got), len(want))
+		}
+	}
+
+	// Verify pipelined WriteTar output is byte-for-byte identical to a straightforward serial tar writer.
+	var gotTar bytes.Buffer
+	if err := tr.WriteTar(&gotTar); err != nil {
+		t.Fatalf("WriteTar failed: %v", err)
+	}
+
+	var wantTar bytes.Buffer
+	tw := tar.NewWriter(&wantTar)
+	for _, node := range tr.Sorted() {
+		if node.Content.Kind == ContentDir {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:     node.Path + "/",
+				Mode:     0o755,
+				Typeflag: tar.TypeDir,
+				ModTime:  time.Unix(0, 0).UTC(),
+				Format:   tar.FormatPAX,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		data := expected[node.Path]
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     node.Path,
+			Mode:     0o644,
+			Size:     int64(len(data)),
+			Typeflag: tar.TypeReg,
+			ModTime:  time.Unix(0, 0).UTC(),
+			Format:   tar.FormatPAX,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(gotTar.Bytes(), wantTar.Bytes()) {
+		t.Fatalf("pipelined WriteTar bytes differ from serial reference (got %d, want %d)", gotTar.Len(), wantTar.Len())
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/dockerfile"
@@ -166,29 +167,119 @@ func RunBake(ctx *context.Context, opts BakeOptions) (map[string]*BuildOutcome, 
 	depRefs := make(map[string]string, len(planOrder))
 	metadata := make(map[string]BuildMetadata, len(planOrder))
 
-	for _, name := range planOrder {
-		bt := cfg.Targets[name]
-		req, err := bakeTargetToBuildRequest(bt, opts, neededTargets[name], depRefs)
-		if err != nil {
-			return nil, fmt.Errorf("target %q: %w", name, err)
+	if len(planOrder) > 0 {
+		bakeCtx := *ctx
+		var ioMu sync.Mutex
+		if ctx.Stdout != nil {
+			bakeCtx.Stdout = &bakeSyncWriter{mu: &ioMu, w: ctx.Stdout}
+		} else {
+			bakeCtx.Stdout = &bakeSyncWriter{mu: &ioMu, w: os.Stdout}
 		}
-		ctx.Note("baking target %s", name)
-		outcome, err := RunBuild(ctx, req)
-		if err != nil {
-			return nil, fmt.Errorf("target %q: %w", name, err)
+		if ctx.Stderr != nil {
+			bakeCtx.Stderr = &bakeSyncWriter{mu: &ioMu, w: ctx.Stderr}
+		} else {
+			bakeCtx.Stderr = &bakeSyncWriter{mu: &ioMu, w: os.Stderr}
 		}
-		outcomes[name] = outcome
-		metadata[name] = outcome.Metadata
 
-		if outcome.Image != nil {
-			ref := outcome.Image.ManifestDigest
-			if len(req.Tags) > 0 {
-				tagBase, _, _ := strings.Cut(req.Tags[0], "@")
-				ref = tagBase + "@" + outcome.Image.ManifestDigest
-			} else if outcome.Image.Config.ID != "" {
-				ref = outcome.Image.Config.ID + "@" + outcome.Image.ManifestDigest
+		inDegree := make(map[string]int, len(planOrder))
+		dependents := make(map[string][]string, len(planOrder))
+		for _, name := range planOrder {
+			bt := cfg.Targets[name]
+			seenDeps := make(map[string]bool)
+			for _, v := range bt.Contexts {
+				if dep, isTarget := strings.CutPrefix(v, "target:"); isTarget && !seenDeps[dep] {
+					seenDeps[dep] = true
+					inDegree[name]++
+					dependents[dep] = append(dependents[dep], name)
+				}
 			}
-			depRefs[name] = ref
+		}
+
+		var queue []string
+		for _, name := range planOrder {
+			if inDegree[name] == 0 {
+				queue = append(queue, name)
+			}
+		}
+
+		var (
+			mu       sync.Mutex
+			cond     = sync.NewCond(&mu)
+			active   int
+			firstErr error
+		)
+
+		numWorkers := min(len(planOrder), 4)
+		var wg sync.WaitGroup
+		wg.Add(numWorkers)
+		for w := 0; w < numWorkers; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					mu.Lock()
+					for firstErr == nil && len(queue) == 0 && active > 0 {
+						cond.Wait()
+					}
+					if firstErr != nil || (len(queue) == 0 && active == 0) {
+						mu.Unlock()
+						return
+					}
+					name := queue[0]
+					queue = queue[1:]
+					active++
+					bt := cfg.Targets[name]
+					depRefsSnap := maps.Clone(depRefs)
+					mu.Unlock()
+
+					req, reqErr := bakeTargetToBuildRequest(bt, opts, neededTargets[name], depRefsSnap)
+					var outcome *BuildOutcome
+					if reqErr != nil {
+						reqErr = fmt.Errorf("target %q: %w", name, reqErr)
+					} else {
+						bakeCtx.Note("baking target %s", name)
+						outcome, reqErr = RunBuild(&bakeCtx, req)
+						if reqErr != nil {
+							reqErr = fmt.Errorf("target %q: %w", name, reqErr)
+						}
+					}
+
+					mu.Lock()
+					active--
+					if reqErr != nil {
+						if firstErr == nil {
+							firstErr = reqErr
+						}
+						cond.Broadcast()
+						mu.Unlock()
+						continue
+					}
+
+					outcomes[name] = outcome
+					metadata[name] = outcome.Metadata
+					if outcome.Image != nil {
+						ref := outcome.Image.ManifestDigest
+						if len(req.Tags) > 0 {
+							tagBase, _, _ := strings.Cut(req.Tags[0], "@")
+							ref = tagBase + "@" + outcome.Image.ManifestDigest
+						} else if outcome.Image.Config.ID != "" {
+							ref = outcome.Image.Config.ID + "@" + outcome.Image.ManifestDigest
+						}
+						depRefs[name] = ref
+					}
+					for _, child := range dependents[name] {
+						inDegree[child]--
+						if inDegree[child] == 0 {
+							queue = append(queue, child)
+						}
+					}
+					cond.Broadcast()
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
 		}
 	}
 
@@ -199,6 +290,17 @@ func RunBake(ctx *context.Context, opts BakeOptions) (map[string]*BuildOutcome, 
 	}
 
 	return outcomes, nil
+}
+
+type bakeSyncWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (s *bakeSyncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
 }
 
 // LoadBakeConfig reads the specified bake/compose files (or discovers default files in cwd).

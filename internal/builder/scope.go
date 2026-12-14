@@ -176,6 +176,38 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 	}
 
 	if building {
+		// Pre-pull and pre-deploy stage image sources before acquiring B:, so other
+		// concurrent bake targets can use B: while large rootfs layers download/unpack.
+		predeployed := make(map[string]bool)
+		for _, m := range r.Stages {
+			for _, src := range m.Sources {
+				if src.Image == nil {
+					continue
+				}
+				dep, err := ResolveDependency(ctx, recipePath, DependencySource, m.Name, *src.Image)
+				if err != nil {
+					return nil, err
+				}
+				if predeployed[dep.ManifestDigest] {
+					continue
+				}
+				predeployed[dep.ManifestDigest] = true
+				descs := []oci.Descriptor{dep.Layer()}
+				if dep.Config.Rootfs == oci.RootfsMSYS2 && dep.Config.DataLayer != "" {
+					descs = append(descs, oci.DataDescriptor(&dep.Manifest, &dep.Config))
+				}
+				_, locks, err := ctx.Store.UseLayers(descs)
+				if err != nil {
+					return nil, err
+				}
+				result.releases = append(result.releases, func() {
+					for _, lock := range locks {
+						lock.Release()
+					}
+				})
+			}
+		}
+
 		br, err := initBuildRoot(ctx, r, tools.list, opts.Secrets, opts.SecretLookup)
 		if err != nil {
 			return nil, err
@@ -202,6 +234,9 @@ func executeScope(ctx *context.Context, r *recipe.Recipe, recipePath string, pro
 		if err != nil {
 			return nil, err
 		}
+		// All build commands and output scanning from B:\prefix are finished; release B:
+		// immediately so another bake target can build while this target packs and deploys.
+		root.ReleaseBuildDrive(ctx, opts.KeepBuildDir)
 		appTree = t
 	} else {
 		appTree = tree.New()

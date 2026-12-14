@@ -1,9 +1,15 @@
 package store
 
 import (
+	"bytes"
+	"errors"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/quasidock/quasidock/internal/format"
 	"github.com/quasidock/quasidock/internal/oci"
 )
 
@@ -191,4 +197,200 @@ func TestStoreGrants(t *testing.T) {
 	if len(a) != 0 {
 		t.Fatalf("expected 0 grants after delete, got %d", len(a))
 	}
+}
+
+func TestStoreConcurrentDeploy(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeLayer := func(name string, payload []byte) oci.Descriptor {
+		t.Helper()
+		var gzBuf bytes.Buffer
+		gw, err := format.GzipWriter(&gzBuf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lw := format.NewLayerWriter(gw)
+		if err := lw.AddDir("bin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := lw.AddFile(name, int64(len(payload)), bytes.NewReader(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err := lw.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		d, err := st.PutBlob(gzBuf.Bytes(), oci.MediaTypeLayerTarGzip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	payload := []byte("concurrent-deploy-payload")
+	desc := makeLayer("bin/app.exe", payload)
+	payloadB := []byte("concurrent-deploy-payload-b")
+	descB := makeLayer("bin/other.exe", payloadB)
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers+2)
+	dests := make(chan string, workers)
+	wg.Add(workers + 2)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			d, err := st.Deploy(desc)
+			if err != nil {
+				errs <- err
+				return
+			}
+			dests <- d
+		}()
+	}
+	for _, item := range []struct {
+		desc oci.Descriptor
+		rel  string
+		want []byte
+	}{
+		{descB, filepath.Join("bin", "other.exe"), payloadB},
+		{descB, filepath.Join("bin", "other.exe"), payloadB},
+	} {
+		go func() {
+			defer wg.Done()
+			d, err := st.Deploy(item.desc)
+			if err != nil {
+				errs <- err
+				return
+			}
+			got, err := os.ReadFile(filepath.Join(d, item.rel))
+			if err != nil || !bytes.Equal(got, item.want) {
+				errs <- os.ErrInvalid
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(dests)
+
+	for err := range errs {
+		t.Fatalf("concurrent Deploy failed: %v", err)
+	}
+	var firstDest string
+	for d := range dests {
+		if firstDest == "" {
+			firstDest = d
+		} else if d != firstDest {
+			t.Fatalf("deployed dirs differ: %s vs %s", d, firstDest)
+		}
+		got, err := os.ReadFile(filepath.Join(d, "bin", "app.exe"))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("deployed file mismatch: %q (err=%v)", got, err)
+		}
+	}
+	_, _ = st.DeleteDeployment(desc.Digest)
+	_, _ = st.DeleteDeployment(descB.Digest)
+}
+
+func TestRenameOrExistsRetrying(t *testing.T) {
+	t.Run("renames cleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		from := filepath.Join(dir, "from")
+		to := filepath.Join(dir, "to")
+		if err := os.MkdirAll(from, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(from, "hello.txt"), []byte("hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		existed, err := RenameOrExistsRetrying(from, to, 5000)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if existed {
+			t.Fatal("expected existed=false")
+		}
+		if got, err := os.ReadFile(filepath.Join(to, "hello.txt")); err != nil || string(got) != "hi" {
+			t.Fatalf("moved file mismatch: %q (err=%v)", got, err)
+		}
+	})
+
+	t.Run("target already exists returns immediately", func(t *testing.T) {
+		dir := t.TempDir()
+		from := filepath.Join(dir, "from")
+		to := filepath.Join(dir, "to")
+		if err := os.MkdirAll(from, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(to, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(from, "x"), []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		existed, err := RenameOrExistsRetrying(from, to, 5000)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !existed {
+			t.Fatal("expected existed=true")
+		}
+		if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+			t.Fatalf("took too long (%v), expected fast return", elapsed)
+		}
+	})
+
+	t.Run("missing source returns immediately", func(t *testing.T) {
+		dir := t.TempDir()
+		from := filepath.Join(dir, "missing")
+		to := filepath.Join(dir, "to")
+		start := time.Now()
+		existed, err := RenameOrExistsRetrying(from, to, 5000)
+		if existed {
+			t.Fatal("expected existed=false")
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected os.ErrNotExist, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+			t.Fatalf("took too long (%v), expected fast return", elapsed)
+		}
+	})
+
+	t.Run("retries while file inside source is open", func(t *testing.T) {
+		dir := t.TempDir()
+		from := filepath.Join(dir, "from")
+		to := filepath.Join(dir, "to")
+		if err := os.MkdirAll(from, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		child := filepath.Join(from, "held.bin")
+		if err := os.WriteFile(child, []byte("locked"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = f.Close()
+		}()
+		existed, err := RenameOrExistsRetrying(from, to, 5000)
+		if err != nil {
+			t.Fatalf("expected retry to succeed after closing handle, got %v", err)
+		}
+		if existed {
+			t.Fatal("expected existed=false")
+		}
+		if got, err := os.ReadFile(filepath.Join(to, "held.bin")); err != nil || string(got) != "locked" {
+			t.Fatalf("moved file mismatch: %q (err=%v)", got, err)
+		}
+	})
 }

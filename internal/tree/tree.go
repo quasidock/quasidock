@@ -10,8 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/quasidock/quasidock/internal/format"
 	"github.com/quasidock/quasidock/internal/oci"
@@ -506,10 +509,119 @@ func (t *Tree) Sorted() []Node {
 func (t *Tree) WriteTar(w io.Writer) error {
 	lw := format.NewLayerWriter(w)
 	sorted := t.Sorted()
-	for _, node := range sorted {
+	if len(sorted) < 64 {
+		for _, node := range sorted {
+			if node.Content.Kind == ContentDir {
+				if err := lw.AddDir(node.Path); err != nil {
+					return err
+				}
+				continue
+			}
+
+			r, size, closer, err := openContent(node.Content)
+			if err != nil {
+				return fmt.Errorf("adding %s to layer: %w", node.Path, err)
+			}
+			addErr := lw.AddFile(node.Path, size, r)
+			if closer != nil {
+				_ = closer.Close()
+			}
+			if addErr != nil {
+				return fmt.Errorf("adding %s to layer: %w", node.Path, addErr)
+			}
+		}
+		return lw.Finish()
+	}
+
+	const (
+		prefetchWindow  = 64
+		maxPrefetchSize = 256 * 1024
+		prefetchWorkers = 4
+	)
+
+	type prefetchedFile struct {
+		data []byte
+		err  error
+	}
+
+	results := make([]*prefetchedFile, len(sorted))
+	var resMu sync.Mutex
+	resCond := sync.NewCond(&resMu)
+
+	sem := make(chan struct{}, prefetchWindow)
+	jobs := make(chan int, prefetchWindow)
+	cancel := make(chan struct{})
+	var cancelOnce sync.Once
+	stopPrefetch := func() {
+		cancelOnce.Do(func() { close(cancel) })
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(jobs)
+		for i, node := range sorted {
+			if node.Content.Kind != ContentFile || node.Content.FileSize > maxPrefetchSize {
+				continue
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-cancel:
+				return
+			}
+			select {
+			case jobs <- i:
+			case <-cancel:
+				<-sem
+				return
+			}
+		}
+	}()
+
+	for w := 0; w < prefetchWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				c := sorted[idx].Content
+				data, err := readExactFile(c.FilePath, c.FileSize)
+				resMu.Lock()
+				results[idx] = &prefetchedFile{data: data, err: err}
+				resCond.Broadcast()
+				resMu.Unlock()
+			}
+		}()
+	}
+
+	defer func() {
+		stopPrefetch()
+		wg.Wait()
+	}()
+
+	for idx, node := range sorted {
 		if node.Content.Kind == ContentDir {
 			if err := lw.AddDir(node.Path); err != nil {
 				return err
+			}
+			continue
+		}
+
+		if node.Content.Kind == ContentFile && node.Content.FileSize <= maxPrefetchSize {
+			resMu.Lock()
+			for results[idx] == nil {
+				resCond.Wait()
+			}
+			res := results[idx]
+			results[idx] = nil
+			resMu.Unlock()
+			<-sem
+
+			if res.err != nil {
+				return fmt.Errorf("adding %s to layer: %w", node.Path, res.err)
+			}
+			if err := lw.AddFile(node.Path, int64(len(res.data)), bytes.NewReader(res.data)); err != nil {
+				return fmt.Errorf("adding %s to layer: %w", node.Path, err)
 			}
 			continue
 		}
@@ -527,6 +639,28 @@ func (t *Tree) WriteTar(w io.Writer) error {
 		}
 	}
 	return lw.Finish()
+}
+
+func readExactFile(filePath string, expectedSize int64) ([]byte, error) {
+	if expectedSize == 0 {
+		f, err := os.Open(filePath)
+		if err != nil {
+			return nil, err
+		}
+		_ = f.Close()
+		return nil, nil
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	data := make([]byte, expectedSize)
+	if _, err := io.ReadFull(f, data); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // ContentHash returns the SHA256 digest of the tree as an uncompressed tar layer.
@@ -595,46 +729,115 @@ func (t *Tree) AddDirFiles(dirPath, base string) error {
 
 // WriteFiles writes all nodes in the tree below destPath.
 func (t *Tree) WriteFiles(destPath string) error {
+	if err := os.MkdirAll(destPath, 0o755); err != nil {
+		return err
+	}
 	sorted := t.Sorted()
+	createdDirs := make(map[string]struct{})
+	ensureDir := func(relDir string) error {
+		if relDir == "" || relDir == "." {
+			return nil
+		}
+		if _, ok := createdDirs[relDir]; ok {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Join(destPath, filepath.FromSlash(relDir)), 0o755); err != nil {
+			return err
+		}
+		createdDirs[relDir] = struct{}{}
+		return nil
+	}
+
+	var files []Node
 	for _, node := range sorted {
-		target := filepath.Join(destPath, filepath.FromSlash(node.Path))
 		if node.Content.Kind == ContentDir {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := ensureDir(node.Path); err != nil {
 				return err
 			}
 			continue
 		}
-
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		parent := filepath.ToSlash(filepath.Dir(node.Path))
+		if err := ensureDir(parent); err != nil {
 			return err
 		}
+		files = append(files, node)
+	}
+	if len(files) == 0 {
+		return nil
+	}
 
-		r, _, closer, err := openContent(node.Content)
+	numWorkers := min(max(runtime.NumCPU(), 4), 8, len(files))
+	var next atomic.Int64
+	var zipMu sync.Mutex
+	var firstErr error
+	var errOnce sync.Once
+	setErr := func(err error) {
 		if err != nil {
-			return err
-		}
-
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			if closer != nil {
-				_ = closer.Close()
-			}
-			return err
-		}
-
-		_, copyErr := io.Copy(out, r)
-		closeErr := out.Close()
-		if closer != nil {
-			_ = closer.Close()
-		}
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
+			errOnce.Do(func() {
+				firstErr = err
+				next.Store(int64(len(files)))
+			})
 		}
 	}
-	return nil
+
+	var wg sync.WaitGroup
+	wg.Add(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 64*1024)
+			for {
+				idx := next.Add(1) - 1
+				if idx >= int64(len(files)) {
+					return
+				}
+				node := files[idx]
+				target := filepath.Join(destPath, filepath.FromSlash(node.Path))
+
+				var (
+					r      io.Reader
+					closer io.Closer
+					err    error
+				)
+				if node.Content.Kind == ContentZip {
+					zipMu.Lock()
+					r, _, closer, err = openContent(node.Content)
+					zipMu.Unlock()
+				} else {
+					r, _, closer, err = openContent(node.Content)
+				}
+				if err != nil {
+					setErr(err)
+					return
+				}
+
+				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+				if err != nil {
+					if closer != nil {
+						_ = closer.Close()
+					}
+					setErr(err)
+					return
+				}
+
+				_, copyErr := io.CopyBuffer(out, r, buf)
+				closeErr := out.Close()
+				if closer != nil {
+					_ = closer.Close()
+				}
+				if copyErr != nil {
+					setErr(copyErr)
+					return
+				}
+				if closeErr != nil {
+					setErr(closeErr)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 type Synced struct {
