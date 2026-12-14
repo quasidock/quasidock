@@ -2,6 +2,7 @@ package run
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,10 +20,61 @@ import (
 	"github.com/quasidock/quasidock/internal/win32"
 )
 
-const terminalProtocol = 1
+const (
+	terminalProtocol       = 1
+	jobObjectAssignProcess = 0x0001
+)
+
+type terminalHostRequest struct {
+	Op            string   `json:"op"`
+	Exe           string   `json:"exe,omitempty"`
+	CommandLine   string   `json:"command_line,omitempty"`
+	EnvBlock      []byte   `json:"env_block,omitempty"`
+	Cwd           string   `json:"cwd,omitempty"`
+	Mitigations   uint64   `json:"mitigations,omitempty"`
+	CreationFlags uint32   `json:"creation_flags,omitempty"`
+	Jobs          []uint64 `json:"jobs,omitempty"`
+	Cols          int16    `json:"cols,omitempty"`
+	Rows          int16    `json:"rows,omitempty"`
+	TargetPID     uint32   `json:"target_pid,omitempty"`
+}
+
+type terminalHostResponse struct {
+	OK    bool   `json:"ok"`
+	PID   uint32 `json:"pid,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+func encodeUTF16Bytes(words []uint16) []byte {
+	if len(words) == 0 {
+		return nil
+	}
+	out := make([]byte, len(words)*2)
+	for i, w := range words {
+		binary.LittleEndian.PutUint16(out[i*2:], w)
+	}
+	return out
+}
+
+func decodeUTF16Bytes(raw []byte) []uint16 {
+	if len(raw) < 2 {
+		return nil
+	}
+	out := make([]uint16, len(raw)/2)
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint16(raw[i*2:])
+	}
+	return out
+}
 
 type terminalSession struct {
 	handle        uintptr
+	helper        *process.Child
+	ctrlMu        sync.Mutex
+	ctrlIn        *os.File
+	ctrlOut       *os.File
+	ctrlEnc       *json.Encoder
+	ctrlDec       *json.Decoder
 	input, output *os.File
 	done          chan struct{}
 	resizeReady   chan struct{}
@@ -33,7 +85,7 @@ type terminalSession struct {
 	closeOnce     sync.Once
 }
 
-func newTerminal(size win32.COORD) (*terminalSession, error) {
+func newTerminal(size win32.COORD, token win32.HANDLE) (*terminalSession, error) {
 	if !win32.HasPseudoConsole() {
 		return nil, errors.New("ConPTY is unavailable on this version of Windows")
 	}
@@ -59,7 +111,100 @@ func newTerminal(size win32.COORD) (*terminalSession, error) {
 		input: input, output: output, done: make(chan struct{}),
 		resizeReady: make(chan struct{}, 1), interrupts: make(chan struct{}, 1),
 	}
-	if hr := win32.CreatePseudoConsole(size, consoleInput, consoleOutput, 0, &t.handle); hr < 0 {
+	if token != 0 {
+		exe, err := os.Executable()
+		if err != nil {
+			_ = input.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		ctrlInR, ctrlInW, err := os.Pipe()
+		if err != nil {
+			_ = input.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		ctrlOutR, ctrlOutW, err := os.Pipe()
+		if err != nil {
+			_ = ctrlInR.Close()
+			_ = ctrlInW.Close()
+			_ = input.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		nulIn, err := os.OpenFile(`\\.\NUL`, os.O_RDONLY, 0)
+		if err != nil {
+			_ = ctrlInR.Close()
+			_ = ctrlInW.Close()
+			_ = ctrlOutR.Close()
+			_ = ctrlOutW.Close()
+			_ = input.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		nulOut, err := os.OpenFile(`\\.\NUL`, os.O_WRONLY, 0)
+		if err != nil {
+			_ = nulIn.Close()
+			_ = ctrlInR.Close()
+			_ = ctrlInW.Close()
+			_ = ctrlOutR.Close()
+			_ = ctrlOutW.Close()
+			_ = input.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		cmd := process.BuildCommandLine(exe, []string{
+			"terminal-host-helper",
+			strconv.Itoa(int(size.X)),
+			strconv.Itoa(int(size.Y)),
+			strconv.FormatUint(uint64(consoleInput), 10),
+			strconv.FormatUint(uint64(consoleOutput), 10),
+			strconv.FormatUint(uint64(ctrlInR.Fd()), 10),
+			strconv.FormatUint(uint64(ctrlOutW.Fd()), 10),
+		})
+		helper, err := process.Start(process.SpawnSpec{
+			Exe:                    exe,
+			CommandLine:            cmd,
+			Token:                  token,
+			Stdio:                  &[3]win32.HANDLE{win32.HANDLE(nulIn.Fd()), win32.HANDLE(nulOut.Fd()), win32.HANDLE(nulOut.Fd())},
+			Inherit:                []win32.HANDLE{consoleInput, consoleOutput, win32.HANDLE(ctrlInR.Fd()), win32.HANDLE(ctrlOutW.Fd())},
+			BreakawayOk:            true,
+			CreationFlags:          win32.CREATE_NO_WINDOW,
+			PreserveConsoleHandler: true,
+		})
+		_ = ctrlInR.Close()
+		_ = ctrlOutW.Close()
+		_ = nulIn.Close()
+		_ = nulOut.Close()
+		if err != nil {
+			_ = ctrlInW.Close()
+			_ = ctrlOutR.Close()
+			_ = input.Close()
+			_ = output.Close()
+			return nil, fmt.Errorf("starting ConPTY helper: %w", err)
+		}
+		t.helper = helper
+		t.ctrlIn = ctrlInW
+		t.ctrlOut = ctrlOutR
+		t.ctrlEnc = json.NewEncoder(ctrlInW)
+		t.ctrlDec = json.NewDecoder(ctrlOutR)
+		var ready terminalHostResponse
+		if err := t.ctrlDec.Decode(&ready); err != nil || !ready.OK {
+			_ = ctrlInW.Close()
+			_ = ctrlOutR.Close()
+			_ = input.Close()
+			_ = output.Close()
+			process.EndJob(helper.Job)
+			helper.Close()
+			if err == nil && ready.Error != "" {
+				return nil, errors.New(ready.Error)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("waiting for ConPTY helper: %w", err)
+			}
+			return nil, errors.New("ConPTY helper failed to initialize")
+		}
+	} else if hr := win32.CreatePseudoConsole(size, consoleInput, consoleOutput, 0, &t.handle); hr < 0 {
 		_ = input.Close()
 		_ = output.Close()
 		return nil, fmt.Errorf("CreatePseudoConsole: HRESULT 0x%08x", uint32(hr))
@@ -71,7 +216,12 @@ func newTerminal(size win32.COORD) (*terminalSession, error) {
 			select {
 			case <-t.resizeReady:
 				value := t.size.Load()
-				_ = win32.ResizePseudoConsole(t.handle, win32.COORD{X: int16(value), Y: int16(value >> 16)})
+				next := win32.COORD{X: int16(value), Y: int16(value >> 16)}
+				if t.helper != nil {
+					_, _ = t.ctrlCall(terminalHostRequest{Op: "resize", Cols: next.X, Rows: next.Y})
+				} else {
+					_ = win32.ResizePseudoConsole(t.handle, next)
+				}
 			case <-t.done:
 				return
 			}
@@ -89,6 +239,78 @@ func newTerminal(size win32.COORD) (*terminalSession, error) {
 		}
 	}()
 	return t, nil
+}
+
+func (t *terminalSession) ctrlCall(req terminalHostRequest) (terminalHostResponse, error) {
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	if err := t.ctrlEnc.Encode(req); err != nil {
+		return terminalHostResponse{}, err
+	}
+	var resp terminalHostResponse
+	if err := t.ctrlDec.Decode(&resp); err != nil {
+		return terminalHostResponse{}, err
+	}
+	return resp, nil
+}
+
+func (t *terminalSession) start(spec process.SpawnSpec) (*process.Child, error) {
+	job, err := process.NewJobAllowing(spec.BreakawayOk)
+	if err != nil {
+		return nil, err
+	}
+	proc, err := t.startIn(job, spec)
+	if err != nil {
+		win32.CloseHandle(job)
+		return nil, err
+	}
+	return &process.Child{Job: job, Process: proc}, nil
+}
+
+func (t *terminalSession) startIn(job win32.HANDLE, spec process.SpawnSpec) (win32.HANDLE, error) {
+	if t.helper == nil {
+		spec.PseudoConsole = t.handle
+		return process.StartIn(job, spec)
+	}
+	allJobs := append(append([]win32.HANDLE(nil), spec.ParentJobs...), job)
+	dupJobs := make([]uint64, 0, len(allJobs))
+	self := syscall.Handle(win32.GetCurrentProcess())
+	target := syscall.Handle(t.helper.Process)
+	for _, j := range allJobs {
+		var dup syscall.Handle
+		if err := syscall.DuplicateHandle(self, syscall.Handle(j), target, &dup, jobObjectAssignProcess, false, 0); err != nil {
+			for _, existing := range dupJobs {
+				var unused syscall.Handle
+				_ = syscall.DuplicateHandle(target, syscall.Handle(existing), 0, &unused, 0, false, syscall.DUPLICATE_CLOSE_SOURCE)
+			}
+			return 0, fmt.Errorf("duplicating job handle for ConPTY helper: %w", err)
+		}
+		dupJobs = append(dupJobs, uint64(dup))
+	}
+	resp, err := t.ctrlCall(terminalHostRequest{
+		Op:            "start",
+		Exe:           spec.Exe,
+		CommandLine:   spec.CommandLine,
+		EnvBlock:      encodeUTF16Bytes(spec.EnvBlock),
+		Cwd:           spec.Cwd,
+		Mitigations:   spec.Mitigations,
+		CreationFlags: uint32(spec.CreationFlags),
+		Jobs:          dupJobs,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if !resp.OK || resp.PID == 0 {
+		if resp.Error != "" {
+			return 0, errors.New(resp.Error)
+		}
+		return 0, errors.New("ConPTY helper failed to start process")
+	}
+	proc, err := win32.OpenProcess(win32.SYNCHRONIZE|win32.PROCESS_QUERY_LIMITED_INFORMATION|win32.PROCESS_TERMINATE, false, win32.DWORD(resp.PID))
+	if err != nil {
+		return 0, fmt.Errorf("opening process started by ConPTY helper: %w", err)
+	}
+	return proc, nil
 }
 
 func (t *terminalSession) resize(size win32.COORD) {
@@ -120,7 +342,24 @@ func (t *terminalSession) close(drain bool) {
 		// Closing our input handle cancels any blocked forwarding writes.
 		_ = t.input.Close()
 		t.workers.Wait()
-		win32.ClosePseudoConsole(t.handle)
+		if t.helper != nil {
+			t.ctrlMu.Lock()
+			if t.ctrlEnc != nil {
+				_ = t.ctrlEnc.Encode(terminalHostRequest{Op: "close"})
+			}
+			_ = t.ctrlIn.Close()
+			_ = t.ctrlOut.Close()
+			t.ctrlMu.Unlock()
+			waitMs := win32.DWORD(2000)
+			if drain {
+				waitMs = win32.DWORD(attachWriteTimeout / time.Millisecond)
+			}
+			win32.WaitForSingleObject(t.helper.Process, waitMs)
+			process.EndJob(t.helper.Job)
+			t.helper.Close()
+		} else {
+			win32.ClosePseudoConsole(t.handle)
+		}
 	})
 }
 
@@ -143,13 +382,13 @@ func (t *terminalSession) pumpOutput(write func([]byte)) {
 	}
 }
 
-func (t *terminalSession) sendBreak(target win32.DWORD) error {
+func sendTerminalBreakInPseudoConsole(handle uintptr, target win32.DWORD) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	cmd := process.BuildCommandLine(exe, []string{"terminal-break-helper", strconv.FormatUint(uint64(target), 10)})
-	child, err := process.Start(process.SpawnSpec{Exe: exe, CommandLine: cmd, PseudoConsole: t.handle})
+	child, err := process.Start(process.SpawnSpec{Exe: exe, CommandLine: cmd, PseudoConsole: handle})
 	if err != nil {
 		return fmt.Errorf("starting ConPTY signal helper: %w", err)
 	}
@@ -162,6 +401,124 @@ func (t *terminalSession) sendBreak(target win32.DWORD) error {
 		return errors.New("ConPTY did not accept Ctrl+Break for the primary process")
 	}
 	return nil
+}
+
+func (t *terminalSession) sendBreak(target win32.DWORD) error {
+	if t.helper != nil {
+		resp, err := t.ctrlCall(terminalHostRequest{Op: "break", TargetPID: uint32(target)})
+		if err != nil {
+			return err
+		}
+		if !resp.OK {
+			if resp.Error != "" {
+				return errors.New(resp.Error)
+			}
+			return errors.New("ConPTY helper failed to send Ctrl+Break")
+		}
+		return nil
+	}
+	return sendTerminalBreakInPseudoConsole(t.handle, target)
+}
+
+// ServeTerminalHost hosts ConPTY inside a child helper so conhost inherits the
+// sandbox token's integrity level instead of rejecting Low-IL console input writes.
+func ServeTerminalHost(size win32.COORD, consoleInput, consoleOutput, ctrlInHandle, ctrlOutHandle win32.HANDLE) error {
+	ctrlIn := os.NewFile(uintptr(ctrlInHandle), "terminal-host-in")
+	defer ctrlIn.Close()
+	ctrlOut := os.NewFile(uintptr(ctrlOutHandle), "terminal-host-out")
+	defer ctrlOut.Close()
+	win32.SetStdHandle(win32.STD_INPUT_HANDLE, 0)
+	win32.SetStdHandle(win32.STD_OUTPUT_HANDLE, 0)
+	win32.SetStdHandle(win32.STD_ERROR_HANDLE, 0)
+	enc := json.NewEncoder(ctrlOut)
+	dec := json.NewDecoder(ctrlIn)
+	var hpc uintptr
+	hr := win32.CreatePseudoConsole(size, consoleInput, consoleOutput, 0, &hpc)
+	win32.CloseHandle(consoleInput)
+	win32.CloseHandle(consoleOutput)
+	if hr < 0 {
+		err := fmt.Errorf("CreatePseudoConsole: HRESULT 0x%08x", uint32(hr))
+		_ = enc.Encode(terminalHostResponse{Error: err.Error()})
+		return err
+	}
+	var children []win32.HANDLE
+	defer func() {
+		win32.ClosePseudoConsole(hpc)
+		for _, h := range children {
+			win32.CloseHandle(h)
+		}
+	}()
+	if err := enc.Encode(terminalHostResponse{OK: true}); err != nil {
+		return err
+	}
+	startChild := func(req terminalHostRequest) (win32.HANDLE, error) {
+		jobs := make([]win32.HANDLE, len(req.Jobs))
+		for i, raw := range req.Jobs {
+			jobs[i] = win32.HANDLE(raw)
+		}
+		defer func() {
+			for _, j := range jobs {
+				win32.CloseHandle(j)
+			}
+		}()
+		if len(jobs) == 0 {
+			return 0, errors.New("terminal host start requires a job handle")
+		}
+		return process.StartIn(jobs[len(jobs)-1], process.SpawnSpec{
+			ParentJobs:             jobs[:len(jobs)-1],
+			Exe:                    req.Exe,
+			CommandLine:            req.CommandLine,
+			EnvBlock:               decodeUTF16Bytes(req.EnvBlock),
+			Cwd:                    req.Cwd,
+			Mitigations:            req.Mitigations,
+			CreationFlags:          win32.DWORD(req.CreationFlags) | win32.CREATE_BREAKAWAY_FROM_JOB,
+			PseudoConsole:          hpc,
+			PreserveConsoleHandler: true,
+		})
+	}
+	for {
+		var req terminalHostRequest
+		if err := dec.Decode(&req); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		switch req.Op {
+		case "start":
+			proc, err := startChild(req)
+			if err != nil {
+				if encodeErr := enc.Encode(terminalHostResponse{Error: err.Error()}); encodeErr != nil {
+					return encodeErr
+				}
+				continue
+			}
+			children = append(children, proc)
+			if err := enc.Encode(terminalHostResponse{OK: true, PID: uint32(win32.GetProcessId(proc))}); err != nil {
+				return err
+			}
+		case "resize":
+			_ = win32.ResizePseudoConsole(hpc, win32.COORD{X: req.Cols, Y: req.Rows})
+			if err := enc.Encode(terminalHostResponse{OK: true}); err != nil {
+				return err
+			}
+		case "break":
+			err := sendTerminalBreakInPseudoConsole(hpc, win32.DWORD(req.TargetPID))
+			resp := terminalHostResponse{OK: err == nil}
+			if err != nil {
+				resp.Error = err.Error()
+			}
+			if encodeErr := enc.Encode(resp); encodeErr != nil {
+				return encodeErr
+			}
+		case "close":
+			return nil
+		default:
+			if err := enc.Encode(terminalHostResponse{Error: "unknown terminal host operation"}); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 var ignoreTerminalBreak = syscall.NewCallback(func(event uint32) uintptr {
