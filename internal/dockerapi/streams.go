@@ -34,7 +34,7 @@ type closeWriter interface {
 type stdcopyWriter struct {
 	mu      sync.Mutex
 	w       io.Writer
-	flusher func()
+	flusher func() error
 	tty     bool
 }
 
@@ -56,7 +56,9 @@ func (sw *stdcopyWriter) writeStream(streamType byte, p []byte) error {
 		return err
 	}
 	if sw.flusher != nil {
-		sw.flusher()
+		if err := sw.flusher(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -131,10 +133,11 @@ func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	sw := &stdcopyWriter{
 		w:   w,
 		tty: rec.Config.Tty,
-		flusher: func() {
+		flusher: func() error {
 			if flusher != nil {
 				flusher.Flush()
 			}
+			return nil
 		},
 	}
 	if flusher != nil {
@@ -349,11 +352,9 @@ func (s *Server) handleContainerAttach(w http.ResponseWriter, r *http.Request) {
 	defer finishHijackedConn(conn, rw)
 
 	sw := &stdcopyWriter{
-		w:   rw,
-		tty: rec.Config.Tty,
-		flusher: func() {
-			_ = rw.Flush()
-		},
+		w:       rw,
+		tty:     rec.Config.Tty,
+		flusher: rw.Flush,
 	}
 
 	srvCtx := s.serverContext()
@@ -658,11 +659,9 @@ func (s *Server) handleExecStart(w http.ResponseWriter, r *http.Request) {
 	defer finishHijackedConn(conn, rw)
 
 	sw := &stdcopyWriter{
-		w:   rw,
-		tty: tty,
-		flusher: func() {
-			_ = rw.Flush()
-		},
+		w:       rw,
+		tty:     tty,
+		flusher: rw.Flush,
 	}
 
 	var stdinReader io.Reader
