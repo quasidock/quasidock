@@ -135,6 +135,15 @@ func TestExecChildHelper(t *testing.T) {
 		}
 	case "echo":
 		_, _ = io.Copy(io.MultiWriter(os.Stdout, os.Stderr), os.Stdin)
+	case "close-stdin":
+		_ = os.Stdin.Close()
+		if path := os.Getenv("QUASIDOCK_EXEC_TEST_STDIN_CLOSED"); path != "" {
+			if err := os.WriteFile(path, []byte("closed"), 0o600); err != nil {
+				os.Exit(4)
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+		_, _ = os.Stdout.WriteString("still-alive")
 	}
 	os.Exit(0)
 }
@@ -229,6 +238,74 @@ func TestExecProtocolAndShutdown(t *testing.T) {
 			t.Fatalf("paused launch: %d %q %v", kind, data, err)
 		}
 	})
+	t.Run("early stdin close still acknowledges queued input", func(t *testing.T) {
+		c := dial()
+		closedMarker := filepath.Join(dir, "stdin-closed")
+		mode := "close-stdin"
+		req := execRequest{
+			Protocol:    execProtocol,
+			RunID:       runID,
+			Args:        []string{exe, "-test.run=^TestExecChildHelper$"},
+			Env:         map[string]*string{"QUASIDOCK_EXEC_TEST_CHILD": &mode, "QUASIDOCK_EXEC_TEST_STDIN_CLOSED": &closedMarker},
+			Interactive: true,
+		}
+		data, _ := json.Marshal(req)
+		if err := c.send(execLaunch, data); err != nil {
+			t.Fatal(err)
+		}
+		if kind, resp, err := c.receive(); err != nil || kind != execStarted {
+			t.Fatalf("launch: %d %s %v", kind, resp, err)
+		}
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			if _, err := os.Stat(closedMarker); err == nil {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatal("timed out waiting for child to close stdin")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var out bytes.Buffer
+		acks := 0
+		for acks < 2 {
+			if err := c.send(execStdin, []byte("ignored\n")); err != nil {
+				t.Fatal(err)
+			}
+			target := acks + 1
+			for acks < target {
+				kind, payload, err := c.receive()
+				if err != nil {
+					t.Fatalf("receive before ack %d (out=%q): %v", target, out.String(), err)
+				}
+				switch kind {
+				case execInputAck:
+					acks++
+				case execStdout:
+					out.Write(payload)
+				default:
+					t.Fatalf("unexpected frame %d %q", kind, payload)
+				}
+			}
+		}
+		for {
+			kind, payload, err := c.receive()
+			if err != nil {
+				t.Fatalf("receive after acks (out=%q): %v", out.String(), err)
+			}
+			switch kind {
+			case execStdout:
+				out.Write(payload)
+			case execExit:
+				if out.String() != "still-alive" {
+					t.Fatalf("stdout = %q, want %q", out.String(), "still-alive")
+				}
+				return
+			default:
+				t.Fatalf("unexpected frame %d %q", kind, payload)
+			}
+		}
+	})
 	t.Run("shutdown cancels blocked input output and handshake", func(t *testing.T) {
 		output, input := dial(), dial()
 		launch(output, "spam")
@@ -312,5 +389,65 @@ func TestStartExecStreamContextTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("StartExecStreamContext took too long on timeout: %v", elapsed)
+	}
+}
+
+type failingReader struct {
+	err error
+}
+
+func (r failingReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestExecStreamPumpClosesOnNonEOFStdinError(t *testing.T) {
+	name := fmt.Sprintf(`\\.\pipe\quasidock-exec-pump-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	ln, err := win32.ListenPipe(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srvFrame := make(chan byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		s := &execStream{streamConn: conn}
+		kind, _, err := s.receive()
+		if err == nil {
+			srvFrame <- kind
+			// Hold open if client only sent execEOF to simulate TTY ignoring EOF.
+			_, _, _ = s.receive()
+		}
+	}()
+
+	cli, err := win32.DialPipe(name, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := &ExecStream{
+		c:     &execStream{streamConn: cli},
+		stdin: true,
+		tty:   true,
+	}
+	pumpDone := make(chan error, 1)
+	go func() {
+		_, err := stream.Pump(stdcontext.Background(), failingReader{err: errors.New("boom")}, nil, nil)
+		pumpDone <- err
+	}()
+
+	select {
+	case err := <-pumpDone:
+		if err == nil {
+			t.Fatal("expected Pump error after non-EOF stdin error")
+		}
+	case kind := <-srvFrame:
+		t.Fatalf("server received frame %d instead of connection close", kind)
+	case <-time.After(2 * time.Second):
+		_ = stream.Close()
+		t.Fatal("ExecStream.Pump hung after non-EOF stdin error")
 	}
 }

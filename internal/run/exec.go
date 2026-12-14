@@ -808,7 +808,14 @@ func (r *execRuntime) serve(c *execStream) {
 		outputWG.Go(func() {
 			disconnected := false
 			terminal.pumpOutput(func(data []byte) {
-				if !disconnected && c.sendWithTimeout(execStdout, data, attachWriteTimeout) != nil {
+				if disconnected {
+					return
+				}
+				timeout := time.Duration(0)
+				if terminal.draining.Load() {
+					timeout = attachWriteTimeout
+				}
+				if c.sendWithTimeout(execStdout, data, timeout) != nil {
 					disconnected = true
 					_ = c.Close()
 					cancel()
@@ -845,13 +852,22 @@ func (r *execRuntime) serve(c *execStream) {
 			if terminal == nil {
 				defer input.Close()
 			}
+			inputClosed := false
 			for chunk := range queue {
-				if _, err := input.Write(chunk); err != nil {
-					return
+				if !inputClosed {
+					if _, err := input.Write(chunk); err != nil {
+						if terminal != nil {
+							_ = c.Close()
+							cancel()
+							return
+						}
+						_ = input.Close()
+						inputClosed = true
+					}
 				}
 				inputPending.Store(false)
 				timeout := time.Duration(0)
-				if terminal != nil {
+				if terminal != nil && terminal.draining.Load() {
 					timeout = attachWriteTimeout
 				}
 				if c.sendWithTimeout(execInputAck, nil, timeout) != nil {
@@ -916,6 +932,7 @@ func (r *execRuntime) serve(c *execStream) {
 	process.EndJob(child.Job)
 	if terminal != nil {
 		terminal.close(true)
+		_ = c.SetWriteDeadline(time.Now().Add(attachWriteTimeout))
 	}
 	outputWG.Wait()
 	timeout := time.Duration(0)
