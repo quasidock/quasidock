@@ -533,6 +533,10 @@ func StartIn(job win32.HANDLE, spec SpawnSpec) (win32.HANDLE, error) {
 		startup.StartupInfo.HStdInput = stdHandles[0]
 		startup.StartupInfo.HStdOutput = stdHandles[1]
 		startup.StartupInfo.HStdError = stdHandles[2]
+	} else if spec.PseudoConsole != 0 {
+		// Prevent CreateProcess from copying a parent's redirected non-console
+		// standard handles into a ConPTY child when bInheritHandles is false.
+		startup.StartupInfo.DwFlags |= win32.STARTF_USESTDHANDLES
 	}
 
 	if !spec.PreserveConsoleHandler && spec.PseudoConsole == 0 {

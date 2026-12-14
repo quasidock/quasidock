@@ -30,6 +30,7 @@ import (
 	"github.com/quasidock/quasidock/internal/store"
 	"github.com/quasidock/quasidock/internal/trust"
 	"github.com/quasidock/quasidock/internal/version"
+	"github.com/quasidock/quasidock/internal/win32"
 )
 
 func init() {
@@ -1073,6 +1074,28 @@ func newRootCmd(ctx *context.Context) *cobra.Command {
 			RunE: func(cmd *cobra.Command, args []string) error {
 				pid, err := strconv.ParseUint(args[0], 10, 32)
 				if err != nil || pid == 0 || run.SendTerminalBreak(uint32(pid)) != nil {
+					return withCode(1, nil)
+				}
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:           "terminal-host-helper COLS ROWS INPUT OUTPUT CTRL_IN CTRL_OUT",
+			Hidden:        true,
+			SilenceErrors: true,
+			SilenceUsage:  true,
+			Args:          cobra.ExactArgs(6),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				cols, err1 := strconv.ParseInt(args[0], 10, 16)
+				rows, err2 := strconv.ParseInt(args[1], 10, 16)
+				inH, err3 := strconv.ParseUint(args[2], 10, 64)
+				outH, err4 := strconv.ParseUint(args[3], 10, 64)
+				ctrlIn, err5 := strconv.ParseUint(args[4], 10, 64)
+				ctrlOut, err6 := strconv.ParseUint(args[5], 10, 64)
+				if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil {
+					return withCode(1, nil)
+				}
+				if err := run.ServeTerminalHost(win32.COORD{X: int16(cols), Y: int16(rows)}, win32.HANDLE(inH), win32.HANDLE(outH), win32.HANDLE(ctrlIn), win32.HANDLE(ctrlOut)); err != nil {
 					return withCode(1, nil)
 				}
 				return nil
