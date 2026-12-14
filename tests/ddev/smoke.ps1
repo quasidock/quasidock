@@ -304,6 +304,11 @@ xhprof_mode: xhgui
     Invoke-Checked $Ddev @('describe')
     Invoke-Checked $Ddev @('exec', 'php', '--version')
     Invoke-Checked $Ddev @('exec', 'composer', '--version')
+    $loginHome = Invoke-Checked $Quasidock @('exec', "ddev-$site-web", 'bash', '-lc', 'printenv HOME')
+    if ($loginHome -cne '/home/user') {
+        throw 'The DDEV web login shell did not use the QuasiDock home directory'
+    }
+    Invoke-Checked $Ddev @('exec', 'test', '-w', '/home/user')
 
     # Exercise DDEV's stock Drush command without downloading Drupal or Drush.
     $composerBin = Join-Path $project 'vendor/bin'
