@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/quasidock/quasidock/internal/regkey"
 	"github.com/quasidock/quasidock/internal/win32"
@@ -200,7 +201,7 @@ func main() {
 				os.Exit(5)
 			}
 			return
-		case "console-info", "console-read", "console-size", "console-volume":
+		case "console-info", "console-read", "console-size", "console-volume", "console-write-input":
 			for _, which := range []win32.DWORD{win32.STD_INPUT_HANDLE, win32.STD_OUTPUT_HANDLE, win32.STD_ERROR_HANDLE} {
 				var mode win32.DWORD
 				if !win32.GetConsoleMode(win32.GetStdHandle(which), &mode) {
@@ -214,6 +215,26 @@ func main() {
 			fmt.Printf("terminal-stdout-%dx%d\n", size.X, size.Y)
 			fmt.Fprintln(os.Stderr, "terminal-stderr")
 			switch args[0] {
+			case "console-write-input":
+				type inputRecord struct {
+					EventType uint16
+					_         uint16
+					Data      [16]byte
+				}
+				rec := inputRecord{EventType: 1}
+				var written uint32
+				ok, _, err := syscall.NewLazyDLL("kernel32.dll").NewProc("WriteConsoleInputW").Call(
+					uintptr(win32.GetStdHandle(win32.STD_INPUT_HANDLE)),
+					uintptr(unsafe.Pointer(&rec)),
+					1,
+					uintptr(unsafe.Pointer(&written)),
+				)
+				if ok == 0 || written != 1 {
+					fmt.Fprintf(os.Stderr, "WriteConsoleInputW failed: ok=%d written=%d err=%v\n", ok, written, err)
+					os.Exit(95)
+				}
+				fmt.Println("write-console-input-ok")
+				os.Exit(29)
 			case "console-read":
 				scan := bufio.NewScanner(os.Stdin)
 				for scan.Scan() {

@@ -138,6 +138,31 @@ func TestContainerExec(t *testing.T) {
 			t.Fatalf("terminal output: code=%d bytes=%d stderr=%q", code, len(out), stderr)
 		}
 	})
+	t.Run("low sandbox terminal allows WriteConsoleInputW", func(t *testing.T) {
+		out, stderr, code := call("", "run", "--rm", "-t", "--sandbox=low", "--high-entropy-aslr=false", app, "fixture.exe", "console-write-input")
+		if code != 29 || stderr != "" || !strings.Contains(out, "terminal-stdout-80x25") || !strings.Contains(out, "write-console-input-ok") {
+			t.Fatalf("run low console-write-input: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+		must("run", "-d", "--name", "exec-low", "--sandbox=low", "--high-entropy-aslr=false", app, "fixture.exe", "signal-hold", `$HOME\low-ready`, "ignore")
+		t.Cleanup(func() { _, _, _ = call("", "rm", "-f", "exec-low") })
+		lowRec, err := ctx.Store.ResolveContainer("exec-low")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFile(filepath.Join(lowRec.DataDir, "home", "low-ready"))
+
+		out, stderr, code = call("", "exec", "-t", "exec-low", "fixture.exe", "console-write-input")
+		if code != 29 || stderr != "" || !strings.Contains(out, "terminal-stdout-80x25") || !strings.Contains(out, "terminal-stderr") || !strings.Contains(out, "write-console-input-ok") {
+			t.Fatalf("exec low console-write-input: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+		out, stderr, code = call("", "exec", "-t", "exec-low", "fixture.exe", "console-volume")
+		if code != 29 || stderr != "" || len(out) <= 64*1024 || !strings.Contains(out, "finished-volume") {
+			t.Fatalf("exec low console-volume: code=%d bytes=%d stderr=%q", code, len(out), stderr)
+		}
+		if !ctx.Store.IsContainerRunning(lowRec.ID) {
+			t.Fatal("low terminal exec stopped primary container")
+		}
+	})
 	t.Run("exec terminal follows the local viewport", func(t *testing.T) {
 		t.Setenv("QUASIDOCK_HOME", ctx.Store.Root)
 		capture, err := os.CreateTemp(buildDir, "exec-resize-output-")

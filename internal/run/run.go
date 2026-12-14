@@ -1196,12 +1196,15 @@ func launchContainer(
 		if opts.attachment != nil {
 			size = opts.attachment.terminalSize()
 		}
-		terminal, err = newTerminal(size)
+		var terminalToken win32.HANDLE
+		if security == nil {
+			terminalToken = token
+		}
+		terminal, err = newTerminal(size, terminalToken)
 		if err != nil {
 			return 1, false, err
 		}
 		defer terminal.close(false)
-		spec.PseudoConsole = terminal.handle
 		if opts.attachment != nil {
 			opts.attachment.setTerminal(terminal, size)
 		}
@@ -1247,7 +1250,12 @@ func launchContainer(
 	}
 	watcher := written.Start(watcherDirs)
 
-	hProcess, err := process.StartIn(job, spec)
+	var hProcess win32.HANDLE
+	if terminal != nil {
+		hProcess, err = terminal.startIn(job, spec)
+	} else {
+		hProcess, err = process.StartIn(job, spec)
+	}
 	closeChildIO()
 	if err != nil {
 		if watcher != nil {

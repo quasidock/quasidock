@@ -677,13 +677,16 @@ func (r *execRuntime) serve(c *execStream) {
 		if req.Size != nil {
 			size = *req.Size
 		}
-		terminal, err = newTerminal(size)
+		var terminalToken win32.HANDLE
+		if r.security == nil {
+			terminalToken = r.token
+		}
+		terminal, err = newTerminal(size, terminalToken)
 		if err != nil {
 			_ = c.send(execError, []byte(err.Error()))
 			return
 		}
 		defer terminal.close(false)
-		spec.PseudoConsole = terminal.handle
 		// Windows starts new process groups with Ctrl+C disabled.
 		spec.CreationFlags &^= win32.CREATE_NEW_PROCESS_GROUP
 		if req.Interactive && !req.Detach {
@@ -743,7 +746,12 @@ func (r *execRuntime) serve(c *execStream) {
 		return
 	}
 	r.recordExecEvent("exec_create", execID, nil)
-	child, err := process.Start(spec)
+	var child *process.Child
+	if terminal != nil {
+		child, err = terminal.start(spec)
+	} else {
+		child, err = process.Start(spec)
+	}
 	if err == nil {
 		r.children[child] = struct{}{}
 		r.recordExecEvent("exec_start", execID, nil)
