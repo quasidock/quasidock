@@ -45,12 +45,13 @@ build_ext mysqli /usr/src/php/ext/mysqli \
 
 build_ext quasidock_ddev_mysql /opt/ddev/mysql "-DCOMPILE_DL_QUASIDOCK_DDEV_MYSQL=1" \
     quasidock_ddev_mysql.c
+build_ext quasidock_ddev_mailpit /usr/src "" quasidock_ddev_mailpit.c
 
 mkdir -p /usr/local/include/php/ext/mysqli
 cp /usr/src/php/ext/mysqli/php_mysqli_structs.h /usr/src/php/ext/mysqli/mysqli_mysqlnd.h \
     /usr/local/include/php/ext/mysqli/
 
-docker-php-ext-enable pdo_mysql mysqli quasidock_ddev_mysql
+docker-php-ext-enable pdo_mysql mysqli quasidock_ddev_mysql quasidock_ddev_mailpit
 
 printf '[options]\nArchitecture = auto\nSigLevel = Never\n' > /tmp/pacman-offline.conf
 pacman --config /tmp/pacman-offline.conf -U -dd --noconfirm /var/cache/quasidock-pkgs/git-*.pkg.tar.zst
@@ -75,11 +76,12 @@ done
 
 chmod +x /usr/local/bin/composer /usr/local/bin/phive /usr/local/bin/mailpit
 
-rm -rf /usr/src/php /usr/src/xhprof /usr/src/build-web-extensions.sh
+rm -rf /usr/src/php /usr/src/xhprof /usr/src/build-web-extensions.sh /usr/src/quasidock_ddev_mailpit.c
 
 php --ri pdo_mysql
 php --ri mysqli
 php --ri quasidock_ddev_mysql
+php --ri quasidock_ddev_mailpit
 php -d extension=xhprof --ri xhprof
 git --version
 PHIVE_HOME=/tmp/phive phive --version

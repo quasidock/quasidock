@@ -200,6 +200,7 @@
           "dest": "usr/src/xhprof"
         },
         {"path": "mysql", "dest": "opt/ddev/mysql"},
+        {"path": "quasidock_ddev_mailpit.c", "dest": "usr/src/quasidock_ddev_mailpit.c"},
         {
           "url": "https://github.com/perftools/php-profiler/archive/refs/tags/1.4.2.tar.gz",
           "sha256": "8e527755441097094b1ad0c3be8034f157aed67939c2dc51bc3cc40447a38ede",

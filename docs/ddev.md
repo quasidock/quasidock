@@ -81,6 +81,8 @@ The smoke test checks the on/off commands, a real PHP-FPM profile with timing an
 
 `ddev/ddev-webserver:v1.25.5` runs Mailpit alongside PHP-FPM and NGINX and configures PHP `sendmail_path` through `/opt/ddev/bin/sendmail`. Each web container binds Mailpit's SMTP listener to a container-private loopback port (`io.quasidock.private-listener.smtp`) and publishes Mailpit's web inbox on container port `8025` so multiple projects can run concurrently without SMTP port collisions.
 
+PHP CLI and PHP-FPM map TCP connections to `localhost:1025`, `127.0.0.1:1025`, and `[::1]:1025` to the project's Mailpit listener. Drupal's generated Symfony Mailer settings work unchanged. Other clients inside the web container can read the actual host and port from `MP_SMTP_BIND_ADDR`. The port can change when the container is recreated.
+
 Ensure your project's Compose override publishes container port `8025` and includes `${DDEV_MAILPIT_PORT}:8025` / `${DDEV_MAILPIT_HTTPS_PORT}:8025` in `HTTP_EXPOSE` / `HTTPS_EXPOSE` (as in [the test Compose override](../tests/ddev/project/.ddev/docker-compose.quasidock.yaml)), then open the inbox with `ddev mailpit` or `ddev launch -m`.
 
 The web container also bundles `phive`, `yq`, `jq`, `mkcert`, `git`, `zip`, `node`/`npm`/`npx`/`yarn`/`gulp`, `sqlite3`, PostgreSQL clients (`psql`, `pg_dump`, `pg_dumpall`, `pg_restore`, `pg_isready`), `python`/`python3`, and Ghostscript (`gs`).
