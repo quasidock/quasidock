@@ -178,6 +178,7 @@ function Test-PHPCLI([string]$minor) {
   $cli = "php:$minor-cli"
   $cliDir = Join-Path $workTemp 'cli-smoke'
   New-Item -ItemType Directory -Force -Path $cliDir | Out-Null
+  Copy-Item "$PSScriptRoot/libxml-file-uri.php" $cliDir
   Write-LFFile (Join-Path $cliDir 'check.sh') @'
 #!/bin/sh
 set -eu
@@ -188,6 +189,7 @@ phpdbg --version
 phpize --version
 pear version
 pecl version
+php /work/libxml-file-uri.php
 test -x /usr/local/bin/phar.phar
 out="$(php -r '
 foreach (["curl", "fileinfo", "gd", "intl", "zip", "iconv", "mbstring", "mysqlnd", "openssl", "pdo_sqlite", "Phar", "sodium", "sqlite3", "Zend OPcache"] as $e) {
@@ -250,7 +252,8 @@ function Test-PHPFPM([string]$minor, [string]$version) {
 
   $fpmHtml = Join-Path $workTemp 'fpm-html'
   New-Item -ItemType Directory -Force -Path $fpmHtml | Out-Null
-  Write-LFFile (Join-Path $fpmHtml 'index.php') '<?php header("Content-Type: text/plain"); echo "FPM_OK:" . PHP_VERSION . ":" . PHP_SAPI;'
+  Copy-Item "$PSScriptRoot/libxml-file-uri.php" $fpmHtml
+  Write-LFFile (Join-Path $fpmHtml 'index.php') '<?php require __DIR__ . "/libxml-file-uri.php"; header("Content-Type: text/plain"); echo "FPM_OK:" . PHP_VERSION . ":" . PHP_SAPI;'
   $fpmName = 'test-php-fpm-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
   $fpmPort = Get-FreePort
   try {

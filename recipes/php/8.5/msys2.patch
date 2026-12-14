@@ -395,3 +395,22 @@
  		if (next_free_slot >= npollfds) {
  			next_free_slot = 0;
  		}
+--- a/ext/libxml/libxml.c
++++ b/ext/libxml/libxml.c
+@@ -756,2 +756,14 @@
+-	if (!ZEND_FCC_INITIALIZED(LIBXML(entity_loader_callback))) {
+-		return php_libxml_default_entity_loader(URL, ID, context);
++	if (!ZEND_FCC_INITIALIZED(LIBXML(entity_loader_callback))) {
++		/* Match PHP's file wrapper before libxml probes the path. MSYS2
++		 * treats //tmp/... as a UNC share and tries to resolve host tmp. */
++		if (URL && !strncasecmp(URL, "file:////", sizeof("file:////") - 1)) {
++			const char *path = URL + sizeof("file:////") - 1;
++			while (*path == '/') {
++				path++;
++			}
++			zend_string *local = strpprintf(0, "file:///%s", path);
++			ret = php_libxml_default_entity_loader(ZSTR_VAL(local), ID, context);
++			zend_string_release(local);
++			return ret;
++		}
++		return php_libxml_default_entity_loader(URL, ID, context);

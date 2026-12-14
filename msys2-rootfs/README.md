@@ -17,6 +17,9 @@ and 8.5 include a compiler, headers, `phpize`, PEAR/PECL and the
 Composer 2. MSYS2 containers run from local NTFS under the `soft` or `low`
 sandbox.
 
+Beside compatibility fixes, the MSYS2 patch also prevents Symfony's local XML
+schema references such as `file:////tmp/schema.xsd` from triggering network lookups.
+
 From the repository root, build the toolchain and the streams you need.
 
 ```powershell

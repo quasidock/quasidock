@@ -10,7 +10,7 @@ libs="/usr/local/lib/libphp.dll.a"
 
 mkdir -p /usr/src/php/ext "$extdir"
 tar -xJf /usr/src/php.tar.xz -C /usr/src/php --strip-components=1 \
-    "php-${ver}/ext/pdo_mysql" "php-${ver}/ext/mysqli"
+    "php-${ver}/ext/exif" "php-${ver}/ext/pdo_mysql" "php-${ver}/ext/mysqli"
 
 build_ext() {
     name=$1
@@ -34,6 +34,9 @@ build_ext() {
 build_ext xhprof /usr/src/xhprof/extension "-DHAVE_PCRE=1 -DCOMPILE_DL_XHPROF=1" \
     xhprof.c
 
+build_ext exif /usr/src/php/ext/exif \
+    "-DHAVE_EXIF=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 -DCOMPILE_DL_EXIF=1" exif.c
+
 build_ext pdo_mysql /usr/src/php/ext/pdo_mysql \
     "-DPDO_USE_MYSQLND=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 -DCOMPILE_DL_PDO_MYSQL=1" \
     pdo_mysql.c mysql_driver.c mysql_statement.c mysql_sql_parser.c
@@ -51,7 +54,7 @@ mkdir -p /usr/local/include/php/ext/mysqli
 cp /usr/src/php/ext/mysqli/php_mysqli_structs.h /usr/src/php/ext/mysqli/mysqli_mysqlnd.h \
     /usr/local/include/php/ext/mysqli/
 
-docker-php-ext-enable pdo_mysql mysqli quasidock_ddev_mysql quasidock_ddev_mailpit
+docker-php-ext-enable exif pdo_mysql mysqli quasidock_ddev_mysql quasidock_ddev_mailpit
 
 printf '[options]\nArchitecture = auto\nSigLevel = Never\n' > /tmp/pacman-offline.conf
 pacman --config /tmp/pacman-offline.conf -U -dd --noconfirm /var/cache/quasidock-pkgs/git-*.pkg.tar.zst
@@ -78,6 +81,7 @@ chmod +x /usr/local/bin/composer /usr/local/bin/phive /usr/local/bin/mailpit
 
 rm -rf /usr/src/php /usr/src/xhprof /usr/src/build-web-extensions.sh /usr/src/quasidock_ddev_mailpit.c
 
+php --ri exif
 php --ri pdo_mysql
 php --ri mysqli
 php --ri quasidock_ddev_mysql
