@@ -132,13 +132,12 @@ function Assert-Mailpit([string]$Name) {
     $mp = @(Invoke-Checked $Quasidock @('port', "ddev-$Name-web", '8025'))[0]
     if ($mp -notmatch '^127\.0\.0\.1:\d+$') { throw "Invalid Mailpit binding $mp" }
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    $messages = ''
     do {
-        $messages = (Invoke-WebRequest -UseBasicParsing -Uri "http://$mp/api/v1/messages" -TimeoutSec 10).Content
-        if ($messages.Contains($subject)) { break }
+        $subjects = (Invoke-RestMethod -Uri "http://$mp/api/v1/messages" -TimeoutSec 10).messages.subject
+        if ($subjects -ccontains $subject) { break }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
-    if (!$messages.Contains($subject)) { throw "Mailpit did not capture $subject for $Name" }
+    if ($subjects -cnotcontains $subject) { throw "Mailpit did not capture $subject for $Name" }
     $ui = Invoke-WebRequest -UseBasicParsing -Uri "http://$mp/" -TimeoutSec 10
     if ($ui.Content -notmatch '<title>Mailpit</title>') { throw "Direct Mailpit UI failed for $Name" }
 
@@ -148,7 +147,9 @@ function Assert-Mailpit([string]$Name) {
             $uiRoute = Invoke-Route $scheme "$Name.ddev.site" -Port $routePort
             if ($uiRoute -notmatch '<title>Mailpit</title>') { throw "Mailpit $scheme UI route failed for $Name" }
             $apiRoute = Invoke-Route $scheme "$Name.ddev.site" 'api/v1/messages' -Port $routePort
-            if (!$apiRoute.Contains($subject)) { throw "Mailpit $scheme API route missing $subject for $Name" }
+            if ((ConvertFrom-Json -InputObject $apiRoute).messages.subject -cnotcontains $subject) {
+                throw "Mailpit $scheme API route missing $subject for $Name"
+            }
         }
     }
 }
@@ -168,7 +169,8 @@ function Assert-EmbeddedTools {
     if ($caRoot -notmatch 'mkcert') { throw "Unexpected mkcert CAROOT: $caRoot" }
     Invoke-Checked $Ddev @('exec', 'git', '--version')
     Invoke-Checked $Ddev @('exec', 'bash', '-c', 'rm -rf /tmp/git-smoke && mkdir -p /tmp/git-smoke && git -C /tmp/git-smoke init -q && rm -rf /tmp/git-smoke')
-    $zipOut = Invoke-Checked $Ddev @('exec', 'bash', '-c', 'rm -rf /tmp/zip-smoke && mkdir -p /tmp/zip-smoke && printf ok >/tmp/zip-smoke/a.txt && (cd /tmp/zip-smoke && zip -q out.zip a.txt && unzip -p out.zip a.txt) && rm -rf /tmp/zip-smoke')
+    # Info-ZIP's temporary archive replacement fails at low integrity. Stream the archive to the shell instead.
+    $zipOut = Invoke-Checked $Ddev @('exec', 'bash', '-c', 'rm -rf /tmp/zip-smoke && mkdir -p /tmp/zip-smoke && printf ok >/tmp/zip-smoke/a.txt && (cd /tmp/zip-smoke && zip -q - a.txt >out.zip && unzip -p out.zip a.txt) && rm -rf /tmp/zip-smoke')
     if ($zipOut -cne 'ok') { throw "zip/unzip roundtrip failed: $zipOut" }
     Invoke-Checked $Ddev @('exec', 'node', '--version')
     Invoke-Checked $Ddev @('exec', 'npm', '--version')
@@ -401,10 +403,10 @@ echo 'composer-drush ', ini_get('memory_limit'), PHP_EOL;
             Assert-Mailpit $other
             $otherMp = @(Invoke-Checked $Quasidock @('port', "ddev-$other-web", '8025'))[0]
             $siteMp = @(Invoke-Checked $Quasidock @('port', "ddev-$site-web", '8025'))[0]
-            if ((Invoke-WebRequest -UseBasicParsing -Uri "http://$otherMp/api/v1/messages" -TimeoutSec 10).Content.Contains("mailpit-smoke-$site")) {
+            if ((Invoke-RestMethod -Uri "http://$otherMp/api/v1/messages" -TimeoutSec 10).messages.subject -ccontains "mailpit-smoke-$site") {
                 throw 'The second project Mailpit received the first project email'
             }
-            if ((Invoke-WebRequest -UseBasicParsing -Uri "http://$siteMp/api/v1/messages" -TimeoutSec 10).Content.Contains("mailpit-smoke-$other")) {
+            if ((Invoke-RestMethod -Uri "http://$siteMp/api/v1/messages" -TimeoutSec 10).messages.subject -ccontains "mailpit-smoke-$other") {
                 throw 'The first project Mailpit received the second project email'
             }
             Assert-Profiling $other

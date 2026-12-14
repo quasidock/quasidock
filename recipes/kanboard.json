@@ -88,7 +88,7 @@
       "name": "base",
       "sources": [
         {
-          "image": "php:8.5-cli@sha256:29d7f7bbfce0865e98ee8014a14ccb2f5cc5542ad9eb967bbbae8dc819954b4d"
+          "image": "php:8.5-cli@sha256:f6e4d66ff946a70965db3cb6f84c8013dfaa5cfe4556c26fe336e289f27e435c"
         }
       ]
     },

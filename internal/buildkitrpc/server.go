@@ -139,8 +139,30 @@ func (s *Server) HandleSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer func() { _ = conn.Close() }()
-	_ = s.sessions.HandleConn(s.ctx, conn, r.Header)
+	ctx, cancel := stdcontext.WithCancel(s.ctx)
+	transport := &sessionConn{Conn: conn, cancel: cancel}
+	defer func() { _ = transport.Close() }()
+	_ = s.sessions.HandleConn(ctx, transport, r.Header)
+}
+
+// An upgraded session has a single transport. Cancel it as soon as reads fail
+// or gRPC closes the connection so BuildKit can unregister it immediately.
+type sessionConn struct {
+	net.Conn
+	cancel stdcontext.CancelFunc
+}
+
+func (c *sessionConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.cancel()
+	}
+	return n, err
+}
+
+func (c *sessionConn) Close() error {
+	c.cancel()
+	return c.Conn.Close()
 }
 
 func upgradeH2C(w http.ResponseWriter, r *http.Request) (net.Conn, error) {

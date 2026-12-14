@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/moby/buildkit/session/secrets/secretsprovider"
 	"github.com/moby/buildkit/session/upload/uploadprovider"
 	"github.com/moby/buildkit/solver/pb"
+	"github.com/quasidock/quasidock/internal/buildkitrpc"
 	"github.com/quasidock/quasidock/internal/context"
 	"github.com/quasidock/quasidock/internal/dockerapi"
 	"github.com/quasidock/quasidock/internal/oci"
@@ -280,6 +282,58 @@ func TestBuildKitHTTPUpgradeValidation(t *testing.T) {
 		t.Fatalf("unversioned /grpc upgrade failed: %v", err)
 	}
 	_ = conn.Close()
+}
+
+func TestBuildKitHTTPSessionEndsOnDisconnect(t *testing.T) {
+	srv, err := buildkitrpc.New(context.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	sessionDone := make(chan struct{})
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(sessionDone)
+		srv.HandleSession(w, r)
+	}))
+	defer httpSrv.Close()
+	conn, err := net.DialTimeout("tcp", httpSrv.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, httpSrv.URL+"/session", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "h2c")
+	req.Header.Set("X-Docker-Expose-Session-Uuid", "disconnect-test")
+	if err := req.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("session upgrade returned %s", resp.Status)
+	}
+	if _, err := reader.ReadByte(); err != nil {
+		t.Fatalf("waiting for the HTTP/2 preface: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sessionDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("session handler stayed active after the peer disconnected")
+	}
 }
 
 func TestBuildKitInfoAndListWorkers(t *testing.T) {
