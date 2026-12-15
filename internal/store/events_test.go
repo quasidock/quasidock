@@ -127,6 +127,156 @@ func TestEventJournalRetentionAndReopen(t *testing.T) {
 	}
 }
 
+func eventJournalLines(t *testing.T, st *Store) []string {
+	t.Helper()
+	data, err := os.ReadFile(st.Path("events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		t.Fatalf("journal does not end with a complete line: %q", data[max(0, len(data)-40):])
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func TestEventJournalAppendsInPlaceAndCompacts(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range eventCompactionLimit {
+		if err := st.AppendEvent(Event{Type: "container", Action: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := eventJournalLines(t, st)
+	if len(lines) != 1+eventCompactionLimit || lines[0]+"\n" != eventJournalHeader {
+		t.Fatalf("journal compacted early: %d lines, header %q", len(lines), lines[0])
+	}
+	snapshot, err := st.ReadEventSnapshot(context.Background())
+	if err != nil || snapshot.LastSequence != eventCompactionLimit || len(snapshot.Events) != EventHistoryLimit ||
+		snapshot.Events[0].Sequence != eventCompactionLimit-EventHistoryLimit+1 {
+		t.Fatalf("uncompacted window: last %d, %d events %v", snapshot.LastSequence, len(snapshot.Events), err)
+	}
+	for i := range 3 {
+		if err := st.AppendEvent(Event{Type: "container", Action: "after-" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lines := eventJournalLines(t, st); len(lines) != 1+EventHistoryLimit+2 {
+		t.Fatalf("compaction kept %d lines", len(lines))
+	}
+	reopened, err := Open(st.Root, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = reopened.ReadEventSnapshot(context.Background())
+	if err != nil || snapshot.LastSequence != eventCompactionLimit+3 || len(snapshot.Events) != EventHistoryLimit {
+		t.Fatalf("compacted window: %+v %v", snapshot.LastSequence, err)
+	}
+	if first := snapshot.Events[0]; first.Sequence != eventCompactionLimit+3-EventHistoryLimit+1 || first.Event.Action != strconv.Itoa(eventCompactionLimit+3-EventHistoryLimit) {
+		t.Fatalf("wrong retained boundary: %+v", first)
+	}
+	if last := snapshot.Events[len(snapshot.Events)-1]; last.Event.Action != "after-2" {
+		t.Fatalf("wrong newest event: %+v", last)
+	}
+}
+
+func TestEventJournalConvertsLegacyJournal(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"version":1,"lastSequence":2,"events":[` +
+		`{"sequence":1,"event":{"Type":"container","Action":"create","Actor":{"ID":"a","Attributes":{"name":"x"}},"scope":"local","time":1,"timeNano":1000000000}},` +
+		`{"sequence":2,"event":{"Type":"container","Action":"start","Actor":{"ID":"a","Attributes":null},"scope":"local","time":2,"timeNano":2000000000}}]}`
+	if err := os.WriteFile(st.Path("events.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := eventActions(t, st); !reflect.DeepEqual(got, []string{"create", "start"}) {
+		t.Fatalf("legacy read: %v", got)
+	}
+	if err := st.AppendEvent(Event{Type: "container", Action: "die"}); err != nil {
+		t.Fatal(err)
+	}
+	if lines := eventJournalLines(t, st); len(lines) != 4 || lines[0]+"\n" != eventJournalHeader {
+		t.Fatalf("legacy journal not converted: %q", lines)
+	}
+	snapshot, err := st.ReadEventSnapshot(context.Background())
+	if err != nil || snapshot.LastSequence != 3 || len(snapshot.Events) != 3 {
+		t.Fatalf("converted journal: %+v %v", snapshot, err)
+	}
+	if first := snapshot.Events[0].Event; first.Actor.Attributes["name"] != "x" || first.TimeNano != 1000000000 {
+		t.Fatalf("conversion lost event data: %+v", first)
+	}
+	if got := eventActions(t, st); !reflect.DeepEqual(got, []string{"create", "start", "die"}) {
+		t.Fatalf("converted actions: %v", got)
+	}
+}
+
+func TestEventJournalRecoversUnterminatedTail(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"first", "second"} {
+		if err := st.AppendEvent(Event{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.OpenFile(st.Path("events.json"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"sequence":3,"event":{"Act`)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got := eventActions(t, st); !reflect.DeepEqual(got, []string{"first", "second"}) {
+		t.Fatalf("reader did not ignore the torn tail: %v", got)
+	}
+	if err := st.AppendEvent(Event{Action: "third"}); err != nil {
+		t.Fatal(err)
+	}
+	if lines := eventJournalLines(t, st); len(lines) != 4 {
+		t.Fatalf("torn tail not truncated: %q", lines)
+	}
+	snapshot, err := st.ReadEventSnapshot(context.Background())
+	if err != nil || snapshot.LastSequence != 3 || snapshot.Events[2].Event.Action != "third" {
+		t.Fatalf("after recovery: %+v %v", snapshot, err)
+	}
+}
+
+func TestEventJournalCompactionRefusesCorruptHistory(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	data.WriteString(eventJournalHeader)
+	for seq := uint64(1); seq <= eventCompactionLimit; seq++ {
+		if seq == 100 {
+			data.WriteString(`{"sequence":100,"event":nope}` + "\n")
+			continue
+		}
+		fmt.Fprintf(&data, `{"sequence":%d,"event":{"Action":"%d"}}`+"\n", seq, seq)
+	}
+	if err := os.WriteFile(st.Path("events.json"), data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The damaged entry lies outside the retained window, which stays readable.
+	if snapshot, err := st.ReadEventSnapshot(context.Background()); err != nil || snapshot.LastSequence != eventCompactionLimit {
+		t.Fatalf("retained window: %v", err)
+	}
+	if err := st.AppendEvent(Event{Action: "next"}); err == nil {
+		t.Fatal("compaction discarded a corrupt journal")
+	}
+	preserved, err := os.ReadFile(st.Path("events.json"))
+	if err != nil || !bytes.Equal(preserved, data.Bytes()) {
+		t.Fatalf("corrupt journal modified: %v", err)
+	}
+}
+
 func TestEventJournalWriterWaitsForContention(t *testing.T) {
 	st, err := Open(t.TempDir(), false, "")
 	if err != nil {
@@ -159,7 +309,11 @@ func TestEventJournalWriterWaitsForContention(t *testing.T) {
 }
 
 func TestEventJournalFailures(t *testing.T) {
-	for _, data := range []string{"{", `{"version":2}`, `{"version":1,"lastSequence":1,"events":[]}`, `{"version":1,"lastSequence":1,"events":[{"sequence":2}]}`} {
+	for _, data := range []string{
+		"{", `{"version":99}`, `{"version":1,"lastSequence":1,"events":[]}`, `{"version":1,"lastSequence":1,"events":[{"sequence":2}]}`,
+		`{"version":2}`, "{\"version\":2}\n\n", "{\"version\":2}\n{\n", "{\"version\":2}\n{\"sequence\":2,\"event\":{}}\n",
+		"{\"version\":2}\n{\"sequence\":1,\"event\":{}}\n{\"sequence\":3,\"event\":{}}\n",
+	} {
 		t.Run(data, func(t *testing.T) {
 			st, err := Open(t.TempDir(), false, "")
 			if err != nil {
