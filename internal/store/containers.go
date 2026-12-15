@@ -694,15 +694,42 @@ func (s *Store) ListContainers(all bool) ([]ContainerRecord, error) {
 	return s.listContainersNoLock(all)
 }
 
-func (s *Store) ResolveContainer(text string) (*ContainerRecord, error) {
-	if text == "" {
-		return nil, fmt.Errorf("%w: %q", ErrContainerNotFound, text)
+func (s *Store) resolveContainerDirectNoLock(text string) (*ContainerRecord, bool, error) {
+	lower := strings.ToLower(text)
+	if !oci.IsSha256Hex(lower) {
+		return nil, false, nil
 	}
-	all, err := s.ListContainers(true)
+	rec, err := s.readContainerNoLock(lower)
+	if err == nil {
+		return rec, true, nil
+	}
+	if errors.Is(err, ErrContainerNotFound) {
+		return nil, false, nil
+	}
+	return nil, true, err
+}
+
+func (s *Store) resolveContainerNoLock(text string) (*ContainerRecord, error) {
+	if rec, ok, err := s.resolveContainerDirectNoLock(text); ok {
+		return rec, err
+	}
+	all, err := s.listContainersNoLock(true)
 	if err != nil {
 		return nil, err
 	}
 	return resolveContainer(text, all)
+}
+
+func (s *Store) ResolveContainer(text string) (*ContainerRecord, error) {
+	if text == "" {
+		return nil, fmt.Errorf("%w: %q", ErrContainerNotFound, text)
+	}
+	lk, err := s.containersLock(true)
+	if err != nil {
+		return nil, err
+	}
+	defer lk.Release()
+	return s.resolveContainerNoLock(text)
 }
 
 // ResolveContainerContext resolves once, so callers can keep tracking the same
@@ -715,12 +742,8 @@ func (s *Store) ResolveContainerContext(ctx context.Context, text string) (*Cont
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.listContainersNoLock(true)
-	lk.Release()
-	if err != nil {
-		return nil, err
-	}
-	return resolveContainer(text, all)
+	defer lk.Release()
+	return s.resolveContainerNoLock(text)
 }
 
 func resolveContainer(text string, all []ContainerRecord) (*ContainerRecord, error) {

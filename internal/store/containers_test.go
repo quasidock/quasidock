@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -197,5 +198,46 @@ func TestPruneCreatedContainers(t *testing.T) {
 		if err != nil || len(all) != want {
 			t.Fatalf("prune dry=%t left %d containers, want %d: %v", dry, len(all), want, err)
 		}
+	}
+}
+
+func TestResolveContainerDirectID(t *testing.T) {
+	st, err := Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.CreateContainer("direct-target", ContainerRecord{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, resolver := range []struct {
+		name string
+		fn   func(string) (*ContainerRecord, error)
+	}{
+		{"ResolveContainer", st.ResolveContainer},
+		{"ResolveContainerContext", func(q string) (*ContainerRecord, error) { return st.ResolveContainerContext(t.Context(), q) }},
+	} {
+		t.Run(resolver.name, func(t *testing.T) {
+			got, err := resolver.fn(rec.ID)
+			if err != nil || got.ID != rec.ID {
+				t.Fatalf("lowercase ID: got=%v err=%v", got, err)
+			}
+			got, err = resolver.fn(strings.ToUpper(rec.ID))
+			if err != nil || got.ID != rec.ID {
+				t.Fatalf("uppercase ID: got=%v err=%v", got, err)
+			}
+			if _, err := resolver.fn(strings.Repeat("d", 64)); !errors.Is(err, ErrContainerNotFound) {
+				t.Fatalf("unknown 64-hex ID err = %v, want ErrContainerNotFound", err)
+			}
+			got, err = resolver.fn("direct-target")
+			if err != nil || got.ID != rec.ID {
+				t.Fatalf("name fallback: got=%v err=%v", got, err)
+			}
+			got, err = resolver.fn(rec.ID[:12])
+			if err != nil || got.ID != rec.ID {
+				t.Fatalf("prefix fallback: got=%v err=%v", got, err)
+			}
+		})
 	}
 }
