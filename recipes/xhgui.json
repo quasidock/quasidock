@@ -1,8 +1,8 @@
 {
   "id": "xhgui",
-  "version": "0.23.7",
+  "version": "0.23.7-1",
   "name": "XHGui",
-  "summary": "Browse PHP profiling data with SQLite or MySQL storage",
+  "summary": "Browse PHP profiling data with SQLite, MySQL, or PostgreSQL storage",
   "homepage": "https://github.com/perftools/xhgui",
   "license": "MIT",
   "rootfs": "msys2",
@@ -51,6 +51,43 @@
           ]
         }
       ]
+    },
+    {
+      "name": "libpq",
+      "rootfs": "msys2",
+      "stages": [
+        {
+          "name": "base",
+          "sources": [{"image": "msys2:devel@sha256:6cba195072792d188c64a2170dc09f79d6a5ee298dd3b055fc774084dc8126a8"}]
+        },
+        {
+          "name": "build",
+          "shell": "msys2",
+          "sources": [
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst",
+              "sha256": "cadb9e417159bf643e36ac60a9b3c5136fed1cf8b6bee7f151cafd48459af3b0",
+              "type": "file",
+              "dest": "var/cache/quasidock-pkgs/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/zlib-devel-1.4-1-x86_64.pkg.tar.zst",
+              "sha256": "16cc4a78e9b3be0925a39bffbf61d34306f24a71d47dd5051087110d3f2a586e",
+              "type": "file",
+              "dest": "var/cache/quasidock-pkgs/zlib-devel-1.4-1-x86_64.pkg.tar.zst"
+            },
+            {
+              "url": "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.gz",
+              "sha256": "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
+              "strip": 1,
+              "dest": "usr/src/postgresql"
+            }
+          ],
+          "build": [
+            "set -eux && printf '[options]\\nArchitecture = auto\\nSigLevel = Never\\n' > /tmp/pacman-offline.conf && pacman --config /tmp/pacman-offline.conf -U -dd --noconfirm /var/cache/quasidock-pkgs/*.pkg.tar.zst && cd /usr/src/postgresql && ./configure FLEX=true --build=x86_64-pc-cygwin --host=x86_64-pc-cygwin --prefix=/opt/libpq --with-openssl --with-zlib --without-readline --without-icu --disable-rpath && make -j\"$(nproc)\" -C src/port && make -j\"$(nproc)\" -C src/common && make -j\"$(nproc)\" -C src/interfaces/libpq && make -C src/interfaces/libpq fe-auth-oauth.o && make -C src/interfaces/libpq install && cp src/include/pg_config.h src/include/pg_config_os.h src/include/postgres_ext.h /opt/libpq/include/ && mkdir -p /opt/libpq/include/libpq && cp src/include/libpq/libpq-fs.h /opt/libpq/include/libpq/ && cp src/port/libpgport_shlib.a /opt/libpq/lib/libpgport.a && cp src/common/libpgcommon_shlib.a /opt/libpq/lib/libpgcommon.a && rm -f /opt/libpq/lib/libpq.a /opt/libpq/lib/*.dll* /opt/libpq/bin/*.dll* src/interfaces/libpq/*_shlib.o && cp -L /usr/lib/libssl.dll.a /usr/lib/libcrypto.dll.a /usr/lib/libz.dll.a /opt/libpq/lib/ && ar rcs /opt/libpq/lib/libpq.a src/interfaces/libpq/*.o && cd / && rm -rf /usr/src/postgresql /var/cache/quasidock-pkgs /var/cache/pacman/pkg/* /var/log/pacman.log /tmp/pacman-offline.conf"
+          ]
+        }
+      ]
     }
   ],
   "stages": [
@@ -59,13 +96,17 @@
       "sources": [{"image": "php:8.4-cli@sha256:31108aae3cf6d7c0b7ad3fb056200708beb092cfe2ff16d5df3370173f4d2b5a"}]
     },
     {
-      "name": "mysql",
+      "name": "db-drivers",
       "sources": [
         {
           "url": "https://www.php.net/distributions/php-8.4.28.tar.xz",
           "sha256": "0c8ec360e5dd8154f270b2fd50cd44ecc824e6ee39c85f911312b80d4daecd72",
           "type": "file",
           "dest": "usr/src/php.tar.xz"
+        },
+        {
+          "build": {"name": "libpq", "paths": ["opt/libpq"]},
+          "dest": "opt/libpq/"
         }
       ],
       "shell": "msys2",
@@ -75,7 +116,9 @@
         "PHP_CPPFLAGS": "-O2 -fno-reorder-blocks-and-partition -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
         "PHP_LDFLAGS": "-Wl,-O1"
       },
-      "build": ["docker-php-ext-install -j\"$(nproc)\" pdo_mysql && php --ri pdo_mysql && php --ri pdo_sqlite"]
+      "build": [
+        "set -eux && ver=$(php -n -r 'echo PHP_VERSION;') && inc=$(php-config --includes) && extdir=$(php-config --extension-dir) && mkdir -p /usr/src/php/ext \"$extdir\" && tar -xJf /usr/src/php.tar.xz -C /usr/src/php --strip-components=1 \"php-${ver}/ext/pdo_mysql\" \"php-${ver}/ext/pdo_pgsql\" && (cd /usr/src/php/ext/pdo_mysql && phpize && ./configure && make -j\"$(nproc)\" && make install) && mkdir -p /tmp/ext-obj/pdo_pgsql && for src in pdo_pgsql.c pgsql_driver.c pgsql_statement.c pgsql_sql_parser.c; do cc $inc -I/usr/src/php/ext/pdo_pgsql -I/opt/libpq/include $PHP_CFLAGS -D_GNU_SOURCE -DZEND_COMPILE_DL_EXT=1 -DDLL_EXPORT -DPIC -DHAVE_PDO_PGSQL=1 -DHAVE_PG_RESULT_MEMORY_SIZE=1 -DHAVE_PQCLOSEPREPARED=1 -DHAVE_PQCLOSEPORTAL=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 -DCOMPILE_DL_PDO_PGSQL=1 -c \"/usr/src/php/ext/pdo_pgsql/${src}\" -o \"/tmp/ext-obj/pdo_pgsql/${src%.c}.o\" || exit 1; done && cc -shared /tmp/ext-obj/pdo_pgsql/*.o /usr/local/lib/libphp.dll.a $PHP_LDFLAGS -Wl,--enable-auto-image-base -L/opt/libpq/lib -lpq -lpgcommon -lpgport -lssl -lcrypto -lz -o \"${extdir}/pdo_pgsql.dll\" && strip --strip-unneeded \"${extdir}/pdo_pgsql.dll\" \"${extdir}/pdo_mysql.dll\" && docker-php-ext-enable pdo_mysql pdo_pgsql && rm -rf /opt/libpq /usr/src/php /usr/src/php.tar.xz /tmp/ext-obj && php --ri pdo_mysql && php --ri pdo_pgsql && php --ri pdo_sqlite"
+      ]
     },
     {
       "name": "app",

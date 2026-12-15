@@ -10,7 +10,8 @@ libs="/usr/local/lib/libphp.dll.a"
 
 mkdir -p /usr/src/php/ext "$extdir"
 tar -xJf /usr/src/php.tar.xz -C /usr/src/php --strip-components=1 \
-    "php-${ver}/ext/exif" "php-${ver}/ext/pdo_mysql" "php-${ver}/ext/mysqli"
+    "php-${ver}/ext/exif" "php-${ver}/ext/pdo_mysql" "php-${ver}/ext/mysqli" \
+    "php-${ver}/ext/pdo_pgsql" "php-${ver}/ext/pgsql"
 
 build_ext() {
     name=$1
@@ -27,7 +28,7 @@ build_ext() {
         objs="$objs $obj"
     done
     # shellcheck disable=SC2086
-    cc -shared $objs "$libs" $lflags -o "${extdir}/${name}.dll"
+    cc -shared $objs "$libs" $lflags ${EXT_LIBS:-} -o "${extdir}/${name}.dll"
     strip --strip-unneeded "${extdir}/${name}.dll"
 }
 
@@ -50,11 +51,21 @@ build_ext quasidock_ddev_mysql /opt/ddev/mysql "-DCOMPILE_DL_QUASIDOCK_DDEV_MYSQ
     quasidock_ddev_mysql.c
 build_ext quasidock_ddev_mailpit /usr/src "" quasidock_ddev_mailpit.c
 
+EXT_LIBS="-L/opt/libpq/lib -lpq -lpgcommon -lpgport -lssl -lcrypto -lz" \
+    build_ext pdo_pgsql /usr/src/php/ext/pdo_pgsql \
+    "-I/opt/libpq/include -DHAVE_PDO_PGSQL=1 -DHAVE_PG_RESULT_MEMORY_SIZE=1 -DHAVE_PQCLOSEPREPARED=1 -DHAVE_PQCLOSEPORTAL=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 -DCOMPILE_DL_PDO_PGSQL=1" \
+    pdo_pgsql.c pgsql_driver.c pgsql_statement.c pgsql_sql_parser.c
+
+EXT_LIBS="-L/opt/libpq/lib -lpq -lpgcommon -lpgport -lssl -lcrypto -lz" \
+    build_ext pgsql /usr/src/php/ext/pgsql \
+    "-I/opt/libpq/include -DHAVE_PGSQL=1 -DHAVE_PG_RESULT_MEMORY_SIZE=1 -DHAVE_PG_CHANGE_PASSWORD=1 -DHAVE_PG_SOCKET_POLL=1 -DHAVE_PG_SET_CHUNKED_ROWS_SIZE=1 -DHAVE_PQERRORS_SQLSTATE=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 -DCOMPILE_DL_PGSQL=1" \
+    pgsql.c
+
 mkdir -p /usr/local/include/php/ext/mysqli
 cp /usr/src/php/ext/mysqli/php_mysqli_structs.h /usr/src/php/ext/mysqli/mysqli_mysqlnd.h \
     /usr/local/include/php/ext/mysqli/
 
-docker-php-ext-enable exif pdo_mysql mysqli quasidock_ddev_mysql quasidock_ddev_mailpit
+docker-php-ext-enable exif pdo_mysql mysqli pdo_pgsql pgsql quasidock_ddev_mysql quasidock_ddev_mailpit
 
 printf '[options]\nArchitecture = auto\nSigLevel = Never\n' > /tmp/pacman-offline.conf
 pacman --config /tmp/pacman-offline.conf -U -dd --noconfirm /var/cache/quasidock-pkgs/git-*.pkg.tar.zst
@@ -79,11 +90,13 @@ done
 
 chmod +x /usr/local/bin/composer /usr/local/bin/phive /usr/local/bin/mailpit
 
-rm -rf /usr/src/php /usr/src/xhprof /usr/src/build-web-extensions.sh /usr/src/quasidock_ddev_mailpit.c
+rm -rf /opt/libpq /usr/src/php /usr/src/xhprof /usr/src/build-web-extensions.sh /usr/src/quasidock_ddev_mailpit.c
 
 php --ri exif
 php --ri pdo_mysql
 php --ri mysqli
+php --ri pdo_pgsql
+php --ri pgsql
 php --ri quasidock_ddev_mysql
 php --ri quasidock_ddev_mailpit
 php -d extension=xhprof --ri xhprof

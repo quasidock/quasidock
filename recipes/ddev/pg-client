@@ -1,0 +1,58 @@
+#!/usr/bin/bash
+set -eu
+
+if [[ -n "${PGPASSFILE:-}" && "${PGPASSFILE}" == /* ]]; then
+    PGPASSFILE=$(cygpath -w "$PGPASSFILE")
+    export PGPASSFILE
+elif [[ -z "${PGPASSFILE:-}" && -f /tmp/.pgpass ]]; then
+    PGPASSFILE=$(cygpath -w /tmp/.pgpass)
+    export PGPASSFILE
+fi
+
+export PGHOST="${PGHOST:-127.0.0.1}"
+export PGPORT="${PGPORT:-5432}"
+
+to_win_path() {
+    case "$1" in
+        /*) cygpath -w "$1" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+args=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -D|--pgdata|-f|--file)
+            args+=("$1")
+            if [[ $# -ge 2 ]]; then
+                args+=("$(to_win_path "$2")")
+                shift 2
+                continue
+            fi
+            ;;
+        -D?*)
+            args+=("-D$(to_win_path "${1#-D}")")
+            shift
+            continue
+            ;;
+        -f?*)
+            args+=("-f$(to_win_path "${1#-f}")")
+            shift
+            continue
+            ;;
+        --pgdata=*)
+            args+=("--pgdata=$(to_win_path "${1#--pgdata=}")")
+            shift
+            continue
+            ;;
+        --file=*)
+            args+=("--file=$(to_win_path "${1#--file=}")")
+            shift
+            continue
+            ;;
+    esac
+    args+=("$1")
+    shift
+done
+
+exec "/opt/postgresql/bin/${0##*/}.exe" "${args[@]}"

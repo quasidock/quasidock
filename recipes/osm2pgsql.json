@@ -16,7 +16,7 @@
     ]
   },
   "sdk": {
-    "pgsdk": "postgresql-sdk:18.6@sha256:277bda29add88395ba1a1b203333e76abcdb84178288dcaf8431c2a81e7140f2",
+    "pgsdk": "postgresql:18-sdk@sha256:28cb0402d6645d8d853787ffe1bb5b873fd03a2cd248c53b0e8f112e242b39c0",
     "gdalsdk": "gdal-sdk:3.13.3@sha256:974ff8f22b561da77ea2442b6bbcb0693eb07637be1152804af45d13fcada7da",
     "cmake": "cmake:4.4.4@sha256:dbaa88e42a5efea6ccb235c2ccfb12d6d31d4fa7dc9d266cf81d24a2e3975831",
     "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",

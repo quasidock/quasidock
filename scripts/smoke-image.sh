@@ -70,6 +70,14 @@ mariadb:*)
     entrypoint=bin/mariadb-server.exe
     args=(--version)
     ;;
+postgresql:*-sdk)
+    entrypoint=bin/pg_config.exe
+    args=(--version)
+    ;;
+postgresql:*)
+    entrypoint=bin/pg-server.exe
+    args=(--version)
+    ;;
 *)
     case $id in
     nginx) args=(-v) ;;

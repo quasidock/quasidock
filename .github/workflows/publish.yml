@@ -1082,12 +1082,14 @@ jobs:
       slug: kanboard
     secrets: inherit
   image_xhgui:
-    needs: [plan, prepare, image_composer__2, image_php__8_4_cli]
+    needs: [plan, prepare, image_composer__2, image_msys2__devel, image_php__8_4_cli]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
           contains(fromJSON(needs.plan.outputs.selected), 'xhgui') &&
           (needs.image_composer__2.result == 'success' ||
            (needs.image_composer__2.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'composer:2'))) &&
+          (needs.image_msys2__devel.result == 'success' ||
+           (needs.image_msys2__devel.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'msys2:devel'))) &&
           (needs.image_php__8_4_cli.result == 'success' ||
            (needs.image_php__8_4_cli.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'php:8.4-cli'))) }}
     uses: ./.github/workflows/publish-image.yml
@@ -1435,11 +1437,11 @@ jobs:
       recipe: make.json
       slug: make
     secrets: inherit
-  image_postgresql_sdk:
+  image_postgresql__18_sdk:
     needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_meson, image_perl, image_python]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-          contains(fromJSON(needs.plan.outputs.selected), 'postgresql-sdk') &&
+          contains(fromJSON(needs.plan.outputs.selected), 'postgresql:18-sdk') &&
           (needs.image_busybox.result == 'success' ||
            (needs.image_busybox.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'busybox'))) &&
           (needs.image_cmake.result == 'success' ||
@@ -1458,18 +1460,18 @@ jobs:
       contents: read
       packages: write
     with:
-      recipe: postgresql-sdk.json
-      slug: postgresql-sdk
+      recipe: postgresql/18/sdk.json
+      slug: postgresql--18-sdk
     secrets: inherit
-  image_postgresql:
-    needs: [plan, prepare, image_perl, image_postgresql_sdk, image_python]
+  image_postgresql__18:
+    needs: [plan, prepare, image_perl, image_postgresql__18_sdk, image_python]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-          contains(fromJSON(needs.plan.outputs.selected), 'postgresql') &&
+          contains(fromJSON(needs.plan.outputs.selected), 'postgresql:18') &&
           (needs.image_perl.result == 'success' ||
            (needs.image_perl.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'perl'))) &&
-          (needs.image_postgresql_sdk.result == 'success' ||
-           (needs.image_postgresql_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'postgresql-sdk'))) &&
+          (needs.image_postgresql__18_sdk.result == 'success' ||
+           (needs.image_postgresql__18_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'postgresql:18-sdk'))) &&
           (needs.image_python.result == 'success' ||
            (needs.image_python.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'python'))) }}
     uses: ./.github/workflows/publish-image.yml
@@ -1478,11 +1480,57 @@ jobs:
       contents: read
       packages: write
     with:
-      recipe: postgresql.json
-      slug: postgresql
+      recipe: postgresql/18/runtime.json
+      slug: postgresql--18
+    secrets: inherit
+  image_postgresql__17_sdk:
+    needs: [plan, prepare, image_busybox, image_cmake, image_llvm_mingw, image_meson, image_perl, image_python]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'postgresql:17-sdk') &&
+          (needs.image_busybox.result == 'success' ||
+           (needs.image_busybox.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'busybox'))) &&
+          (needs.image_cmake.result == 'success' ||
+           (needs.image_cmake.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'cmake'))) &&
+          (needs.image_llvm_mingw.result == 'success' ||
+           (needs.image_llvm_mingw.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'llvm-mingw'))) &&
+          (needs.image_meson.result == 'success' ||
+           (needs.image_meson.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'meson'))) &&
+          (needs.image_perl.result == 'success' ||
+           (needs.image_perl.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'perl'))) &&
+          (needs.image_python.result == 'success' ||
+           (needs.image_python.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'python'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: postgresql/17/sdk.json
+      slug: postgresql--17-sdk
+    secrets: inherit
+  image_postgresql__17:
+    needs: [plan, prepare, image_perl, image_postgresql__17_sdk, image_python]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          contains(fromJSON(needs.plan.outputs.selected), 'postgresql:17') &&
+          (needs.image_perl.result == 'success' ||
+           (needs.image_perl.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'perl'))) &&
+          (needs.image_postgresql__17_sdk.result == 'success' ||
+           (needs.image_postgresql__17_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'postgresql:17-sdk'))) &&
+          (needs.image_python.result == 'success' ||
+           (needs.image_python.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'python'))) }}
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    with:
+      recipe: postgresql/17/runtime.json
+      slug: postgresql--17
     secrets: inherit
   image_osm2pgsql:
-    needs: [plan, prepare, image_busybox, image_cmake, image_gdal_sdk, image_llvm_mingw, image_postgresql_sdk]
+    needs: [plan, prepare, image_busybox, image_cmake, image_gdal_sdk, image_llvm_mingw, image_postgresql__18_sdk]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
           contains(fromJSON(needs.plan.outputs.selected), 'osm2pgsql') &&
@@ -1494,8 +1542,8 @@ jobs:
            (needs.image_gdal_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'gdal-sdk'))) &&
           (needs.image_llvm_mingw.result == 'success' ||
            (needs.image_llvm_mingw.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'llvm-mingw'))) &&
-          (needs.image_postgresql_sdk.result == 'success' ||
-           (needs.image_postgresql_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'postgresql-sdk'))) }}
+          (needs.image_postgresql__18_sdk.result == 'success' ||
+           (needs.image_postgresql__18_sdk.result == 'skipped' && !contains(fromJSON(needs.plan.outputs.selected), 'postgresql:18-sdk'))) }}
     uses: ./.github/workflows/publish-image.yml
     permissions:
       actions: read
@@ -1732,7 +1780,7 @@ jobs:
       slug: opensearch
     secrets: inherit
   finish:
-    needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_yq, image_mkcert, image_traefik__3_8, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_msys2__base, image_msys2__minimal, image_msys2__devel, image_php__8_5_cli, image_php__8_5_fpm, image_php__8_4_cli, image_php__8_4_fpm, image_composer__2, image_kanboard, image_xhgui, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql_sdk, image_postgresql, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb__12_3_sdk, image_mariadb__12_3, image_mariadb__11_8_sdk, image_mariadb__11_8, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
+    needs: [plan, prepare, image_busybox, image_mingit, image_node, image_prettier, image_python, image_python_sdk, image_zig, image_sqlite, image_rust, image_ripgrep, image_bat, image_go, image_golangci_lint, image_fzf, image_mailpit, image_yq, image_mkcert, image_traefik__3_8, image_zot, image_oras, image_skopeo, image_cosign, image_cmake, image_zstd, image_meson, image_zls, image_perl, image_cargo_c, image_llvm_mingw, image_gettext, image_gtk4_sdk_base, image_gtk4_sdk, image_gtk4, image_gnome_text_editor, image_rnote, image_gtk3_sdk, image_gtk3, image_gtk3demo, image_gnumeric, image_pygobject_sdk, image_pygobject, image_meld, image_gaphor, image_7zip, image_notepad_plus_plus, image_sumatrapdf, image_msys2__base, image_msys2__minimal, image_msys2__devel, image_php__8_5_cli, image_php__8_5_fpm, image_php__8_4_cli, image_php__8_4_fpm, image_composer__2, image_kanboard, image_xhgui, image_java_sdk, image_java, image_maven, image_gradle, image_pdfbox, image_plantuml, image_logisim_evolution, image_scenebuilder, image_qt6_sdk_base, image_qt6_sdk, image_qt6, image_flameshot, image_notes, image_ghostscript, image_texlive, image_gdal_sdk, image_gdal, image_make, image_postgresql__18_sdk, image_postgresql__18, image_postgresql__17_sdk, image_postgresql__17, image_osm2pgsql, image_vscodium, image_nginx, image_apache, image_mariadb__12_3_sdk, image_mariadb__12_3, image_mariadb__11_8_sdk, image_mariadb__11_8, image_erlang, image_rabbitmq, image_elasticsearch, image_opensearch]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.changed == 'true' && needs.prepare.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

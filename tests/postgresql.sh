@@ -32,15 +32,26 @@
 set -u
 export MSYS_NO_PATHCONV=1
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/images.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/recipes-lib.sh"
 
-root=$(cygpath -w "$(cd "$(dirname "$0")/.." && pwd)")
+root_u=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cygpath -w "$root_u")
 quasidock=${1:-$root/out/bin/quasidock.exe}
 QUASIDOCK_HOME=${POSTGRES_HOME:-${BUILD_HOME:-}}
-APP=postgresql
-for id in $APP; do
+series=${POSTGRES_SERIES:-18}
+case $series in
+    18) other_series=17 ;;
+    17) other_series=18 ;;
+    *) echo "Unknown PostgreSQL series: $series" >&2; exit 2 ;;
+esac
+APP="postgresql:$series"
+SDK="postgresql:$series-sdk"
+OTHER_APP="postgresql:$other_series"
+version=$(qd_recipe_field version "$root_u/recipes/postgresql/$series/runtime.json")
+for id in "$APP" "$SDK" "$OTHER_APP"; do
     if [ -z "$QUASIDOCK_HOME" ] || ! qd_cached "$quasidock" "$id"; then
         echo "tests/postgresql.sh needs a store with $id in POSTGRES_HOME or BUILD_HOME;"
-        echo "build recipes\\postgresql.json into one first."
+        echo "build recipes\\postgresql\\$series\\*.json and $OTHER_APP into one first."
         exit 1
     fi
 done
@@ -208,8 +219,9 @@ cp "$root\\tests\\postgresql\\server.crt" "$root\\tests\\postgresql\\server.key"
 
 check "postgresql makes a cluster and serves it, with TLS" \
     start -c ssl=on -c "ssl_cert_file=$data\\server.crt" -c "ssl_key_file=$data\\server.key"
-version() { sql "select version()" | grep -q '^PostgreSQL 18\.6 on x86_64-windows, compiled by clang-'; }
-check "it's PostgreSQL 18.6, built with clang" version
+version() { sql "select version()" | grep -q "^PostgreSQL ${version//./\\.} on x86_64-windows, compiled by clang-"; }
+check "it's PostgreSQL $version, built with clang" version
+check "SDK pg_config reports PostgreSQL $version" sh -c "bash '$QD_IMAGES_HELPER' run '$quasidock' --rm '$SDK' --version | tr -d '\r' | grep -qx 'PostgreSQL $version'"
 check "the cluster is UTF-8, in the builtin provider's C.UTF-8" is "UTF8|b|C.UTF-8" \
     "select pg_encoding_to_char(encoding), datlocprovider, datlocale from pg_database where datname = 'postgres'"
 check "with the server's default settings" is "100|128MB" "select current_setting('max_connections') || '|' || current_setting('shared_buffers')"
@@ -292,6 +304,20 @@ for SANDBOX in soft appcontainer; do
     check "$SANDBOX: pg_ctl stops it from another run" stop
 done
 unset SANDBOX
+
+mismatch() {
+    # PostgreSQL reads its configuration before checking the data version.
+    # Use an empty config so settings such as 18's autovacuum_worker_slots
+    # cannot prevent 17 from reaching that check.
+    local out config="$data\\mismatch.conf"
+    : >"$config" || return 1
+    if out=$(timeout 60 bash "$QD_IMAGES_HELPER" run "$quasidock" --rm -v "$volume:\${data}" $on_port "$OTHER_APP" -c "config_file=$config" 2>&1); then
+        echo "PostgreSQL $other_series unexpectedly started on $series data"
+        return 1
+    fi
+    grep -q 'database files are incompatible with server' <<<"$out" || { echo "$out"; return 1; }
+}
+check "PostgreSQL $other_series rejects $series data" mismatch
 
 check "no run labelled or granted the repository" sh -c "! icacls '$root' | grep -q -e 'Mandatory Label' -e 'S-1-15-'"
 

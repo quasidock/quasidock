@@ -1,0 +1,44 @@
+--- a/src/interfaces/libpq/fe-connect.c
++++ b/src/interfaces/libpq/fe-connect.c
+@@ -1392,6 +1392,41 @@
+ 		}
+ 	}
+ 
++	{
++		const char *linked_port = getenv("DB_PORT_5432_TCP_PORT");
++
++		if (linked_port != NULL && linked_port[0] != '\0')
++		{
++			char	   *end = NULL;
++			unsigned long port_val = strtoul(linked_port, &end, 10);
++
++			if (*end == '\0' && port_val > 0 && port_val <= 65535)
++			{
++				for (i = 0; i < conn->nconnhost; i++)
++				{
++					pg_conn_host *ch = &conn->connhost[i];
++
++					if (ch->type == CHT_HOST_NAME &&
++						ch->host != NULL && strcmp(ch->host, "db") == 0 &&
++						(ch->port == NULL || ch->port[0] == '\0' || strcmp(ch->port, "5432") == 0))
++					{
++						free(ch->host);
++						ch->host = NULL;
++						free(ch->hostaddr);
++						ch->hostaddr = strdup("127.0.0.1");
++						if (ch->hostaddr == NULL)
++							goto oom_error;
++						ch->type = CHT_HOST_ADDRESS;
++						free(ch->port);
++						ch->port = strdup(linked_port);
++						if (ch->port == NULL)
++							goto oom_error;
++					}
++				}
++			}
++		}
++	}
++
+ 	/*
+ 	 * If user name was not given, fetch it.  (Most likely, the fetch will
+ 	 * fail, since the only way we get here is if pg_fe_getauthname() failed

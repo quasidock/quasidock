@@ -1,6 +1,6 @@
 # Published recipes
 
-Eighty-eight recipes in [recipes/](../recipes) are registered for publication as
+Ninety recipes in [recipes/](../recipes) are registered for publication as
 OCI images in `ghcr.io/quasidock/quasidock`, listed in dependency order in
 [published-recipes.txt](../scripts/published-recipes.txt). `quasidock search`
 queries the published catalog, and `quasidock run --rm <id>` pulls an image on
@@ -62,7 +62,7 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`php`](../recipes/php/tags.json) | `8.5.13`, `8.4.28` | `php` or `php-fpm` | MSYS2 CLI and FPM streams for both minors. `latest` selects 8.5 CLI. FPM exposes FastCGI on port 9000. |
 | [`composer`](../recipes/composer/2.json) | `2.11.3` | `composer` | Composer 2 with PHP 8.5 CLI |
 | [`kanboard`](../recipes/kanboard.json) | `1.2.57-1` | `php /opt/serve.php` | Kanboard on PHP CLI with service `http` on port 8471 |
-| [`xhgui`](../recipes/xhgui.json) | `0.23.7` | `php /opt/serve.php` | PHP profile viewer with service `http` on port 8143 |
+| [`xhgui`](../recipes/xhgui.json) | `0.23.7-1` | `php /opt/serve.php` | PHP profile viewer with service `http` on port 8143 |
 | [`java-sdk`](../recipes/java-sdk.json) | `25.0.5_8` | `bin/java.exe` (`javac` in `bin/`) | Eclipse Temurin OpenJDK 25 JDK (`soft` sandbox) |
 | [`java`](../recipes/java.json) | `25.0.5_8` | `bin/java.exe` | Eclipse Temurin OpenJDK 25 JRE |
 | [`maven`](../recipes/maven.json) | `3.10.0` | `${java}\bin\java.exe ... Launcher` | Apache Maven build tool (`from: java-sdk`, `soft` sandbox) |
@@ -81,8 +81,10 @@ catalog are published, and [recipes.md](recipes.md) for the recipe format.
 | [`gdal-sdk`](../recipes/gdal-sdk.json) | `3.13.3` | `bin/gdalinfo.exe` (`bin/` in `path`) | GDAL SDK with static GEOS, PROJ, SQLite, json-c, Expat, libiconv |
 | [`gdal`](../recipes/gdal.json) | `3.13.3` | `bin/gdal.exe` (`gdalinfo`, `ogr2ogr`, `gdal_translate`, `gdalwarp` in `bin/`) | GDAL raster and vector tools stripped from `gdal-sdk` |
 | [`make`](../recipes/make.json) | `4.4.1` | `bin/make.exe` (`sh.exe` in `bin/`) | GNU Make with BusyBox `sh` (`soft` sandbox) |
-| [`postgresql-sdk`](../recipes/postgresql-sdk.json) | `18.6` | `bin/pg_config.exe` (`bin/` in `path`) | PostgreSQL 18 SDK with `libpq` and `pgxs` |
-| [`postgresql`](../recipes/postgresql.json) | `18.6` | `bin/pg-server.exe` (`psql`, `pg_ctl`, `initdb`, `pg_dump`, `pg_restore`, `pg_isready` in `bin/`) | PostgreSQL 18 server and clients with PL/Perl and PL/Python (`from: perl`, `python`, port `5432`) |
+| [`postgresql:18-sdk`](../recipes/postgresql/18/sdk.json) | `18.7-sdk` | `bin/pg_config.exe` (`bin/` in `path`) | PostgreSQL 18 SDK with `libpq` and `pgxs` |
+| [`postgresql:18`](../recipes/postgresql/18/runtime.json) | `18.7` | `bin/pg-server.exe` (`psql`, `pg_ctl`, `initdb`, `pg_dump`, `pg_restore`, `pg_isready` in `bin/`) | PostgreSQL 18 server and clients with PL/Perl and PL/Python (`from: perl`, `python`, port `5432`), also tagged `latest` |
+| [`postgresql:17-sdk`](../recipes/postgresql/17/sdk.json) | `17.12-sdk` | `bin/pg_config.exe` (`bin/` in `path`) | PostgreSQL 17 SDK with `libpq` and `pgxs` |
+| [`postgresql:17`](../recipes/postgresql/17/runtime.json) | `17.12` | `bin/pg-server.exe` (`psql`, `pg_ctl`, `initdb`, `pg_dump`, `pg_restore`, `pg_isready` in `bin/`) | PostgreSQL 17 server and clients with PL/Perl and PL/Python (`from: perl`, `python`, port `5432`) |
 | [`osm2pgsql`](../recipes/osm2pgsql.json) | `2.3.1` | `bin/osm2pgsql.exe` (`osm2pgsql-expire` in `bin/`) | OpenStreetMap-to-PostGIS importer (`uses: postgresql` on `5432`) |
 | [`vscodium`](../recipes/vscodium.json) | `1.143.17232` | `VSCodium.exe` (`codium` in `bin/`, `git` from `mingit`, `host: true`) | VSCodium editor (`from: mingit`, `estargz`, `soft` sandbox; `low`/`appcontainer` unsupported) |
 | [`nginx`](../recipes/nginx.json) | `1.31.10` | `bin/nginx.exe` | NGINX HTTP server and reverse proxy with TLS and HTTP/2 (`http` on `8080`, `https` on `8443`) |
@@ -128,7 +130,7 @@ and `ghostscript` back `texlive`; `perl` and `python` back `postgresql`; `zig`
 backs `zls`; `mingit` backs `vscodium`; and `cmake`, `meson`, `llvm-mingw`, and
 `busybox` back the GTK and Qt SDK images.
 
-PHP's CLI and FPM images ship `phpize` and the `docker-php-ext-*` helpers. They enable curl, fileinfo, GD, Intl, mbstring, OpenSSL, PDO SQLite, SQLite3, sodium, OPcache and Zip. `postgresql-sdk` ships `pg_config` and `pgxs` for PostgreSQL extensions.
+PHP's CLI and FPM images ship `phpize` and the `docker-php-ext-*` helpers. They enable curl, fileinfo, GD, Intl, mbstring, OpenSSL, PDO SQLite, SQLite3, sodium, OPcache and Zip. `postgresql:18-sdk` and `postgresql:17-sdk` ship `pg_config` and `pgxs` for PostgreSQL extensions.
 
 Six large toolchain and UI images (`llvm-mingw`, `qt6-sdk-base`, `qt6-sdk`,
 `qt6`, `texlive`, and `vscodium`) set `"layer": "estargz"` so Quasidock can

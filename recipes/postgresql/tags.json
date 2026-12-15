@@ -1,0 +1,35 @@
+{
+  "id": "postgresql",
+  "streams": [
+    {
+      "name": "18",
+      "recipe": "18/runtime.json",
+      "tags": [
+        "18",
+        "latest"
+      ],
+      "default": true
+    },
+    {
+      "name": "18-sdk",
+      "recipe": "18/sdk.json",
+      "tags": [
+        "18-sdk"
+      ]
+    },
+    {
+      "name": "17",
+      "recipe": "17/runtime.json",
+      "tags": [
+        "17"
+      ]
+    },
+    {
+      "name": "17-sdk",
+      "recipe": "17/sdk.json",
+      "tags": [
+        "17-sdk"
+      ]
+    }
+  ]
+}

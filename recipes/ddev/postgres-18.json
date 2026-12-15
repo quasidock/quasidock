@@ -1,0 +1,43 @@
+{
+  "id": "ddev-dbserver-postgres-18",
+  "version": "1.25.5",
+  "rootfs": "msys2",
+  "name": "DDEV PostgreSQL 18 for QuasiDock",
+  "entrypoint": ["/opt/ddev/pg-start"],
+  "path": ["opt/ddev/bin", "usr/bin", "opt/postgresql/bin"],
+  "env": {
+    "PGPORT": "${listen:postgres}",
+    "DDEV_PG_MAJOR": "18"
+  },
+  "permissions": {
+    "sandbox": "low",
+    "network": true,
+    "services": [{"name": "postgres", "port": 5432}]
+  },
+  "stages": [
+    {
+      "name": "base",
+      "sources": [{"image": "msys2:base@sha256:b19e6c51ffb6b237dbfe04fcef21b6752b51e604be550b9d3da58376245ef091"}]
+    },
+    {
+      "name": "postgresql",
+      "sources": [
+        {
+          "image": "postgresql:18@sha256:d24f93999b488125c6c73d841683103b5e30e99d89edd950cc2a7a96bf335cc6",
+          "image_context": "postgresql_18",
+          "dest": "opt/postgresql"
+        },
+        {"path": "pg-start", "dest": "opt/ddev/pg-start"},
+        {"path": "pg-health", "dest": "opt/ddev/db-health"},
+        {"path": "pg-health", "dest": "healthcheck.sh"},
+        {"path": "pv", "dest": "opt/ddev/bin/pv"},
+        {"path": "pg-client", "dest": "opt/ddev/bin/psql"},
+        {"path": "pg-client", "dest": "opt/ddev/bin/pg_dump"},
+        {"path": "pg-client", "dest": "opt/ddev/bin/pg_dumpall"},
+        {"path": "pg-client", "dest": "opt/ddev/bin/pg_restore"},
+        {"path": "pg-client", "dest": "opt/ddev/bin/pg_basebackup"},
+        {"path": "pg-client", "dest": "opt/ddev/bin/pg_isready"}
+      ]
+    }
+  ]
+}

@@ -25,13 +25,9 @@ services:
     build: !reset null
     command: !reset null
     cap_add: !reset []
-    image: ddev/ddev-dbserver-mariadb-11.8:v1.25.5
+    image: ${DDEV_DBIMAGE}
     platform: windows/amd64
     working_dir: /home
-    volumes: !override
-      - database:/var/lib/mysql
-      - ./:/mnt/ddev_config
-      - ddev-global-cache:/mnt/ddev-global-cache
     healthcheck:
       test: [CMD, /opt/ddev/db-health]
   xhgui:

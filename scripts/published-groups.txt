@@ -82,7 +82,8 @@ gdal: llvm-mingw.json gdal-sdk.json gdal.json
 # zig: OpenSSL, then PostgreSQL's 2,000 compiles), PostgreSQL from it, and
 # its extensions, with GNU make: pgvector and pg_cron under a minute each,
 # PostGIS under 3 here (on GDAL's SDK), and osm2pgsql, on both SDKs (2 here)
-postgresql: make.json postgresql-sdk.json postgresql.json osm2pgsql.json
+postgresql: make.json postgresql/18/sdk.json postgresql/18/runtime.json osm2pgsql.json
+postgresql-17: postgresql/17/sdk.json postgresql/17/runtime.json
 
 # Native HTTP servers, each built with LLVM-MinGW and pinned dependencies.
 nginx: nginx.json

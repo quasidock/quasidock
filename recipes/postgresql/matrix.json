@@ -1,0 +1,45 @@
+{
+  "template": "sdk.json.tmpl",
+  "shared": {
+    "sdk": {
+      "meson": "meson:1.12.1@sha256:9b656a460928dbde77dc31f5827e9b99ad4b53e007de87b19b6fbec26785bbc3",
+      "cmake": "cmake:4.4.4@sha256:dbaa88e42a5efea6ccb235c2ccfb12d6d31d4fa7dc9d266cf81d24a2e3975831",
+      "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",
+      "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
+      "perl": "perl:5.42.3.1@sha256:2854c34722b812ef3173f5d4ab6fb091ac45dc16d6079865a5024d6a6527dfd6",
+      "python": "python:3.14.10@sha256:3d18034b1becc9bb3b4a36fd212662db33015bbb510b3cf78fd3776d6e9fa274"
+    },
+    "from": {
+      "perl": "perl:5.42.3.1@sha256:2854c34722b812ef3173f5d4ab6fb091ac45dc16d6079865a5024d6a6527dfd6",
+      "python": "python:3.14.10@sha256:3d18034b1becc9bb3b4a36fd212662db33015bbb510b3cf78fd3776d6e9fa274"
+    },
+    "releases": {
+      "18": {
+        "version": "18.7",
+        "sha256": "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7"
+      },
+      "17": {
+        "version": "17.12",
+        "sha256": "b46f61048797e9cf1728dd4ac459831f5126c4745581f729500541c86e59a8ac"
+      }
+    }
+  },
+  "streams": {
+    "18-sdk": {
+      "series": "18"
+    },
+    "18": {
+      "template": "runtime.json.tmpl",
+      "series": "18",
+      "sdk_image": "postgresql:18-sdk@sha256:28cb0402d6645d8d853787ffe1bb5b873fd03a2cd248c53b0e8f112e242b39c0"
+    },
+    "17-sdk": {
+      "series": "17"
+    },
+    "17": {
+      "template": "runtime.json.tmpl",
+      "series": "17",
+      "sdk_image": "postgresql:17-sdk@sha256:d6d3a33ea6d61b5005a15809cfbfa1913648c371b735c3ebc0bf1fe03fb43db9"
+    }
+  }
+}

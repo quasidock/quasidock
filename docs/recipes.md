@@ -277,7 +277,7 @@ actually needed so runs stay independent of the host machine.
 ## Services
 
 An app that accepts connections from other programs on the host declares
-`permissions.services`, as in [postgresql.json](../recipes/postgresql.json) or
+`permissions.services`, as in [recipes/postgresql/18/runtime.json](../recipes/postgresql/18/runtime.json) or
 [kanboard.json](../recipes/kanboard.json):
 
 ```json
@@ -1523,7 +1523,7 @@ All four streams build PHP from source on `msys2:devel`. They include `phpize`, 
 
 [Composer 2](../recipes/composer/2.json) extends 8.5 CLI. [Kanboard](../recipes/kanboard.json) installs its locked dependencies in a Composer build stage and runs on PHP CLI. It serves `http` on port 8471. Mount a volume at `/var/lib/kanboard` to preserve its SQLite database, uploads and plugins across container recreation.
 
-[XHGui](../recipes/xhgui.json) uses a pinned Composer vendor tree and PHP 8.4 CLI with PDO SQLite and MySQL. Its [DDEV derivative](../recipes/ddev/xhgui.json) uses the same application with a project-specific MariaDB connection. See the [standalone instructions](published-recipes.md#xhgui) and [DDEV setup](ddev.md#profile-php-with-xhgui).
+[XHGui](../recipes/xhgui.json) uses a pinned Composer vendor tree and PHP 8.4 CLI with PDO SQLite, MySQL, and PostgreSQL. Its [DDEV derivative](../recipes/ddev/xhgui.json) uses the same application with a project-specific MariaDB or PostgreSQL connection. See the [standalone instructions](published-recipes.md#xhgui) and [DDEV setup](ddev.md#profile-php-with-xhgui).
 
 ### TeX Live
 
@@ -1688,41 +1688,17 @@ clustering, and dynamic modules are outside their scope.
 
 ### PostgreSQL
 
-- **[recipes/postgresql-sdk.json](../recipes/postgresql-sdk.json)** (18.6) builds
-  PostgreSQL with `llvm-mingw` (`clang`), linking zlib, OpenSSL, lz4, zstd,
-  libxml2, Windows' system `icu.dll` (via [icu-uc.pc](../recipes/postgresql/icu-uc.pc)
-  and [icu-i18n.pc](../recipes/postgresql/icu-i18n.pc)), PL/Perl, and PL/Python.
-  Its patches work around MinGW/Clang and AppContainer constraints:
-  - [clang-mingw.patch](../recipes/postgresql/clang-mingw.patch): switches to
-    MinGW's `setjmp`/`longjmp` and disables `__int128` (Clang's 16-byte struct
-    alignment generated SSE `movaps` on 8-byte `palloc` buffers).
-  - [signal-pipes.patch](../recipes/postgresql/signal-pipes.patch): moves signal
-    pipes under `\\.\pipe\LOCAL\`.
-  - [initdb-nul.patch](../recipes/postgresql/initdb-nul.patch) and
-    [plperl-nul.patch](../recipes/postgresql/plperl-nul.patch): avoid redirecting
-    or booting through `nul`, which AppContainers cannot open on some Windows
-    releases.
-  - [pg-config-long.patch](../recipes/postgresql/pg-config-long.patch): expands
-    8.3 short paths so `pg_config` returns deterministic long paths.
-  It also compiles [recipes/postgresql/pg-server.c](../recipes/postgresql/pg-server.c),
-  renames `*.dll.a` to `*.a`, and strips build paths from `Makefile.global` and
-  `.pc` files.
-- **[recipes/postgresql.json](../recipes/postgresql.json)** (`18.6`, `"from": {
-  "perl": "...", "python": "..." }`, `"sdk": { "pgsdk": ... }`) exposes
-  `"services": [{ "name": "postgresql", "protocol": "tcp", "port": 5432 }]` and
-  uses `pg-server.exe` as its entrypoint. On first run, `pg-server` runs
-  `initdb` (`UTF8`, `builtin` provider `C.UTF-8`), generates a 24-character
-  password stored in `${data}\pgpass.conf`, and starts `postgres` in the
-  foreground. Client runs (`psql`, `pg_dump`, `pg_ctl`) connect using
-  `--entrypoint=<tool>` and `--port=postgresql=<port>` (see
-  [tests/postgresql.sh](../tests/postgresql.sh)).
+[The PostgreSQL matrix](../recipes/postgresql/matrix.json) declares the PostgreSQL 18 (`18.7`) and 17 (`17.12`) sources and SHA-256 pins. Each series has an SDK recipe and a runtime recipe generated from [sdk.json.tmpl](../recipes/postgresql/sdk.json.tmpl) and [runtime.json.tmpl](../recipes/postgresql/runtime.json.tmpl) via `go run ./cmd/quasidock-publish render`. [tags.json](../recipes/postgresql/tags.json) assigns `latest` and the default stream to `18`.
 
-The three legacy extension recipes (`postgresql-pg-cron`, `postgresql-pgvector`,
-`postgresql-postgis`) were removed in commit `df24cf4`. However, `postgresql-sdk`
-still ships `pg_config` and `pgxs` (`lib/postgresql/pgxs`) for building C
-extensions, and `pg-server.c` still reads `PG_EXTENSION_DIRS` and
-`PG_PRELOAD_LIBRARIES` from the environment if a custom image composes
-extensions in `"from"`.
+- **SDK recipes (`18-sdk`, `17-sdk`)** build PostgreSQL with `llvm-mingw` (`clang`), linking zlib, OpenSSL, lz4, zstd, libxml2, Windows' system `icu.dll` (via [icu-uc.pc](../recipes/postgresql/icu-uc.pc) and [icu-i18n.pc](../recipes/postgresql/icu-i18n.pc)), PL/Perl, and PL/Python. Their patches work around MinGW/Clang and AppContainer constraints:
+  - [clang-mingw.patch](../recipes/postgresql/clang-mingw.patch): switches to MinGW's `setjmp`/`longjmp` and disables `__int128` (Clang's 16-byte struct alignment generated SSE `movaps` on 8-byte `palloc` buffers).
+  - [signal-pipes.patch](../recipes/postgresql/signal-pipes.patch): moves signal pipes under `\\.\pipe\LOCAL\`.
+  - [initdb-nul.patch](../recipes/postgresql/initdb-nul.patch) and [plperl-nul.patch](../recipes/postgresql/plperl-nul.patch): avoid redirecting or booting through `nul`, which AppContainers cannot open on some Windows releases.
+  - [pg-config-long.patch](../recipes/postgresql/pg-config-long.patch): expands 8.3 short paths so `pg_config` returns deterministic long paths.
+  They also compile [pg-server.c](../recipes/postgresql/pg-server.c), rename `*.dll.a` to `*.a`, and strip build paths from `Makefile.global` and `.pc` files.
+- **Runtime recipes (`18`, `17`)** (`"from": { "perl": "...", "python": "..." }`, `"sdk": { "pgsdk": "postgresql:<series>-sdk@..." }`) expose `"services": [{ "name": "postgresql", "port": 5432 }]` and use `pg-server.exe` as their entrypoint. On first run, `pg-server` runs `initdb` (`UTF8`, `builtin` provider `C.UTF-8`), generates a 24-character password stored in `${data}\pgpass.conf`, and starts `postgres` in the foreground. Client runs (`psql`, `pg_dump`, `pg_ctl`) connect using `--entrypoint=<tool>` and `--port=postgresql=<port>`. Run `POSTGRES_SERIES=18 bash tests/postgresql.sh` or `POSTGRES_SERIES=17 bash tests/postgresql.sh` ([tests/postgresql.sh](../tests/postgresql.sh)) to verify each series, including cross-series volume rejection.
+
+The three legacy extension recipes (`postgresql-pg-cron`, `postgresql-pgvector`, `postgresql-postgis`) were removed in commit `df24cf4`. However, `postgresql:18-sdk` and `postgresql:17-sdk` still ship `pg_config` and `pgxs` (`lib/postgresql/pgxs`) for building C extensions, and `pg-server.c` still reads `PG_EXTENSION_DIRS` and `PG_PRELOAD_LIBRARIES` from the environment if a custom image composes extensions in `"from"`.
 
 ### GDAL
 

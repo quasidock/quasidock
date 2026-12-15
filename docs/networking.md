@@ -34,7 +34,7 @@ loopback exemptions, and forwards.
   connections by default, which is why:
   - a host browser must reach [`kanboard`](../recipes/kanboard.json) in its
     container (closed by services);
-  - external clients must reach [`postgresql`](../recipes/postgresql.json) in
+  - external clients must reach [`postgresql`](../recipes/postgresql/18/runtime.json) in
     its container (closed by services);
   - [`osm2pgsql`](../recipes/osm2pgsql.json) must reach a PostgreSQL server on
     this machine (closed by loopback exemption and `uses` forwards); and
@@ -252,7 +252,7 @@ where `command` is optional):
 }
 ```
 
-- [`recipes/postgresql.json`](../recipes/postgresql.json) declares `postgresql`
+- [`recipes/postgresql/18/runtime.json`](../recipes/postgresql/18/runtime.json) declares `postgresql`
   on port `5432` with `"command": "bin/pg-server.exe"` (matching its
   `"entrypoint": "bin/pg-server.exe"`), so auxiliary utilities like `psql` or
   `pg_isready` do not bind port `5432`.
@@ -321,7 +321,7 @@ Operational rules:
   and lets the run continue unpublished.
 - Automatic services listen on loopback (`127.0.0.1` and `::1`). Explicit `-p`
   can choose a different host IP.
-- In [`recipes/postgresql.json`](../recipes/postgresql.json), `PGPORT` is set to
+- In [`recipes/postgresql/18/runtime.json`](../recipes/postgresql/18/runtime.json), `PGPORT` is set to
   `${listen:postgresql}` (`postgres.exe` and `libpq` clients honor it); passing
   PostgreSQL's own `-p` flag to `postgres.exe` or `psql` overrides `PGPORT` and
   bypasses the service's internal port mapping.

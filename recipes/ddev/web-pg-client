@@ -9,14 +9,47 @@ fi
 args=("$@")
 host="${PGHOST:-}"
 port="${PGPORT:-5432}"
+host_idx=()
+host_kind=()
+port_idx=()
+port_kind=()
+
 for ((i=0; i<${#args[@]}; i++)); do
     case ${args[i]} in
-        --host=*) host=${args[i]#*=} ;;
-        -h?*) host=${args[i]#-h} ;;
-        --host|-h) host=${args[++i]-} ;;
-        --port=*) port=${args[i]#*=} ;;
-        -p?*) port=${args[i]#-p} ;;
-        --port|-p) port=${args[++i]-} ;;
+        --host=*)
+            host=${args[i]#*=}
+            host_idx+=("$i")
+            host_kind+=(eq)
+            ;;
+        -h?*)
+            host=${args[i]#-h}
+            host_idx+=("$i")
+            host_kind+=(joined)
+            ;;
+        --host|-h)
+            if ((i + 1 < ${#args[@]})); then
+                host=${args[++i]}
+                host_idx+=("$i")
+                host_kind+=(val)
+            fi
+            ;;
+        --port=*)
+            port=${args[i]#*=}
+            port_idx+=("$i")
+            port_kind+=(eq)
+            ;;
+        -p?*)
+            port=${args[i]#-p}
+            port_idx+=("$i")
+            port_kind+=(joined)
+            ;;
+        --port|-p)
+            if ((i + 1 < ${#args[@]})); then
+                port=${args[++i]}
+                port_idx+=("$i")
+                port_kind+=(val)
+            fi
+            ;;
         --) break ;;
     esac
 done
@@ -25,7 +58,22 @@ linked_port=${DB_PORT_5432_TCP_PORT:-}
 if [[ $host == db && $port == 5432 && $linked_port =~ ^[1-9][0-9]{0,4}$ && $linked_port -le 65535 ]]; then
     export PGHOST=127.0.0.1
     export PGPORT="$linked_port"
-    args=(--host=127.0.0.1 --port="$linked_port" "${args[@]}")
+    for ((j=0; j<${#host_idx[@]}; j++)); do
+        idx=${host_idx[j]}
+        case ${host_kind[j]} in
+            eq) args[idx]=--host=127.0.0.1 ;;
+            joined) args[idx]=-h127.0.0.1 ;;
+            val) args[idx]=127.0.0.1 ;;
+        esac
+    done
+    for ((j=0; j<${#port_idx[@]}; j++)); do
+        idx=${port_idx[j]}
+        case ${port_kind[j]} in
+            eq) args[idx]=--port="$linked_port" ;;
+            joined) args[idx]=-p"$linked_port" ;;
+            val) args[idx]="$linked_port" ;;
+        esac
+    done
 fi
 
 exec "/opt/postgresql/bin/${0##*/}.exe" "${args[@]}"

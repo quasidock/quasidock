@@ -1,0 +1,31 @@
+#!/usr/bin/sh
+set -eu
+
+# Minimal pv shim for DDEV's `pv <dir>/*.*sql | psql ...` import pipeline.
+files=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --)
+            shift
+            while [ "$#" -gt 0 ]; do
+                files="${files:+$files }$1"
+                shift
+            done
+            break
+            ;;
+        -N|-s|-w|-H|-L|--name|--size|--width|--height|--rate-limit|--interval)
+            shift 2 2>/dev/null || shift
+            ;;
+        --name=*|--size=*|--width=*|--height=*|--rate-limit=*|--interval=*)
+            shift
+            ;;
+        -*)
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+exec /usr/bin/cat "$@"

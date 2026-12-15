@@ -1,0 +1,93 @@
+#!/usr/bin/sh
+set -eu
+
+major="${DDEV_PG_MAJOR:-18}"
+if [ "$major" -ge 18 ] 2>/dev/null; then
+    volume_root=/var/lib/postgresql
+    pgdata_posix="/var/lib/postgresql/${major}/docker"
+else
+    volume_root=/var/lib/postgresql/data
+    pgdata_posix=/var/lib/postgresql/data
+fi
+
+mkdir -p "$volume_root"
+
+if [ -f "$pgdata_posix/PG_VERSION" ]; then
+    existing=$(tr -d '\r\n' < "$pgdata_posix/PG_VERSION")
+    if [ "$existing" != "$major" ]; then
+        echo "This volume belongs to PostgreSQL $existing, not $major" >&2
+        exit 1
+    fi
+else
+    if [ "$major" -ge 18 ] && [ -f /var/lib/postgresql/PG_VERSION ]; then
+        existing=$(tr -d '\r\n' < /var/lib/postgresql/PG_VERSION)
+        echo "This volume belongs to PostgreSQL $existing, not $major" >&2
+        exit 1
+    fi
+    if [ -d "$pgdata_posix" ] && [ -n "$(ls -A "$pgdata_posix" 2>/dev/null || :)" ]; then
+        echo "This volume contains a non-empty uninitialized PostgreSQL directory" >&2
+        exit 1
+    fi
+fi
+
+PGDATA="$(cygpath -aw "$pgdata_posix")"
+export PGDATA
+
+pg_user="${POSTGRES_USER:-db}"
+pg_pass="${POSTGRES_PASSWORD:-db}"
+pg_db="${POSTGRES_DB:-db}"
+pg_port="${PGPORT:-5432}"
+
+pgpass_posix=/tmp/.pgpass
+printf '*:*:*:%s:%s\n*:*:*:postgres:%s\n' "$pg_user" "$pg_pass" "$pg_pass" > "$pgpass_posix"
+chmod 600 "$pgpass_posix"
+PGPASSFILE="$(cygpath -aw "$pgpass_posix")"
+export PGPASSFILE
+
+rm -f /tmp/ddev-pg-ready
+
+if [ ! -f "$pgdata_posix/PG_VERSION" ]; then
+    mkdir -p "$pgdata_posix"
+    pwfile_posix=/tmp/.initdb-pw
+    printf '%s\n' "$pg_pass" > "$pwfile_posix"
+    /opt/postgresql/bin/initdb.exe \
+        -D "$PGDATA" \
+        -U "$pg_user" \
+        -E UTF8 \
+        --locale=C \
+        --locale-provider=builtin \
+        --builtin-locale=C.UTF-8 \
+        --auth=scram-sha-256 \
+        --pwfile="$(cygpath -aw "$pwfile_posix")" \
+        --no-instructions \
+        -c max_connections=100 \
+        -c shared_buffers=128MB
+    rm -f "$pwfile_posix"
+
+    init_log="$(cygpath -aw /tmp/pg-init.log)"
+    /opt/postgresql/bin/pg_ctl.exe -D "$PGDATA" \
+        -o "-h 127.0.0.1 -p $pg_port" \
+        -l "$init_log" \
+        -w start
+
+    PGPASSWORD="$pg_pass" /opt/postgresql/bin/psql.exe \
+        -X -v ON_ERROR_STOP=1 \
+        -h 127.0.0.1 -p "$pg_port" -U "$pg_user" -d postgres \
+        -v db="$pg_db" -v pass="$pg_pass" <<'EOSQL'
+SELECT format('CREATE DATABASE %I', :'db')
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db')\gexec
+SELECT format('CREATE ROLE postgres WITH SUPERUSER LOGIN PASSWORD %L', :'pass')
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'postgres')\gexec
+EOSQL
+
+    PGPASSWORD="$pg_pass" /opt/postgresql/bin/psql.exe \
+        -X -v ON_ERROR_STOP=1 \
+        -h 127.0.0.1 -p "$pg_port" -U "$pg_user" -d "$pg_db" \
+        -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm;'
+
+    /opt/postgresql/bin/pg_ctl.exe -D "$PGDATA" -m fast -w stop
+    rm -f /tmp/pg-init.log
+fi
+
+touch /tmp/ddev-pg-ready
+exec /opt/postgresql/bin/pg-server.exe -h 127.0.0.1 -p "$pg_port" "$@"

@@ -30,8 +30,8 @@ diff --git a/meson.build b/meson.build
 diff --git a/src/include/c.h b/src/include/c.h
 --- a/src/include/c.h
 +++ b/src/include/c.h
-@@ -1345,7 +1345,14 @@ extern int	fdatasync(int fildes);
-  * so on that toolchain we cheat and use gcc's builtins.
+@@ -1346,7 +1346,14 @@
+  * If you change this, see also PG_PERL_TRY in plperl.h.
   */
  #ifdef WIN32
 -#ifdef __MINGW64__

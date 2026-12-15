@@ -1,20 +1,14 @@
+{{- $release := index .Shared.releases .Params.series -}}
 {
-  "id": "postgresql-sdk",
-  "version": "18.6",
+  "id": {{ json .ID }},
+  "version": "{{ $release.version }}-sdk",
   "name": "PostgreSQL SDK",
   "summary": "PostgreSQL built with Clang (llvm-mingw), with headers, libraries, pg_config and pgxs for building extensions; PostgreSQL's image takes its files from it",
   "homepage": "https://www.postgresql.org/",
   "license": "PostgreSQL",
   "entrypoint": "bin/pg_config.exe",
   "path": ["bin"],
-  "sdk": {
-    "meson": "meson:1.12.1@sha256:9b656a460928dbde77dc31f5827e9b99ad4b53e007de87b19b6fbec26785bbc3",
-    "cmake": "cmake:4.4.4@sha256:dbaa88e42a5efea6ccb235c2ccfb12d6d31d4fa7dc9d266cf81d24a2e3975831",
-    "llvm": "llvm-mingw:20261020@sha256:c4d0aa87912200ce510965071375618de13c4064fb433ea5b1b182b83cd79099",
-    "busybox": "busybox:FRP-6075-g169694ebd@sha256:baca1ecd27b7b5ffe54402d4f8b6e36802d9db5e0e4cb2b7ab13104031045c50",
-    "perl": "perl:5.42.3.1@sha256:2854c34722b812ef3173f5d4ab6fb091ac45dc16d6079865a5024d6a6527dfd6",
-    "python": "python:3.14.10@sha256:3d18034b1becc9bb3b4a36fd212662db33015bbb510b3cf78fd3776d6e9fa274"
-  },
+  "sdk": {{ json .Shared.sdk }},
   "cleanup": [
     "/lib/cmake",
     "/share/doc",
@@ -89,7 +83,7 @@
       "env": { "CFLAGS": "-O2", "PREFIX": "B:/prefix", "PERL": "perl", "PERL5OPT": "-IB:/src/openssl/quasidock -Munixspec" },
       "sources": [
         { "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz", "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a", "strip": 1 },
-        { "path": "gtk4-sdk/openssl-unixspec.pm", "dest": "quasidock/unixspec.pm" }
+        { "path": "../../gtk4-sdk/openssl-unixspec.pm", "dest": "quasidock/unixspec.pm" }
       ],
       "build": [
         "perl Configure mingw64 no-shared no-asm no-tests no-docs no-apps no-module --prefix=\"$PREFIX\" --libdir=lib",
@@ -106,8 +100,8 @@
       "name": "icu-headers",
       "sources": [
         { "url": "https://github.com/unicode-org/icu/releases/download/release-72-1/icu4c-72_1-src.tgz", "sha256": "a2d2d38217092a7ed56635e34467f92f976b370e20182ad325edea6681a71d68", "strip": 1 },
-        { "path": "postgresql/icu-uc.pc", "dest": "quasidock/icu-uc.pc" },
-        { "path": "postgresql/icu-i18n.pc", "dest": "quasidock/icu-i18n.pc" }
+        { "path": {{ json (rel "icu-uc.pc") }}, "dest": "quasidock/icu-uc.pc" },
+        { "path": {{ json (rel "icu-i18n.pc") }}, "dest": "quasidock/icu-i18n.pc" }
       ],
       "build": [
         "mkdir -p \"$PREFIX/include/unicode\" \"$PREFIX/lib/pkgconfig\"",
@@ -125,12 +119,12 @@
     {
       "name": "postgresql",
       "sources": [
-        { "url": "https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.gz", "sha256": "983ee554ec53dbeb9b70797bef9fcf4e67e117e7e48ca1463cc80b3ff8e8ff3f", "strip": 1 },
-        { "path": "postgresql/signal-pipes.patch", "dest": "quasidock/signal-pipes.patch" },
-        { "path": "postgresql/clang-mingw.patch", "dest": "quasidock/clang-mingw.patch" },
-        { "path": "postgresql/initdb-nul.patch", "dest": "quasidock/initdb-nul.patch" },
-        { "path": "postgresql/plperl-nul.patch", "dest": "quasidock/plperl-nul.patch" },
-        { "path": "postgresql/pg-config-long.patch", "dest": "quasidock/pg-config-long.patch" }
+        { "url": "https://ftp.postgresql.org/pub/source/v{{ $release.version }}/postgresql-{{ $release.version }}.tar.gz", "sha256": {{ json $release.sha256 }}, "strip": 1 },
+        { "path": {{ json (rel "signal-pipes.patch") }}, "dest": "quasidock/signal-pipes.patch" },
+        { "path": {{ json (rel "clang-mingw.patch") }}, "dest": "quasidock/clang-mingw.patch" },
+        { "path": {{ json (rel "initdb-nul.patch") }}, "dest": "quasidock/initdb-nul.patch" },
+        { "path": {{ json (rel "plperl-nul.patch") }}, "dest": "quasidock/plperl-nul.patch" },
+        { "path": {{ json (rel "pg-config-long.patch") }}, "dest": "quasidock/pg-config-long.patch" }
       ],
       "build": [
         "patch -p1 < quasidock/signal-pipes.patch",
@@ -149,7 +143,7 @@
     {
       "name": "pg-server",
       "sources": [
-        { "path": "postgresql/pg-server.c" }
+        { "path": {{ json (rel "pg-server.c") }} }
       ],
       "build": [
         "cc -O2 $LDFLAGS -I B:/src/postgresql/src/include -I B:/src/postgresql/out/src/include -I B:/src/postgresql/src/include/port/win32 -D_POSIX_C_SOURCE -o \"$PREFIX/bin/pg-server.exe\" pg-server.c B:/src/postgresql/out/src/common/libpgcommon.a B:/src/postgresql/out/src/port/libpgport.a -lws2_32 -lsecur32 -lbcrypt -ladvapi32",

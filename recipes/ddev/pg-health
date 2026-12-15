@@ -1,0 +1,10 @@
+#!/usr/bin/sh
+set -eu
+
+test -f /tmp/ddev-pg-ready
+if [ -z "${PGPASSFILE:-}" ] && [ -f /tmp/.pgpass ]; then
+    PGPASSFILE="$(cygpath -aw /tmp/.pgpass)"
+    export PGPASSFILE
+fi
+exec /opt/postgresql/bin/psql.exe -X -h 127.0.0.1 -p "${PGPORT:-5432}" \
+    -U "${POSTGRES_USER:-db}" -d "${POSTGRES_DB:-db}" -At -c 'SELECT 1' >/dev/null

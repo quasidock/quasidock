@@ -75,8 +75,10 @@ texlive.json
 gdal-sdk.json
 gdal.json
 make.json
-postgresql-sdk.json
-postgresql.json
+postgresql/18/sdk.json
+postgresql/18/runtime.json
+postgresql/17/sdk.json
+postgresql/17/runtime.json
 osm2pgsql.json
 vscodium.json
 nginx.json

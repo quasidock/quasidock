@@ -2,7 +2,9 @@ param(
     [string]$Ddev = 'ddev.exe',
     [string]$Quasidock = "$PSScriptRoot/../../out/bin/quasidock.exe",
     [switch]$SkipBuild,
-    [switch]$DirectOnly
+    [switch]$DirectOnly,
+    [ValidateSet('all', 'mariadb:11.8', 'postgres:18', 'postgres:17')]
+    [string]$Database = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,11 +41,11 @@ function Get-ProjectHttpPort([string]$Name) {
     return [int]$Matches[1]
 }
 
-function Assert-Row([string]$Query = '') {
-    $httpPort = Get-ProjectHttpPort $site
+function Assert-Row([string]$Query = '', [string]$Name = $site) {
+    $httpPort = Get-ProjectHttpPort $Name
     $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$httpPort/$Query" -TimeoutSec 10
-    if ($response.Content.Trim() -cne $site) {
-        throw 'PHP did not return the expected SQL row'
+    if ($response.Content.Trim() -cne $Name) {
+        throw "PHP did not return the expected SQL row for $Name"
     }
 }
 
@@ -73,12 +75,16 @@ function Invoke-Route([string]$Scheme, [string]$Hostname, [string]$Query = '', [
     throw "Unexpected response from ${Scheme}://${Hostname}:${port}: $result"
 }
 
-function Get-ProfileIds([string]$Name) {
+function Get-ProfileIds([string]$Name, [string]$DbType = 'mariadb') {
+    if ($DbType -eq 'postgres') {
+        $sql = "SELECT id FROM results WHERE url LIKE '%/profile.php?site=$Name' AND main_wt > 0 AND main_pmu > 0 AND profile LIKE '%quasidockProfileProbe%'"
+        return Invoke-Checked $Quasidock @('exec', "ddev-$Name-db", 'psql', '-U', 'db', '-d', 'xhgui', '-XAt', '-c', $sql)
+    }
     $sql = "SELECT id FROM xhgui.results WHERE url LIKE '%/profile.php?site=$Name' AND main_wt > 0 AND main_pmu > 0 AND profile LIKE '%quasidockProfileProbe%'"
     Invoke-Checked $Quasidock @('exec', "ddev-$Name-db", 'mariadb', '-udb', '-pdb', '-BN', '-e', $sql)
 }
 
-function Assert-Profiling([string]$Name) {
+function Assert-Profiling([string]$Name, [string]$DbType = 'mariadb') {
     $before = Invoke-Checked $Ddev @('xhgui', 'status') | Out-String
     if ($before -notmatch 'XHProf is disabled') { throw "Expected profiling off initially. $before" }
     Invoke-Checked $Ddev @('xhgui', 'on') | Out-Host
@@ -94,7 +100,7 @@ function Assert-Profiling([string]$Name) {
     # The profiler finishes the FastCGI response before uploading.
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
-        $ids = @(Get-ProfileIds $Name)
+        $ids = @(Get-ProfileIds $Name $DbType)
         if ($ids.Count) { break }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -120,7 +126,7 @@ function Assert-Profiling([string]$Name) {
         throw 'XHProf stayed enabled'
     }
     $null = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 10
-    if (@(Get-ProfileIds $Name).Count -ne 1) { throw 'Profiling continued after xhgui off' }
+    if (@(Get-ProfileIds $Name $DbType).Count -ne 1) { throw 'Profiling continued after xhgui off' }
 }
 
 function Assert-Mailpit([string]$Name) {
@@ -188,33 +194,46 @@ function Assert-EmbeddedTools {
     Invoke-Checked $Ddev @('exec', 'gs', '--version')
 }
 
-function Assert-StandaloneMySQL {
-    # Read the same profile with the published recipe and an explicit PDO DSN.
-    & $Quasidock image inspect 'xhgui:0.23.7' *> $null
+function Assert-StandaloneXHGui([string]$Name = $site, [string]$DbType = 'mariadb') {
+    # Read the same profile with the standalone recipe and an explicit PDO DSN.
+    $xhguiRef = 'xhgui:0.23.7-1'
+    & $Quasidock image inspect $xhguiRef *> $null
     if ($LASTEXITCODE -ne 0) {
-        Invoke-Checked $Quasidock @('pull', 'xhgui:0.23.7')
+        Invoke-Checked $Quasidock @('build', (Join-Path $repo 'recipes/xhgui.json'))
     }
-    $db = Invoke-Checked $Quasidock @('port', "ddev-$site-db", '3306')
-    if ($db -notmatch '^127\.0\.0\.1:(\d+)$') { throw "Invalid MariaDB binding $db" }
-    $dsn = "mysql:host=127.0.0.1;port=$($Matches[1]);dbname=xhgui"
-    $viewer = "$site-standalone"
+    $containerPort = if ($DbType -eq 'postgres') { '5432' } else { '3306' }
+    $db = Invoke-Checked $Quasidock @('port', "ddev-$Name-db", $containerPort)
+    if ($db -notmatch '^127\.0\.0\.1:(\d+)$') { throw "Invalid $DbType binding $db" }
+    $dsn = if ($DbType -eq 'postgres') { "pgsql:host=127.0.0.1;port=$($Matches[1]);dbname=xhgui" } else { "mysql:host=127.0.0.1;port=$($Matches[1]);dbname=xhgui" }
+    $viewer = "$Name-standalone"
     Invoke-Checked $Quasidock @('run', '-d', '--name', $viewer, '-p', 'http', '-e', "XHGUI_PDO_DSN=$dsn",
-        '-e', 'XHGUI_PDO_USER=db', '-e', 'XHGUI_PDO_PASS=db', '--entrypoint=xhgui', 'xhgui:0.23.7', '--no-browser')
+        '-e', 'XHGUI_PDO_USER=db', '-e', 'XHGUI_PDO_PASS=db', '--entrypoint=xhgui', $xhguiRef, '--no-browser')
     try {
         $binding = @(Invoke-Checked $Quasidock @('port', $viewer, 'http'))[0]
-        $id = Get-ProfileIds $site
+        $id = @(Get-ProfileIds $Name $DbType)[0]
         $page = Invoke-Checked curl.exe @('--noproxy', '*', '-fsS', '--retry', '5', '--retry-connrefused',
             '--max-time', '10', "http://$binding/") | Out-String
-        if (!$page.Contains($id)) { throw 'Standalone XHGui did not read the MariaDB profile' }
+        if (!$page.Contains($id)) { throw "Standalone XHGui did not read the $DbType profile" }
     } finally {
         Invoke-Checked $Quasidock @('rm', '-f', $viewer)
     }
 }
 
+function Initialize-DdevProject([string]$ProjectDir, [string]$ProjectName, [string]$DbType, [string]$DbVersion) {
+    Copy-Item "$PSScriptRoot/project" $ProjectDir -Recurse
+    if ($DirectOnly) { Remove-Item -LiteralPath "$ProjectDir/.ddev/docker-compose.ssh-agent.quasidock.yaml" }
+    $cfgPath = Join-Path $ProjectDir '.ddev/config.yaml'
+    $raw = (Get-Content -Raw $cfgPath).Replace('name: quasidock-ddev', "name: $ProjectName")
+    $raw = $raw -replace 'type: mariadb\r?\n\s*version: "11\.8"', "type: $DbType`n  version: `"$DbVersion`""
+    Set-Content -Encoding ascii -LiteralPath $cfgPath -Value $raw
+    if ($DirectOnly) { Add-Content -Encoding ascii -LiteralPath $cfgPath "host_xhgui_port: `"$directXHGuiPort`"" }
+    Invoke-Checked $Quasidock @('tag', 'ddev/ddev-webserver:v1.25.5', "ddev/ddev-webserver:v1.25.5-$ProjectName-built")
+}
+
 $server = $null
 $project = Join-Path $runtime 'project'
-$images = @('ddev/ddev-utilities:latest', 'ddev/ddev-dbserver-mariadb-11.8:v1.25.5', 'ddev/ddev-webserver:v1.25.5',
-    'ddev/ddev-ssh-agent:v1.25.5', 'ddev/ddev-traefik-router:v1.25.5', 'ddev/ddev-xhgui:v1.25.5')
+$images = @('ddev/ddev-utilities:latest', 'ddev/ddev-dbserver-mariadb-11.8:v1.25.5', 'postgres:18', 'postgres:17',
+    'ddev/ddev-webserver:v1.25.5', 'ddev/ddev-ssh-agent:v1.25.5', 'ddev/ddev-traefik-router:v1.25.5', 'ddev/ddev-xhgui:v1.25.5')
 $saved = @{}
 foreach ($name in 'QUASIDOCK_HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DDEV_XDG_CONFIG_HOME', 'DDEV_NONINTERACTIVE', 'CAROOT', 'PATH') {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -285,6 +304,7 @@ xhprof_mode: xhgui
         Start-Sleep -Milliseconds 100
     }
 
+    if ($Database -in @('all', 'mariadb:11.8')) {
     Copy-Item "$PSScriptRoot/project" $project -Recurse
     if ($DirectOnly) { Remove-Item -LiteralPath "$project/.ddev/docker-compose.ssh-agent.quasidock.yaml" }
     $config = Join-Path $project '.ddev/config.yaml'
@@ -342,7 +362,7 @@ echo 'composer-drush ', ini_get('memory_limit'), PHP_EOL;
     Invoke-Checked $Quasidock @('exec', "ddev-$site-db", '/opt/ddev/bin/mariadb', '-uroot', '-proot', '--batch', '-eSELECT(1)')
     Assert-Row '?seed=1'
     Assert-Profiling $site
-    Assert-StandaloneMySQL
+    Assert-StandaloneXHGui $site 'mariadb'
     Invoke-Checked $Ddev @('xhgui', 'on')
     Invoke-Checked $Ddev @('xhgui', 'off')
     Invoke-Checked $Ddev @('exec', 'bash', 'db-client.sh')
@@ -462,6 +482,102 @@ echo 'composer-drush ', ini_get('memory_limit'), PHP_EOL;
     $snapshot = Get-Item -LiteralPath "$project/.ddev/db_snapshots/smoke-mariadb_11.8.zst"
     if ($snapshot.Length -eq 0) { throw 'DDEV wrote an empty database snapshot' }
     Invoke-Checked $Ddev @('stop')
+    }
+
+    if ($Database -in @('all', 'postgres:18')) {
+        $pgSite = "$site-pg18"
+        $pgProject = Join-Path $runtime 'project-pg18'
+        Initialize-DdevProject $pgProject $pgSite 'postgres' '18'
+        Set-Location $pgProject
+        Invoke-Checked $Ddev @('start', '-y')
+        $pgRendered = Invoke-Checked $Ddev @('utility', 'compose-config') | Out-String
+        if ($pgRendered -match '(?m)^\s+build:' -or $pgRendered -notmatch 'image:\s*postgres:18\b') {
+            throw 'DDEV did not resolve postgres:18'
+        }
+        Assert-Row '?seed=1' $pgSite
+        Assert-Profiling $pgSite 'postgres'
+        Assert-StandaloneXHGui $pgSite 'postgres'
+        Assert-Mailpit $pgSite
+        Invoke-Checked $Ddev @('exec', 'bash', 'pg-client.sh')
+        if ((Invoke-Checked $Ddev @('exec', 'php', 'web/index.php')) -cne $pgSite) {
+            throw 'PHP CLI could not use the generated PostgreSQL settings'
+        }
+        Invoke-Checked $Quasidock @('restart', "ddev-$pgSite-db")
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ($true) {
+            try {
+                Assert-Row '' $pgSite
+                break
+            } catch {
+                if ([DateTime]::UtcNow -ge $deadline) { throw }
+                Start-Sleep -Milliseconds 300
+            }
+        }
+        if (!$DirectOnly) {
+            if ((Invoke-Route 'https' "$pgSite.ddev.site") -cne $pgSite) { throw 'Incorrect HTTPS PostgreSQL 18 response' }
+            $pgOther = "$pgSite-other"
+            $pgOtherProject = Join-Path $runtime 'project-pg18-other'
+            Initialize-DdevProject $pgOtherProject $pgOther 'postgres' '18'
+            Push-Location $pgOtherProject
+            try {
+                Invoke-Checked $Ddev @('start', '-y')
+                if ((Invoke-Route 'https' "$pgOther.ddev.site" '?seed=1') -cne $pgOther) { throw 'Second PostgreSQL project reached wrong DB or web service' }
+                Invoke-Checked $Ddev @('exec', 'bash', 'pg-client.sh')
+                Assert-Profiling $pgOther 'postgres'
+                $pgSql = "SELECT COUNT(*) FROM results WHERE url LIKE '%site=$pgSite'"
+                if ((Invoke-Checked $Quasidock @('exec', "ddev-$pgOther-db", 'psql', '-U', 'db', '-d', 'xhgui', '-XAt', '-c', $pgSql)) -ne '0') {
+                    throw 'Second PostgreSQL project contains first project profile'
+                }
+                Invoke-Checked $Ddev @('stop')
+            } finally {
+                Pop-Location
+            }
+            if ((Invoke-Route 'https' "$pgSite.ddev.site") -cne $pgSite) { throw 'Stopping second PostgreSQL project interrupted first project' }
+        }
+        $pgDump = Join-Path $work 'pg18.sql.gz'
+        Invoke-Checked $Ddev @('export-db', "--file=$pgDump")
+        Invoke-Checked $Ddev @('import-db', "--file=$pgDump")
+        Assert-Row '' $pgSite
+        Invoke-Checked $Ddev @('snapshot', '--name=smoke')
+        $pgSnap = Get-Item -LiteralPath "$pgProject/.ddev/db_snapshots/smoke-postgres_18.zst"
+        if ($pgSnap.Length -eq 0) { throw 'DDEV wrote an empty PostgreSQL 18 snapshot' }
+        Invoke-Checked $Ddev @('stop')
+
+        $pgVol = Invoke-Checked $Quasidock @('volume', 'inspect', '--format', '{{.Mountpoint}}', "$pgSite-postgres")
+        $pgVerFile = Join-Path $pgVol '18/docker/PG_VERSION'
+        $origPgVer = [IO.File]::ReadAllBytes($pgVerFile)
+        try {
+            Set-Content -LiteralPath $pgVerFile -Encoding ascii '17'
+            Assert-CommandFails 'postgres:17|does not match|holds' $Ddev @('start', '-y')
+        } finally {
+            [IO.File]::WriteAllBytes($pgVerFile, $origPgVer)
+        }
+    }
+
+    if ($Database -in @('all', 'postgres:17')) {
+        $pg17Site = "$site-pg17"
+        $pg17Project = Join-Path $runtime 'project-pg17'
+        Initialize-DdevProject $pg17Project $pg17Site 'postgres' '17'
+        Set-Location $pg17Project
+        Invoke-Checked $Ddev @('start', '-y')
+        $pg17Rendered = Invoke-Checked $Ddev @('utility', 'compose-config') | Out-String
+        if ($pg17Rendered -match '(?m)^\s+build:' -or $pg17Rendered -notmatch 'image:\s*postgres:17\b') {
+            throw 'DDEV did not resolve postgres:17'
+        }
+        $pg17Vol = Invoke-Checked $Quasidock @('volume', 'inspect', '--format', '{{.Mountpoint}}', "$pg17Site-postgres")
+        if ((Get-Content -Raw (Join-Path $pg17Vol 'PG_VERSION')).Trim() -ne '17') {
+            throw 'PostgreSQL 17 did not initialize PG_VERSION at the volume root'
+        }
+        Assert-Row '?seed=1' $pg17Site
+        Invoke-Checked $Ddev @('exec', 'bash', 'pg-client.sh')
+        if ((Invoke-Checked $Ddev @('exec', 'php', 'web/index.php')) -cne $pg17Site) {
+            throw 'PHP CLI could not use the generated PostgreSQL 17 settings'
+        }
+        Invoke-Checked $Ddev @('snapshot', '--name=smoke17')
+        $pg17Snap = Get-Item -LiteralPath "$pg17Project/.ddev/db_snapshots/smoke17-postgres_17.zst"
+        if ($pg17Snap.Length -eq 0) { throw 'DDEV wrote an empty PostgreSQL 17 snapshot' }
+        Invoke-Checked $Ddev @('stop')
+    }
 } catch {
     if (Test-Path $log) { Get-Content -Tail 100 $log | Write-Host }
     if ($server -and !$server.HasExited) {

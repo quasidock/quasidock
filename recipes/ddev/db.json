@@ -26,6 +26,7 @@
         },
         {"path": "db-start", "dest": "opt/ddev/db-start"},
         {"path": "db-health", "dest": "opt/ddev/db-health"},
+        {"path": "pv", "dest": "opt/ddev/bin/pv"},
         {"path": "db-client", "dest": "opt/ddev/bin/mariadb"},
         {"path": "db-client", "dest": "opt/ddev/bin/mysql"},
         {"path": "db-init.sql", "dest": "opt/ddev/db-init.sql"}

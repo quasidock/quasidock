@@ -18,10 +18,10 @@
    'plperl_system.h',
 --- a/src/pl/plperl/plperl.c
 +++ b/src/pl/plperl/plperl.c
-@@ -708,10 +708,25 @@
+@@ -732,10 +732,25 @@
  {
  	PerlInterpreter *plperl;
- 
+ 	void	   *old_perl_context = PERL_GET_CONTEXT;
 +#ifdef WIN32
 +
 +	/*
@@ -44,7 +44,7 @@
  
  #ifdef WIN32
  
-@@ -759,11 +774,24 @@
+@@ -784,11 +799,24 @@
  	} STMT_END
  #endif							/* WIN32 */
  
@@ -69,10 +69,11 @@
  
  	/*
  	 * The perl API docs state that PERL_SYS_INIT3 should be called before
-@@ -858,6 +886,24 @@
- 					 errmsg("%s", strip_trailing_ws(sv2cstr(ERRSV))),
+@@ -896,6 +924,24 @@
+ 					 errmsg_internal("%s", errmessage),
  					 errcontext("while running Perl initialization")));
- 
+ 		}
++
 +#ifdef WIN32
 +
 +		/*
@@ -86,11 +87,10 @@
 +			if (SvTRUE(ERRSV))
 +				ereport(ERROR,
 +						(errcode(ERRCODE_EXTERNAL_ROUTINE_EXCEPTION),
-+						 errmsg("%s", strip_trailing_ws(sv2cstr(ERRSV))),
++						 errmsg_internal("%s", strip_trailing_ws(sv2cstr(ERRSV))),
 +						 errcontext("while running Perl initialization")));
 +		}
 +#endif
-+
+ 
  #ifdef PLPERL_RESTORE_LOCALE
  		PLPERL_RESTORE_LOCALE(LC_COLLATE, save_collate);
- 		PLPERL_RESTORE_LOCALE(LC_CTYPE, save_ctype);

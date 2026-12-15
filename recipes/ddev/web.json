@@ -106,6 +106,49 @@
           ]
         }
       ]
+    },
+    {
+      "name": "libpq",
+      "rootfs": "msys2",
+      "stages": [
+        {
+          "name": "base",
+          "sources": [
+            {"image": "msys2:devel@sha256:6cba195072792d188c64a2170dc09f79d6a5ee298dd3b055fc774084dc8126a8"}
+          ]
+        },
+        {
+          "name": "build",
+          "shell": "msys2",
+          "sources": [
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst",
+              "sha256": "cadb9e417159bf643e36ac60a9b3c5136fed1cf8b6bee7f151cafd48459af3b0",
+              "type": "file",
+              "dest": "var/cache/quasidock-pkgs/openssl-devel-4.1.0-1-x86_64.pkg.tar.zst"
+            },
+            {
+              "url": "https://repo.msys2.org/msys/x86_64/zlib-devel-1.4-1-x86_64.pkg.tar.zst",
+              "sha256": "16cc4a78e9b3be0925a39bffbf61d34306f24a71d47dd5051087110d3f2a586e",
+              "type": "file",
+              "dest": "var/cache/quasidock-pkgs/zlib-devel-1.4-1-x86_64.pkg.tar.zst"
+            },
+            {
+              "url": "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.gz",
+              "sha256": "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
+              "strip": 1,
+              "dest": "usr/src/postgresql"
+            },
+            {
+              "path": "libpq-ddev-link.patch",
+              "dest": "usr/src/libpq-ddev-link.patch"
+            }
+          ],
+          "build": [
+            "set -eux && printf '[options]\\nArchitecture = auto\\nSigLevel = Never\\n' > /tmp/pacman-offline.conf && pacman --config /tmp/pacman-offline.conf -U -dd --noconfirm /var/cache/quasidock-pkgs/*.pkg.tar.zst && cd /usr/src/postgresql && patch -p1 < /usr/src/libpq-ddev-link.patch && ./configure FLEX=true --build=x86_64-pc-cygwin --host=x86_64-pc-cygwin --prefix=/opt/libpq --with-openssl --with-zlib --without-readline --without-icu --disable-rpath && make -j\"$(nproc)\" -C src/port && make -j\"$(nproc)\" -C src/common && make -j\"$(nproc)\" -C src/interfaces/libpq && make -C src/interfaces/libpq fe-auth-oauth.o && make -C src/interfaces/libpq install && cp src/include/pg_config.h src/include/pg_config_os.h src/include/postgres_ext.h /opt/libpq/include/ && mkdir -p /opt/libpq/include/libpq && cp src/include/libpq/libpq-fs.h /opt/libpq/include/libpq/ && cp src/port/libpgport_shlib.a /opt/libpq/lib/libpgport.a && cp src/common/libpgcommon_shlib.a /opt/libpq/lib/libpgcommon.a && rm -f /opt/libpq/lib/libpq.a /opt/libpq/lib/*.dll* /opt/libpq/bin/*.dll* src/interfaces/libpq/*_shlib.o && cp -L /usr/lib/libssl.dll.a /usr/lib/libcrypto.dll.a /usr/lib/libz.dll.a /opt/libpq/lib/ && ar rcs /opt/libpq/lib/libpq.a src/interfaces/libpq/*.o && cd / && rm -rf /usr/src/postgresql /usr/src/libpq-ddev-link.patch /var/cache/quasidock-pkgs /var/cache/pacman/pkg/* /var/log/pacman.log /tmp/pacman-offline.conf"
+          ]
+        }
+      ]
     }
   ],
   "stages": [
@@ -200,6 +243,7 @@
           "dest": "usr/src/xhprof"
         },
         {"path": "mysql", "dest": "opt/ddev/mysql"},
+        {"build": {"name": "libpq", "paths": ["opt/libpq"]}, "dest": "opt/libpq/"},
         {"path": "quasidock_ddev_mailpit.c", "dest": "usr/src/quasidock_ddev_mailpit.c"},
         {
           "url": "https://github.com/perftools/php-profiler/archive/refs/tags/1.4.2.tar.gz",
@@ -281,7 +325,7 @@
         {"path": "web-db-client", "dest": "opt/ddev/bin/mysqldump"},
         {"path": "web-db-client", "dest": "opt/ddev/bin/mariadb-dump"},
         {
-          "image": "postgresql:18.6@sha256:9bcf3f249546987afe68376b43df904763ee9a512371679e1c21d1158fd7e71f",
+          "image": "postgresql:18@sha256:d24f93999b488125c6c73d841683103b5e30e99d89edd950cc2a7a96bf335cc6",
           "image_context": "postgresql",
           "image_paths": [
             "bin/psql.exe",
