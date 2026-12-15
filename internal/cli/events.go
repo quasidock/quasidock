@@ -149,7 +149,7 @@ func (opts eventOptions) matches(event store.Event) bool {
 		for _, value := range values {
 			switch key {
 			case "event":
-				matched = matched || value == event.Action
+				matched = matched || value == event.Action || (value == "health_status" && strings.HasPrefix(event.Action, "health_status:"))
 			case "type":
 				matched = matched || value == event.Type
 			case "image":
@@ -224,6 +224,13 @@ func streamEvents(ctx stdcontext.Context, st *store.Store, opts eventOptions, ou
 	if err != nil {
 		return err
 	}
+	var notifyCh <-chan struct{}
+	if watcher, err := st.StartEventWatcher(); err == nil {
+		defer watcher.Close()
+		ch, unsub := watcher.Subscribe()
+		defer unsub()
+		notifyCh = ch
+	}
 	snapshot, err := st.ReadEventSnapshot(ctx)
 	if err != nil {
 		return err
@@ -264,7 +271,11 @@ func streamEvents(ctx stdcontext.Context, st *store.Store, opts eventOptions, ou
 		}
 		return consume(snapshot, false)
 	}
-	ticker := time.NewTicker(interval)
+	pollInterval := interval
+	if notifyCh != nil {
+		pollInterval = max(5*time.Second, interval)
+	}
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	var until <-chan time.Time
 	if opts.until != nil {
@@ -277,6 +288,7 @@ func streamEvents(ctx stdcontext.Context, st *store.Store, opts eventOptions, ou
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-notifyCh:
 		case <-ticker.C:
 		case <-until:
 			finished = true

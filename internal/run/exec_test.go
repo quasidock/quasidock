@@ -451,3 +451,107 @@ func TestExecStreamPumpClosesOnNonEOFStdinError(t *testing.T) {
 		t.Fatal("ExecStream.Pump hung after non-EOF stdin error")
 	}
 }
+
+func TestExecNoEvents(t *testing.T) {
+	job, err := process.NewJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer win32.CloseHandle(job)
+	st, err := store.Open(t.TempDir(), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.CreateContainer("silent-exec", store.ContainerRecord{
+		State: store.ContainerState{Status: "running", Running: true, Launched: true, RunID: "run1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapBefore, err := st.ReadEventSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	qdCtx := context.New()
+	qdCtx.Store = st
+	r := &execRuntime{
+		commitContext: qdCtx,
+		commitRecord:  rec,
+		primary:       win32.GetCurrentProcess(),
+		job:           job,
+		cwd:           dir,
+		systemRoot:    os.Getenv("SystemRoot"),
+		placeholders:  oci.Placeholders{App: dir, Data: dir},
+	}
+	if err := r.start(rec.ID, rec.State.RunID); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runOne := func(noEvents bool) {
+		t.Helper()
+		f, err := win32.DialPipe(execPipeName(rec.ID, rec.State.RunID), time.Now().Add(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &execStream{streamConn: f}
+		defer func() { _ = c.Close() }()
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		mode := "exit0"
+		data, _ := json.Marshal(execRequest{
+			Protocol: execProtocol,
+			RunID:    rec.State.RunID,
+			Args:     []string{exe, "-test.run=^TestExecChildHelper$"},
+			Env:      map[string]*string{"QUASIDOCK_EXEC_TEST_CHILD": &mode},
+			NoEvents: noEvents,
+		})
+		if err := c.send(execLaunch, data); err != nil {
+			t.Fatal(err)
+		}
+		if kind, resp, err := c.receive(); err != nil || kind != execStarted {
+			t.Fatalf("launch: %d %s %v", kind, resp, err)
+		}
+		for {
+			kind, _, err := c.receive()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == execExit {
+				return
+			}
+		}
+	}
+
+	runOne(true)
+	snapAfterSilent, err := st.ReadEventSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapAfterSilent.LastSequence != snapBefore.LastSequence {
+		t.Fatalf("NoEvents=true recorded events: before=%d after=%d", snapBefore.LastSequence, snapAfterSilent.LastSequence)
+	}
+
+	runOne(false)
+	// exec_die is recorded in serve's defer right after sending execExit;
+	// closing execRuntime joins the serve goroutine deterministically.
+	r.Close()
+	snapAfterNormal, err := st.ReadEventSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	for _, entry := range snapAfterNormal.Events {
+		if entry.Sequence > snapAfterSilent.LastSequence {
+			actions = append(actions, entry.Event.Action)
+		}
+	}
+	if strings.Join(actions, ",") != "exec_create,exec_start,exec_die" {
+		t.Fatalf("NoEvents=false actions = %v, want [exec_create exec_start exec_die]", actions)
+	}
+}

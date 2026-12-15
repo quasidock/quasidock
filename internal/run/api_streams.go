@@ -28,6 +28,7 @@ type ExecStreamOptions struct {
 	Detach      bool
 	Interactive bool
 	TTY         bool
+	NoEvents    bool
 	Rows, Cols  uint16
 }
 
@@ -90,6 +91,7 @@ func StartExecStreamContext(cancel stdcontext.Context, ctx *context.Context, opt
 		Detach:      opts.Detach,
 		Interactive: opts.Interactive,
 		TTY:         opts.TTY,
+		NoEvents:    opts.NoEvents,
 	}
 	if opts.TTY {
 		request.Terminal = terminalProtocol

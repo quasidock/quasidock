@@ -81,6 +81,14 @@ func TestEventFiltersAndTimeBoundaries(t *testing.T) {
 			t.Errorf("%v: matches=%t %v, want %t", tc.args, opts.matches(event), err, tc.want)
 		}
 	}
+
+	hcEvent := store.Event{Type: "container", Action: "health_status: healthy", TimeNano: 10000000000}
+	if opts, err := parseEventOptions([]string{"-f", "event=health_status"}, time.Now()); err != nil || !opts.matches(hcEvent) {
+		t.Fatalf("expected -f event=health_status to match %+v (err=%v)", hcEvent, err)
+	}
+	if opts, err := parseEventOptions([]string{"-f", "event=health_status: healthy"}, time.Now()); err != nil || !opts.matches(hcEvent) {
+		t.Fatalf("expected exact health_status filter to match %+v (err=%v)", hcEvent, err)
+	}
 }
 
 type failedEventWriter struct{}

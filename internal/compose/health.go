@@ -179,6 +179,7 @@ func runHealthProbe(parent stdcontext.Context, qdCtx *context.Context, container
 	stream, err := run.StartExecStreamContext(probeCtx, qdCtx, run.ExecStreamOptions{
 		Container: containerID,
 		Args:      spec.Args,
+		NoEvents:  true,
 	})
 	if err != nil {
 		return false, err.Error()

@@ -173,6 +173,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st := s.base.Store
+	notifyCh, unsub := s.subscribeEvents()
+	if unsub != nil {
+		defer unsub()
+	}
 	snapshot, err := st.ReadEventSnapshot(r.Context())
 	if err != nil {
 		writeMappedError(w, err)
@@ -245,7 +249,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ticker := time.NewTicker(100 * time.Millisecond)
+	pollInterval := 5 * time.Second
+	if notifyCh == nil {
+		pollInterval = 100 * time.Millisecond
+	}
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	var untilCh <-chan time.Time
 	if until != nil {
@@ -259,6 +267,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-notifyCh:
 		case <-ticker.C:
 		case <-untilCh:
 			finished = true
@@ -292,7 +301,7 @@ func eventMatchesFilters(ev store.Event, since, until *time.Time, filters map[st
 		for _, val := range values {
 			switch key {
 			case "event":
-				matched = matched || val == ev.Action
+				matched = matched || val == ev.Action || (val == "health_status" && strings.HasPrefix(ev.Action, "health_status:"))
 			case "type":
 				matched = matched || val == ev.Type
 			case "image":

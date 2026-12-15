@@ -158,15 +158,24 @@ func (s *Server) monitorHealth(ctx context.Context, rec store.ContainerRecord, m
 		if current.State.Paused {
 			continue
 		}
-		result := s.healthProbe(ctx, rec.ID, args, hc.Timeout)
+		probeFn := s.healthProbeFn
+		if probeFn == nil {
+			probeFn = s.healthProbe
+		}
+		result := probeFn(ctx, rec.ID, args, hc.Timeout)
 		if ctx.Err() != nil {
 			return
 		}
 
 		s.healthMu.Lock()
+		prevStatus := monitor.state.Status
 		monitor.state.record(result, startDeadline, hc.Retries)
-		starting = monitor.state.Status == "starting"
+		newStatus := monitor.state.Status
+		starting = newStatus == "starting"
 		s.healthMu.Unlock()
+		if newStatus != prevStatus && (newStatus == "healthy" || newStatus == "unhealthy") {
+			qdCtx.Store.RecordLiveContainerEvent(current, "health_status: "+newStatus, map[string]string{"health_status": newStatus})
+		}
 	}
 }
 
@@ -175,7 +184,7 @@ func (s *Server) healthProbe(parent context.Context, id string, args []string, t
 	defer func() { result.End = time.Now().UTC() }()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	stream, err := run.StartExecStreamContext(ctx, s.requestContext(), run.ExecStreamOptions{Container: id, Args: args})
+	stream, err := run.StartExecStreamContext(ctx, s.requestContext(), run.ExecStreamOptions{Container: id, Args: args, NoEvents: true})
 	if err != nil {
 		result.ExitCode, result.Output = -1, err.Error()
 		return result

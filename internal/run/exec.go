@@ -69,6 +69,7 @@ type execRequest struct {
 	User                     string `json:",omitempty"`
 	Workdir                  string
 	Detach, Interactive, TTY bool
+	NoEvents                 bool         `json:",omitempty"`
 	Terminal                 int          `json:",omitempty"`
 	Size                     *win32.COORD `json:",omitempty"`
 }
@@ -745,7 +746,9 @@ func (r *execRuntime) serve(c *execStream) {
 		_ = c.send(execError, []byte("container is paused; unpause it first"))
 		return
 	}
-	r.recordExecEvent("exec_create", execID, nil)
+	if !req.NoEvents {
+		r.recordExecEvent("exec_create", execID, nil)
+	}
 	var child *process.Child
 	if terminal != nil {
 		child, err = terminal.start(spec)
@@ -754,7 +757,9 @@ func (r *execRuntime) serve(c *execStream) {
 	}
 	if err == nil {
 		r.children[child] = struct{}{}
-		r.recordExecEvent("exec_start", execID, nil)
+		if !req.NoEvents {
+			r.recordExecEvent("exec_start", execID, nil)
+		}
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -767,11 +772,13 @@ func (r *execRuntime) serve(c *execStream) {
 	defer func() {
 		process.EndJob(child.Job)
 		win32.WaitForSingleObject(child.Process, win32.INFINITE)
-		attrs := make(map[string]string)
-		if code, err := win32.GetExitCodeProcess(child.Process); err == nil {
-			attrs["exitCode"] = strconv.FormatUint(uint64(code), 10)
+		if !req.NoEvents {
+			attrs := make(map[string]string)
+			if code, err := win32.GetExitCodeProcess(child.Process); err == nil {
+				attrs["exitCode"] = strconv.FormatUint(uint64(code), 10)
+			}
+			r.recordExecEvent("exec_die", execID, attrs)
 		}
-		r.recordExecEvent("exec_die", execID, attrs)
 		r.mu.Lock()
 		delete(r.children, child)
 		child.Close()
