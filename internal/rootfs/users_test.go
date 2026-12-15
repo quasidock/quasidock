@@ -408,3 +408,85 @@ echo "groups=$(id -G)"
 		t.Fatal("StripHostSIDsFromGroup left a host SID")
 	}
 }
+
+func TestAccountWatcherSkipsUnchangedSync(t *testing.T) {
+	base := t.TempDir()
+	etcSrc := filepath.Join(base, "data", "posix", "etc")
+	root1Etc := filepath.Join(base, "root", "etc")
+	if err := os.MkdirAll(etcSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureDefaultAccountFiles(etcSrc); err != nil {
+		t.Fatal(err)
+	}
+	host := HostIdentity{
+		UserSID:         "S-1-5-21-7-7-7-1002",
+		PrimaryGroupSID: "S-1-5-21-7-7-7-513",
+	}
+	rootUser, _ := ResolveUserFromEtc(etcSrc, "")
+
+	w, err := StartAccountWatcher(etcSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	w.Register(root1Etc, "", rootUser, host, nil)
+	w.SyncAll()
+
+	names := []string{"passwd", "group", "nsswitch.conf"}
+	modTimes := make(map[string]time.Time, len(names))
+	for _, name := range names {
+		info, err := os.Stat(filepath.Join(root1Etc, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		modTimes[name] = info.ModTime()
+	}
+
+	// Ensure filesystem mtime resolution would visibly advance if a rewrite happened.
+	time.Sleep(25 * time.Millisecond)
+	for range 5 {
+		w.SyncAll()
+		if err := SyncAccountFilesWithIdentity(etcSrc, root1Etc, rootUser, host, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, name := range names {
+		info, err := os.Stat(filepath.Join(root1Etc, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(modTimes[name]) {
+			t.Fatalf("%s was rewritten when unchanged: before=%v after=%v", name, modTimes[name], info.ModTime())
+		}
+	}
+	entries, err := os.ReadDir(root1Etc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("unexpected temp file left behind: %s", entry.Name())
+		}
+	}
+
+	// Editing source passwd still propagates immediately on SyncAll.
+	pwFile := filepath.Join(etcSrc, "passwd")
+	orig, err := os.ReadFile(pwFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := append(orig, []byte("bob:x:1006:1006:Bob:/home/bob:/usr/bin/bash\n")...)
+	if err := writeAtomic(pwFile, updated); err != nil {
+		t.Fatal(err)
+	}
+	w.SyncAll()
+	got, err := os.ReadFile(filepath.Join(root1Etc, "passwd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "bob:x:1006:") {
+		t.Fatalf("expected updated passwd after source edit, got:\n%s", string(got))
+	}
+}

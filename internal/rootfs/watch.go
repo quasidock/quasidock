@@ -2,6 +2,7 @@ package rootfs
 
 import (
 	"encoding/binary"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -9,6 +10,12 @@ import (
 
 	"github.com/quasidock/quasidock/internal/win32"
 )
+
+type accountFileStamp struct {
+	exists      bool
+	size        int64
+	modTimeNano int64
+}
 
 type accountSyncTarget struct {
 	rootEtcDir string
@@ -28,10 +35,14 @@ type AccountWatcher struct {
 	overlapped win32.OVERLAPPED
 	buffer     [16 * 1024]byte
 
-	mu      sync.Mutex
-	targets map[string]accountSyncTarget
-	done    chan struct{}
-	once    sync.Once
+	syncMu    sync.Mutex
+	mu        sync.Mutex
+	targets   map[string]accountSyncTarget
+	gen       uint64
+	syncedGen uint64
+	lastStamp [3]accountFileStamp
+	done      chan struct{}
+	once      sync.Once
 }
 
 // StartAccountWatcher starts a non-recursive directory watcher on etcSrcDir.
@@ -64,6 +75,7 @@ func StartAccountWatcher(etcSrcDir string) (*AccountWatcher, error) {
 		port:      port,
 		handle:    h,
 		targets:   make(map[string]accountSyncTarget),
+		gen:       1,
 		done:      make(chan struct{}),
 	}
 	if !w.issue() {
@@ -92,20 +104,50 @@ func (w *AccountWatcher) Register(rootEtcDir, userSpec string, fallback Resolved
 		host:       host,
 		backend:    backend,
 	}
+	w.gen++
 	w.mu.Unlock()
 }
 
-// SyncAll forces an immediate synchronization to all registered targets.
+func sourceStamp(etcSrcDir string) [3]accountFileStamp {
+	names := [3]string{"passwd", "group", "nsswitch.conf"}
+	var stamps [3]accountFileStamp
+	for i, name := range names {
+		info, err := os.Stat(filepath.Join(etcSrcDir, name))
+		if err != nil {
+			continue
+		}
+		stamps[i] = accountFileStamp{
+			exists:      true,
+			size:        info.Size(),
+			modTimeNano: info.ModTime().UnixNano(),
+		}
+	}
+	return stamps
+}
+
+// SyncAll synchronizes all registered targets when source account files or
+// targets have changed since the last completed sync.
 func (w *AccountWatcher) SyncAll() {
 	if w == nil {
 		return
 	}
+	w.syncMu.Lock()
+	defer w.syncMu.Unlock()
+
 	w.mu.Lock()
+	seenGen := w.gen
+	syncedGen := w.syncedGen
+	lastStamp := w.lastStamp
 	snapshot := make([]accountSyncTarget, 0, len(w.targets))
 	for _, t := range w.targets {
 		snapshot = append(snapshot, t)
 	}
 	w.mu.Unlock()
+
+	stamp := sourceStamp(w.etcSrcDir)
+	if seenGen == syncedGen && stamp == lastStamp {
+		return
+	}
 
 	for _, t := range snapshot {
 		user := t.fallback
@@ -114,6 +156,11 @@ func (w *AccountWatcher) SyncAll() {
 		}
 		_ = SyncAccountFilesWithIdentity(w.etcSrcDir, t.rootEtcDir, user, t.host, t.backend)
 	}
+
+	w.mu.Lock()
+	w.syncedGen = seenGen
+	w.lastStamp = stamp
+	w.mu.Unlock()
 }
 
 // Close stops the watcher and releases all Windows handles.
@@ -156,6 +203,9 @@ func (w *AccountWatcher) loop() {
 		}
 		if ok {
 			if bytesTransferred == 0 || w.hasAccountFileChange(bytesTransferred) {
+				w.mu.Lock()
+				w.gen++
+				w.mu.Unlock()
 				w.SyncAll()
 			}
 		}

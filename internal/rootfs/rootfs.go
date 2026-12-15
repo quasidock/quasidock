@@ -1,6 +1,7 @@
 package rootfs
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -360,13 +361,13 @@ func SyncAccountFilesWithIdentity(srcEtcDir, dstEtcDir string, user ResolvedUser
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(dstEtcDir, "passwd"), outPw); err != nil {
+	if err := writeAtomicIfChanged(filepath.Join(dstEtcDir, "passwd"), outPw); err != nil {
 		return fmt.Errorf("syncing passwd: %w", err)
 	}
-	if err := writeAtomic(filepath.Join(dstEtcDir, "group"), outGr); err != nil {
+	if err := writeAtomicIfChanged(filepath.Join(dstEtcDir, "group"), outGr); err != nil {
 		return fmt.Errorf("syncing group: %w", err)
 	}
-	if err := writeAtomic(filepath.Join(dstEtcDir, "nsswitch.conf"), outNss); err != nil {
+	if err := writeAtomicIfChanged(filepath.Join(dstEtcDir, "nsswitch.conf"), outNss); err != nil {
 		return fmt.Errorf("syncing nsswitch.conf: %w", err)
 	}
 	return nil
@@ -457,6 +458,13 @@ func normalizeNsswitch(content []byte) []byte {
 		}
 	}
 	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+func writeAtomicIfChanged(dest string, data []byte) error {
+	if existing, err := os.ReadFile(dest); err == nil && bytes.Equal(existing, data) {
+		return nil
+	}
+	return writeAtomic(dest, data)
 }
 
 func writeAtomic(dest string, data []byte) error {
