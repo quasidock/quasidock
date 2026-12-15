@@ -48,7 +48,12 @@ func main() {
 }
 
 func serve(source, runtime string) error {
-	client, err := engineClient(os.Getenv("QUASIDOCK_DDEV_ENGINE_PIPE"))
+	endpoint := os.Getenv("QUASIDOCK_DDEV_ENGINE_PIPE")
+	client, err := engineClient(endpoint)
+	if err != nil {
+		return err
+	}
+	eventsClient, err := engineHTTPClient(endpoint, 0)
 	if err != nil {
 		return err
 	}
@@ -89,7 +94,16 @@ func serve(source, runtime string) error {
 	}
 	stop := make(chan struct{})
 	defer close(stop)
-	go poll(stop, refresh)
+	triggers := make(chan struct{}, 1)
+	trigger := func() {
+		select {
+		case triggers <- struct{}{}:
+		default:
+		}
+	}
+	go watchEngineEvents(stop, eventsClient, trigger)
+	go watchConfigDir(stop, filepath.Join(source, "config"), trigger)
+	go watchLoop(stop, triggers, 30*time.Second, 75*time.Millisecond, refresh)
 	binary, err := os.Executable()
 	if err != nil {
 		return err
@@ -117,27 +131,125 @@ func retainBackends(discover func() (map[string]string, error), apply func(map[s
 	}
 }
 
-func poll(stop <-chan struct{}, refresh func() error) {
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
+func isRouteEvent(action string) bool {
+	switch action {
+	case "start", "die", "stop", "kill", "destroy", "rename", "restart", "connect", "disconnect":
+		return true
+	default:
+		return false
+	}
+}
+
+func watchEngineEvents(stop <-chan struct{}, client *http.Client, trigger func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-stop
+		cancel()
+	}()
+	eventsURL := "http://quasidock/events?filters=" + url.QueryEscape(`{"type":["container"]}`)
+	backoff := time.Second
+	reconnected := false
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, eventsURL, nil)
+		if err != nil {
+			return
+		}
+		resp, err := client.Do(req)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			if reconnected {
+				trigger()
+			}
+			reconnected = true
+			backoff = time.Second
+			dec := json.NewDecoder(resp.Body)
+			for {
+				var ev struct {
+					Action string `json:"Action"`
+				}
+				if dec.Decode(&ev) != nil {
+					break
+				}
+				if isRouteEvent(ev.Action) {
+					trigger()
+				}
+			}
+			_ = resp.Body.Close()
+		} else {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			reconnected = true
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 5*time.Second)
+	}
+}
+
+func watchLoop(stop <-chan struct{}, triggers <-chan struct{}, fallback, debounce time.Duration, refresh func() error) {
+	var fallbackCh <-chan time.Time
+	if fallback > 0 {
+		tick := time.NewTicker(fallback)
+		defer tick.Stop()
+		fallbackCh = tick.C
+	}
+	var debounceTimer *time.Timer
+	var debounceCh <-chan time.Time
+	defer func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+	}()
 	var last string
+	runRefresh := func() {
+		err := refresh()
+		if err == nil {
+			last = ""
+		} else if err.Error() != last {
+			last = err.Error()
+			log.Print(last)
+		}
+	}
 	for {
 		select {
 		case <-stop:
 			return
-		case <-tick.C:
-			err := refresh()
-			if err == nil {
-				last = ""
-			} else if err.Error() != last {
-				last = err.Error()
-				log.Print(last)
+		case <-triggers:
+			if debounce <= 0 {
+				runRefresh()
+				continue
 			}
+			if debounceTimer == nil {
+				debounceTimer = time.NewTimer(debounce)
+				debounceCh = debounceTimer.C
+			}
+		case <-debounceCh:
+			debounceTimer = nil
+			debounceCh = nil
+			runRefresh()
+		case <-fallbackCh:
+			if debounceTimer != nil {
+				debounceTimer.Stop()
+				debounceTimer = nil
+				debounceCh = nil
+			}
+			runRefresh()
 		}
 	}
 }
 
 func engineClient(endpoint string) (*http.Client, error) {
+	return engineHTTPClient(endpoint, 3*time.Second)
+}
+
+func engineHTTPClient(endpoint string, timeout time.Duration) (*http.Client, error) {
 	pipe, ok := strings.CutPrefix(strings.ReplaceAll(endpoint, "\\", "/"), "npipe:////./pipe/")
 	if !ok || pipe == "" || strings.ContainsAny(pipe, `/\`) {
 		return nil, fmt.Errorf("QUASIDOCK_DDEV_ENGINE_PIPE must point to a local QuasiDock named pipe")
@@ -145,7 +257,7 @@ func engineClient(endpoint string) (*http.Client, error) {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return winio.DialPipeContext(ctx, `\\.\pipe\`+pipe)
 	}}
-	return &http.Client{Timeout: 3 * time.Second, Transport: transport}, nil
+	return &http.Client{Timeout: timeout, Transport: transport}, nil
 }
 
 func discoverBackends(client *http.Client) (map[string]string, error) {

@@ -502,6 +502,64 @@ func TestVolumesAndContainerCreateInspectMountsAndEvents(t *testing.T) {
 	}
 }
 
+func TestDockerAPIEventsLiveStream(t *testing.T) {
+	env := startTestServer(t, nil)
+	reqCtx, cancel := stdcontext.WithCancel(stdcontext.Background())
+	defer cancel()
+
+	// Use a dedicated streaming client without the 10s request timeout.
+	streamClient := &http.Client{Transport: env.client.Transport}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://quasidock/v1.47/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /events = %d", resp.StatusCode)
+	}
+
+	type streamEvent struct {
+		Type   string `json:"Type"`
+		Action string `json:"Action"`
+		Actor  struct {
+			Attributes map[string]string `json:"Attributes"`
+		} `json:"Actor"`
+	}
+	gotCh := make(chan streamEvent, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		dec := json.NewDecoder(resp.Body)
+		for {
+			var ev streamEvent
+			if err := dec.Decode(&ev); err != nil {
+				errCh <- err
+				return
+			}
+			gotCh <- ev
+		}
+	}()
+
+	if _, err := env.store.CreateContainer("live-stream-ctr", store.ContainerRecord{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Safety fallback ticker is 5s, so receiving in < 2s proves EventWatcher woke the stream.
+	select {
+	case ev := <-gotCh:
+		if ev.Type != "container" || ev.Action != "create" || ev.Actor.Attributes["name"] != "live-stream-ctr" {
+			t.Fatalf("unexpected live event: %+v", ev)
+		}
+	case err := <-errCh:
+		t.Fatalf("events stream error: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live /events notification")
+	}
+}
+
 func TestNetworksWithUnavailableAndMockHCN(t *testing.T) {
 	// 1. Even when HCN is unavailable, GET /networks and /networks/bridge succeed.
 	unavailable := &dockerapi.NetworkBackend{

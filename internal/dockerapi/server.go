@@ -97,6 +97,11 @@ type Server struct {
 	health        map[string]*healthMonitor
 	healthContext stdcontext.Context
 	stopHealth    stdcontext.CancelFunc
+	healthProbeFn func(stdcontext.Context, string, []string, time.Duration) healthResult
+
+	eventWatchMu     sync.Mutex
+	eventWatcher     *store.EventWatcher
+	eventWatchClosed bool
 
 	attachMu      sync.Mutex
 	pendingAttach map[string][]*attachWaiter
@@ -144,10 +149,41 @@ func NewServer(ctx *context.Context, network *NetworkBackend) *Server {
 // Close releases background resources owned by the server.
 func (s *Server) Close() error {
 	s.stopHealth()
+	s.eventWatchMu.Lock()
+	ew := s.eventWatcher
+	s.eventWatcher = nil
+	s.eventWatchClosed = true
+	s.eventWatchMu.Unlock()
+	if ew != nil {
+		ew.Close()
+	}
 	if s.buildkit != nil {
 		return s.buildkit.Close()
 	}
 	return nil
+}
+
+func (s *Server) subscribeEvents() (<-chan struct{}, func()) {
+	if s.base == nil || s.base.Store == nil {
+		return nil, nil
+	}
+	s.eventWatchMu.Lock()
+	defer s.eventWatchMu.Unlock()
+	if s.eventWatchClosed {
+		return nil, nil
+	}
+	if s.eventWatcher == nil {
+		w, err := s.base.Store.StartEventWatcher()
+		if err != nil {
+			return nil, nil
+		}
+		s.eventWatcher = w
+	}
+	ch, unsub := s.eventWatcher.Subscribe()
+	if ch == nil {
+		return nil, nil
+	}
+	return ch, unsub
 }
 
 func (s *Server) serverContext() stdcontext.Context {
