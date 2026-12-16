@@ -16,6 +16,7 @@ if [[ ! "$DDEV_HTTP_PORT" =~ ^[0-9]+$ || ! "$PHP_FPM_LISTEN" =~ ^127\.0\.0\.1:[0
     exit 1
 fi
 
+rm -f /tmp/healthy
 mkdir -p "$runtime"/{client,proxy,fastcgi,uwsgi,scgi}
 sed '/^fastcgi_param[[:space:]]\+DOCUMENT_ROOT[[:space:]]/d' /opt/nginx/conf/fastcgi_params > "$runtime/fastcgi_params"
 cat > "$runtime/nginx.conf" <<EOF

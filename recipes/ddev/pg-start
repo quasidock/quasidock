@@ -44,7 +44,7 @@ chmod 600 "$pgpass_posix"
 PGPASSFILE="$(cygpath -aw "$pgpass_posix")"
 export PGPASSFILE
 
-rm -f /tmp/ddev-pg-ready
+rm -f /tmp/ddev-pg-ready /tmp/healthy
 
 if [ ! -f "$pgdata_posix/PG_VERSION" ]; then
     mkdir -p "$pgdata_posix"

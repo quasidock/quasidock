@@ -6,6 +6,7 @@ if (( $# )); then
 fi
 
 mkdir -p -- "${SSH_AUTH_SOCK%/*}"
+rm -f /tmp/healthy
 if /healthcheck.sh; then
     echo 'An SSH agent is already listening on the shared socket' >&2
     exit 1

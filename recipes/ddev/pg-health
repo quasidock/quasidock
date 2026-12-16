@@ -1,10 +1,18 @@
 #!/usr/bin/sh
 set -eu
 
+# DDEV probes every second with a 70-second timeout and expects a healthy
+# container's check to sleep first, as DDEV's own health scripts do. The marker
+# is non-empty only after a passing check; redirections avoid extra processes.
+if test -s /tmp/healthy; then
+    sleep 59
+fi
+: > /tmp/healthy
 test -f /tmp/ddev-pg-ready
 if [ -z "${PGPASSFILE:-}" ] && [ -f /tmp/.pgpass ]; then
     PGPASSFILE="$(cygpath -aw /tmp/.pgpass)"
     export PGPASSFILE
 fi
-exec /opt/postgresql/bin/psql.exe -X -h 127.0.0.1 -p "${PGPORT:-5432}" \
+/opt/postgresql/bin/psql.exe -X -h 127.0.0.1 -p "${PGPORT:-5432}" \
     -U "${POSTGRES_USER:-db}" -d "${POSTGRES_DB:-db}" -At -c 'SELECT 1' >/dev/null
+echo ok > /tmp/healthy

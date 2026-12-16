@@ -1,7 +1,16 @@
 #!/usr/bin/sh
+# DDEV probes every second with a 62-second timeout and expects a healthy
+# container's check to sleep first, as DDEV's own health scripts do. The marker
+# is non-empty only after a passing check; redirections avoid extra processes.
+# ssh-agent-start clears the marker before its own check.
+if test -s /tmp/healthy; then
+    sleep 59
+fi
+: > /tmp/healthy
 output=$(LC_ALL=C /usr/bin/ssh-add -l 2>&1)
 case $? in
-    0) exit 0 ;;
-    1) test "$output" = 'The agent has no identities.' ;;
+    0) ;;
+    1) test "$output" = 'The agent has no identities.' || exit 1 ;;
     *) exit 1 ;;
 esac
+echo ok > /tmp/healthy

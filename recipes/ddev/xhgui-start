@@ -17,6 +17,8 @@ else
     export XHGUI_PDO_DSN="mysql:host=127.0.0.1;port=$port;dbname=xhgui;charset=utf8mb4"
 fi
 
+rm -f /tmp/healthy
+
 XHGUI_UPLOAD_TOKEN=$(php -r 'echo bin2hex(random_bytes(32));')
 export XHGUI_UPLOAD_TOKEN
 

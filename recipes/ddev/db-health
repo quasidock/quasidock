@@ -1,6 +1,13 @@
 #!/usr/bin/sh
 set -eu
 
+# DDEV probes every second with a 70-second timeout and expects a healthy
+# container's check to sleep first, as DDEV's own health scripts do. The marker
+# is non-empty only after a passing check; redirections avoid extra processes.
+if test -s /tmp/healthy; then
+    sleep 59
+fi
+: > /tmp/healthy
 /opt/mariadb/bin/mariadb.exe --no-defaults --protocol=tcp --host=127.0.0.1 \
     --port="$MYSQL_TCP_PORT" --user=db --password=db --database=db --batch --execute='SELECT 1'
 
@@ -11,3 +18,4 @@ if test ! -e "$marker"; then
     printf '%s\n' mariadb_11.8 > "$temp"
     mv -n -- "$temp" "$marker"
 fi
+echo ok > /tmp/healthy

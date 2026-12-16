@@ -1,10 +1,19 @@
 #!/usr/bin/bash
 set -eu
 
+# DDEV probes every second with a 120-second timeout and expects a healthy
+# container's check to sleep first, as DDEV's own health scripts do. The marker
+# is non-empty only after a passing check; redirections avoid extra processes.
+if [[ -s /tmp/healthy ]]; then
+    sleep 59
+fi
+: > /tmp/healthy
 IFS=, read -ra listeners <<< "${QUASIDOCK_TCP_LISTEN_PORTS:-}"
 for listener in "${listeners[@]}"; do
     if [[ "${listener%=*}" == "${TRAEFIK_MONITOR_PORT:-10999}" ]]; then
-        exec curl --noproxy '*' --fail --silent --show-error --max-time 2 "http://127.0.0.1:${listener#*=}/ping"
+        curl --noproxy '*' --fail --silent --show-error --max-time 2 "http://127.0.0.1:${listener#*=}/ping"
+        echo ok > /tmp/healthy
+        exit 0
     fi
 done
 echo 'The Traefik monitor port is not published' >&2
