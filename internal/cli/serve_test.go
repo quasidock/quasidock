@@ -69,14 +69,12 @@ func TestServeOutputModes(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		silent bool
 		file   bool
 		append bool
 	}{
 		{name: "default"},
-		{name: "silent", silent: true},
 		{name: "log-file", file: true},
-		{name: "both", silent: true, file: true, append: true},
+		{name: "log-file append", file: true, append: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var interrupted atomic.Bool
@@ -101,9 +99,6 @@ func TestServeOutputModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := []string{"--verbose", "serve", "--pipe", pipeName}
-			if tc.silent {
-				args = append(args, "--silent")
-			}
 			logDir := t.TempDir()
 			logPath := filepath.Join(logDir, "serve log.txt")
 			if tc.file {
@@ -176,7 +171,7 @@ func TestServeOutputModes(t *testing.T) {
 				t.Fatal(serveErr)
 			}
 
-			if tc.silent || tc.file {
+			if tc.file {
 				if stdout.Len() != 0 || stderr.Len() != 0 {
 					t.Fatalf("console output: stdout %q, stderr %q", stdout, &stderr)
 				}
@@ -206,6 +201,97 @@ func TestServeOutputModes(t *testing.T) {
 	}
 }
 
+func TestServeStop(t *testing.T) {
+	ctx, _ := fixtureCLI(t)
+	pipeName := fmt.Sprintf(`\\.\pipe\quasidock-stop-%d-%d`, os.Getpid(), time.Now().UnixNano())
+
+	if code, err := Dispatch(ctx, []string{"serve", "stop", "--pipe", pipeName}); code != 1 || err == nil || !strings.Contains(err.Error(), "no quasidock serve is running") {
+		t.Fatalf("stop without server: code %d, error %v", code, err)
+	}
+
+	serveCtx, _ := fixtureCLI(t)
+	root := newRootCmd(serveCtx)
+	root.SetArgs([]string{"serve", "--pipe", pipeName})
+	parent, cancel := stdcontext.WithCancel(stdcontext.Background())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(parent) }()
+
+	for deadline := time.Now().Add(10 * time.Second); !serveRunning(pipeName); {
+		select {
+		case err := <-done:
+			t.Fatalf("serve exited before listening: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("serve did not start listening")
+		}
+	}
+
+	code, err := Dispatch(ctx, []string{"serve", "stop", "--pipe", pipeName})
+	if code != 0 || err != nil {
+		t.Fatalf("stop: code %d, error %v", code, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve after stop: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not exit after stop")
+	}
+	if serveRunning(pipeName) {
+		t.Fatal("stop event outlived the server")
+	}
+	if _, err := win32.DialPipe(pipeName, time.Now().Add(100*time.Millisecond)); err == nil {
+		t.Fatal("pipe still accepts connections after stop")
+	}
+}
+
+func TestServeBackground(t *testing.T) {
+	binary, _, _ := buildContainerTestBinaries(t)
+	home := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "serve.log")
+	pipeName := fmt.Sprintf(`\\.\pipe\quasidock-background-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	_, endpoint, err := win32.NormalizePipeEndpoint(pipeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		c := exec.Command(binary, args...)
+		c.Env = append(os.Environ(), "QUASIDOCK_HOME="+home)
+		var out bytes.Buffer
+		c.Stdout, c.Stderr = &out, &out
+		err := c.Run()
+		return out.String(), err
+	}
+	t.Cleanup(func() { _, _ = run("serve", "stop", "--pipe", pipeName) })
+
+	out, err := run("serve", "--background", "--pipe", pipeName, "--log-file", logPath)
+	if err != nil || out != endpoint+"\n" {
+		t.Fatalf("background start: %v %q", err, out)
+	}
+	conn, err := win32.DialPipeMessage(pipeName, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("background server not reachable: %v", err)
+	}
+	_ = conn.Close()
+
+	if out, err := run("serve", "--background", "--pipe", pipeName); err == nil || !strings.Contains(out, "already running") {
+		t.Fatalf("second background start: %v %q", err, out)
+	}
+
+	if out, err := run("serve", "stop", "--pipe", pipeName); err != nil || out != "stopped "+endpoint+"\n" {
+		t.Fatalf("stop: %v %q", err, out)
+	}
+	if _, err := win32.DialPipe(pipeName, time.Now().Add(100*time.Millisecond)); err == nil {
+		t.Fatal("pipe still accepts connections after stop")
+	}
+	if data, err := os.ReadFile(logPath); err != nil || !strings.HasPrefix(string(data), endpoint+"\n") {
+		t.Fatalf("log = %q, %v", data, err)
+	}
+}
+
 func TestServeLogFileErrors(t *testing.T) {
 	ctx, stdout := fixtureCLI(t)
 	logDir := t.TempDir()
@@ -230,7 +316,7 @@ func TestServeLogFileErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	code, err := Dispatch(ctx, []string{"serve", "--pipe", pipeName, "--silent", "--log-file", logPath})
+	code, err := Dispatch(ctx, []string{"serve", "--pipe", pipeName, "--log-file", logPath})
 	if code != 1 || err == nil || !strings.Contains(err.Error(), "already in use") {
 		t.Fatalf("busy pipe: code %d, error %v", code, err)
 	}

@@ -20,8 +20,8 @@ quasidock serve
 quasidock serve --pipe \\.\pipe\quasidock_engine
 quasidock serve -H npipe:////./pipe/quasidock_engine
 
-# Suppress routine console output
-quasidock serve --silent
+# Run detached from the terminal (no console window); returns once listening
+quasidock serve --background
 
 # Write the endpoint and diagnostics to a file
 quasidock serve --log-file .\quasidock-serve.log
@@ -29,11 +29,29 @@ quasidock serve --log-file .\quasidock-serve.log
 
 `--log-file` creates or appends to the specified file. Its parent directory must
 already exist, and relative paths are resolved from the current directory.
-`--log-file` suppresses routine console output on its own and can be combined
-with `--silent`. Add `--verbose` to include detailed diagnostics. Fatal command
-errors still appear on stderr and are also written to the log if it was opened.
+`--log-file` suppresses routine console output on its own. Add `--verbose` to
+include detailed diagnostics. Fatal command errors still appear on stderr and
+are also written to the log if it was opened.
 
-Press `Ctrl+C` to stop the server cleanly.
+`--background` starts the server as a detached process with no console, prints
+the `npipe://` endpoint URL once the pipe is listening, and returns. The server
+discards its console output, so combine it with `--log-file` to keep
+diagnostics. Startup failures (for example, the pipe being in use) are reported
+as a generic error; rerun without `--background` or with `--log-file` to see the
+cause.
+
+Press `Ctrl+C` to stop a foreground server cleanly, or stop any server (foreground
+or `--background`) from another terminal:
+
+```powershell
+quasidock serve stop
+quasidock serve stop --pipe \\.\pipe\quasidock_engine
+quasidock serve stop -H npipe:////./pipe/quasidock_engine
+```
+
+`serve stop` takes the same `--pipe` / `-H` endpoint options as `serve`, waits for
+the server to exit, and fails if no server is running on that pipe. It reaches
+servers started from the same Windows logon session.
 
 If another process (such as Docker Desktop) already owns `\\.\pipe\docker_engine`,
 Quasidock refuses to attach to the existing pipe (`FILE_FLAG_FIRST_PIPE_INSTANCE`)

@@ -309,7 +309,7 @@ func TestServeMirrorAndRedirectFlags(t *testing.T) {
 		ctx.Stderr = io.Discard
 		ctx.Env["QUASIDOCK_REGISTRY"] = reg.Host() + "/quasidock"
 		pipeName := fmt.Sprintf(`\\.\pipe\quasidock-mirror-serve-%d-%d`, os.Getpid(), time.Now().UnixNano())
-		args := append([]string{"serve", "--pipe", pipeName, "--silent"}, extraArgs...)
+		args := append([]string{"serve", "--pipe", pipeName, "--log-file", filepath.Join(t.TempDir(), "serve.log")}, extraArgs...)
 		root := newRootCmd(ctx)
 		root.SetArgs(args)
 		serveCtx, cancel := stdcontext.WithCancel(stdcontext.Background())
